@@ -16,6 +16,8 @@
  */
 package org.apache.kafka.streams.processor.internals;
 
+import org.apache.kafka.common.header.internals.RecordHeaders;
+import org.apache.kafka.common.record.TimestampType;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.common.MetricName;
 import org.apache.kafka.common.TopicPartition;
@@ -44,6 +46,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.OptionalLong;
 import java.util.UUID;
+import java.util.Optional;
 
 import static org.apache.kafka.common.utils.Utils.mkEntry;
 import static org.apache.kafka.common.utils.Utils.mkMap;
@@ -613,14 +616,14 @@ public class PartitionGroupTest {
         group.addRawRecords(partition1, list1);
         assertEquals(7, group.numBuffered());
 
-        group.nextRecord(new RecordInfo(), time.milliseconds());
+        group.nextRecord(new PartitionGroup.RecordInfo(), time.milliseconds());
         assertEquals(6, group.numBuffered());
 
         // drain corrupted records
-        group.nextRecord(new RecordInfo(), time.milliseconds());
+        group.nextRecord(new PartitionGroup.RecordInfo(), time.milliseconds());
         assertEquals(1, group.numBuffered());
 
-        group.nextRecord(new RecordInfo(), time.milliseconds());
+        group.nextRecord(new PartitionGroup.RecordInfo(), time.milliseconds());
         assertEquals(0, group.numBuffered());
     }
 
