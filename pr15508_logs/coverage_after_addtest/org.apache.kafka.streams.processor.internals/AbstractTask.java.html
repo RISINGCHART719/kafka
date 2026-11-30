@@ -1,0 +1,203 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>AbstractTask.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">streams</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.streams.processor.internals</a> &gt; <span class="el_source">AbstractTask.java</span></div><h1>AbstractTask.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.streams.processor.internals;
+
+import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.errors.TimeoutException;
+import org.apache.kafka.common.utils.LogContext;
+import org.apache.kafka.streams.StreamsConfig;
+import org.apache.kafka.streams.errors.StreamsException;
+import org.apache.kafka.streams.errors.TaskMigratedException;
+import org.apache.kafka.streams.processor.StateStore;
+import org.apache.kafka.streams.processor.TaskId;
+import org.slf4j.Logger;
+
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+import static org.apache.kafka.streams.processor.internals.Task.State.CLOSED;
+import static org.apache.kafka.streams.processor.internals.Task.State.CREATED;
+
+public abstract class AbstractTask implements Task {
+    private final static long NO_DEADLINE = -1L;
+
+<span class="nc" id="L41">    private Task.State state = CREATED;</span>
+<span class="nc" id="L42">    private long deadlineMs = NO_DEADLINE;</span>
+
+    protected Set&lt;TopicPartition&gt; inputPartitions;
+    protected final Logger log;
+    protected final LogContext logContext;
+    protected final String logPrefix;
+
+    /**
+     * If the checkpoint has not been loaded from the file yet (null), then we should not overwrite the checkpoint;
+     * If the checkpoint has been loaded from the file and has never been re-written (empty map), then we should re-write the checkpoint;
+     * If the checkpoint has been loaded from the file but has not been updated since, then we do not need to checkpoint;
+     * If the checkpoint has been loaded from the file and has been updated since, then we could overwrite the checkpoint;
+     */
+<span class="nc" id="L55">    protected Map&lt;TopicPartition, Long&gt; offsetSnapshotSinceLastFlush = null;</span>
+
+    protected final TaskId id;
+    protected final ProcessorTopology topology;
+    protected final StateDirectory stateDirectory;
+    protected final ProcessorStateManager stateMgr;
+    private final long taskTimeoutMs;
+
+    AbstractTask(final TaskId id,
+                 final ProcessorTopology topology,
+                 final StateDirectory stateDirectory,
+                 final ProcessorStateManager stateMgr,
+                 final Set&lt;TopicPartition&gt; inputPartitions,
+                 final long taskTimeoutMs,
+                 final String taskType,
+<span class="nc" id="L70">                 final Class&lt;? extends AbstractTask&gt; clazz) {</span>
+<span class="nc" id="L71">        this.id = id;</span>
+<span class="nc" id="L72">        this.stateMgr = stateMgr;</span>
+<span class="nc" id="L73">        this.topology = topology;</span>
+<span class="nc" id="L74">        this.inputPartitions = inputPartitions;</span>
+<span class="nc" id="L75">        this.stateDirectory = stateDirectory;</span>
+<span class="nc" id="L76">        this.taskTimeoutMs = taskTimeoutMs;</span>
+
+<span class="nc" id="L78">        final String threadIdPrefix = String.format(&quot;stream-thread [%s] &quot;, Thread.currentThread().getName());</span>
+<span class="nc" id="L79">        logPrefix = threadIdPrefix + String.format(&quot;%s [%s] &quot;, taskType, id);</span>
+<span class="nc" id="L80">        logContext = new LogContext(logPrefix);</span>
+<span class="nc" id="L81">        log = logContext.logger(clazz);</span>
+<span class="nc" id="L82">    }</span>
+
+    /**
+     * The following exceptions maybe thrown from the state manager flushing call
+     *
+     * @throws TaskMigratedException recoverable error sending changelog records that would cause the task to be removed
+     * @throws StreamsException fatal error when flushing the state store, for example sending changelog records failed
+     *                          or flushing state store get IO errors; such error should cause the thread to die
+     */
+    protected void maybeWriteCheckpoint(final boolean enforceCheckpoint) {
+<span class="nc" id="L92">        final Map&lt;TopicPartition, Long&gt; offsetSnapshot = stateMgr.changelogOffsets();</span>
+<span class="nc bnc" id="L93" title="All 2 branches missed.">        if (StateManagerUtil.checkpointNeeded(enforceCheckpoint, offsetSnapshotSinceLastFlush, offsetSnapshot)) {</span>
+            // the state's current offset would be used to checkpoint
+<span class="nc" id="L95">            stateMgr.flush();</span>
+<span class="nc" id="L96">            stateMgr.checkpoint();</span>
+<span class="nc" id="L97">            offsetSnapshotSinceLastFlush = new HashMap&lt;&gt;(offsetSnapshot);</span>
+        }
+<span class="nc" id="L99">    }</span>
+
+
+    @Override
+    public TaskId id() {
+<span class="nc" id="L104">        return id;</span>
+    }
+
+    @Override
+    public Set&lt;TopicPartition&gt; inputPartitions() {
+<span class="nc" id="L109">        return inputPartitions;</span>
+    }
+
+    @Override
+    public Collection&lt;TopicPartition&gt; changelogPartitions() {
+<span class="nc" id="L114">        return stateMgr.changelogPartitions();</span>
+    }
+
+    @Override
+    public void markChangelogAsCorrupted(final Collection&lt;TopicPartition&gt; partitions) {
+<span class="nc" id="L119">        stateMgr.markChangelogAsCorrupted(partitions);</span>
+<span class="nc" id="L120">    }</span>
+
+    @Override
+    public StateStore getStore(final String name) {
+<span class="nc" id="L124">        return stateMgr.getStore(name);</span>
+    }
+
+    @Override
+    public final Task.State state() {
+<span class="nc" id="L129">        return state;</span>
+    }
+
+    @Override
+    public void revive() {
+<span class="nc bnc" id="L134" title="All 2 branches missed.">        if (state == CLOSED) {</span>
+<span class="nc" id="L135">            clearTaskTimeout();</span>
+<span class="nc" id="L136">            transitionTo(CREATED);</span>
+        } else {
+<span class="nc" id="L138">            throw new IllegalStateException(&quot;Illegal state &quot; + state() + &quot; while reviving task &quot; + id);</span>
+        }
+<span class="nc" id="L140">    }</span>
+
+    final void transitionTo(final Task.State newState) {
+<span class="nc" id="L143">        final State oldState = state();</span>
+
+<span class="nc bnc" id="L145" title="All 2 branches missed.">        if (oldState.isValidTransition(newState)) {</span>
+<span class="nc" id="L146">            state = newState;</span>
+        } else {
+<span class="nc" id="L148">            throw new IllegalStateException(&quot;Invalid transition from &quot; + oldState + &quot; to &quot; + newState);</span>
+        }
+<span class="nc" id="L150">    }</span>
+
+    @Override
+    public void updateInputPartitions(final Set&lt;TopicPartition&gt; topicPartitions, final Map&lt;String, List&lt;String&gt;&gt; allTopologyNodesToSourceTopics) {
+<span class="nc" id="L154">        this.inputPartitions = topicPartitions;</span>
+<span class="nc" id="L155">        topology.updateSourceTopics(allTopologyNodesToSourceTopics);</span>
+<span class="nc" id="L156">    }</span>
+
+    @Override
+    public void maybeInitTaskTimeoutOrThrow(final long currentWallClockMs,
+                                            final Exception cause) {
+<span class="nc bnc" id="L161" title="All 2 branches missed.">        if (deadlineMs == NO_DEADLINE) {</span>
+<span class="nc" id="L162">            deadlineMs = currentWallClockMs + taskTimeoutMs;</span>
+<span class="nc bnc" id="L163" title="All 2 branches missed.">        } else if (currentWallClockMs &gt; deadlineMs) {</span>
+<span class="nc" id="L164">            final String errorMessage = String.format(</span>
+                &quot;Task %s did not make progress within %d ms. Adjust `%s` if needed.&quot;,
+                id,
+<span class="nc" id="L167">                currentWallClockMs - deadlineMs + taskTimeoutMs,</span>
+                StreamsConfig.TASK_TIMEOUT_MS_CONFIG
+            );
+
+<span class="nc bnc" id="L171" title="All 2 branches missed.">            if (cause != null) {</span>
+<span class="nc" id="L172">                throw new TimeoutException(errorMessage, cause);</span>
+            } else {
+<span class="nc" id="L174">                throw new TimeoutException(errorMessage);</span>
+            }
+        }
+
+<span class="nc bnc" id="L178" title="All 2 branches missed.">        if (cause != null) {</span>
+<span class="nc" id="L179">            log.debug(</span>
+<span class="nc" id="L180">                String.format(</span>
+                    &quot;Task did not make progress. Remaining time to deadline %d; retrying.&quot;,
+<span class="nc" id="L182">                    deadlineMs - currentWallClockMs</span>
+                ),
+                cause
+            );
+        } else {
+<span class="nc" id="L187">            log.debug(</span>
+                &quot;Task did not make progress. Remaining time to deadline {}; retrying.&quot;,
+<span class="nc" id="L189">                deadlineMs - currentWallClockMs</span>
+            );
+        }
+
+<span class="nc" id="L193">    }</span>
+
+    @Override
+    public void clearTaskTimeout() {
+<span class="nc bnc" id="L197" title="All 2 branches missed.">        if (deadlineMs != NO_DEADLINE) {</span>
+<span class="nc" id="L198">            log.debug(&quot;Clearing task timeout.&quot;);</span>
+<span class="nc" id="L199">            deadlineMs = NO_DEADLINE;</span>
+        }
+<span class="nc" id="L201">    }</span>
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

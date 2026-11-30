@@ -1,0 +1,1449 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>StreamsPartitionAssignor.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">streams</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.streams.processor.internals</a> &gt; <span class="el_source">StreamsPartitionAssignor.java</span></div><h1>StreamsPartitionAssignor.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.streams.processor.internals;
+
+import org.apache.kafka.clients.admin.Admin;
+import org.apache.kafka.clients.admin.ListOffsetsResult.ListOffsetsResultInfo;
+import org.apache.kafka.clients.consumer.Consumer;
+import org.apache.kafka.clients.consumer.ConsumerGroupMetadata;
+import org.apache.kafka.clients.consumer.ConsumerPartitionAssignor;
+import org.apache.kafka.common.Cluster;
+import org.apache.kafka.common.Configurable;
+import org.apache.kafka.common.KafkaException;
+import org.apache.kafka.common.KafkaFuture;
+import org.apache.kafka.common.Node;
+import org.apache.kafka.common.PartitionInfo;
+import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.errors.TimeoutException;
+import org.apache.kafka.common.utils.LogContext;
+import org.apache.kafka.common.utils.Time;
+import org.apache.kafka.common.utils.Utils;
+import org.apache.kafka.streams.errors.MissingSourceTopicException;
+import org.apache.kafka.streams.errors.StreamsException;
+import org.apache.kafka.streams.errors.TaskAssignmentException;
+import org.apache.kafka.streams.processor.TaskId;
+import org.apache.kafka.streams.processor.internals.InternalTopologyBuilder.TopicsInfo;
+import org.apache.kafka.streams.processor.internals.TopologyMetadata.Subtopology;
+import org.apache.kafka.streams.processor.internals.assignment.AssignmentInfo;
+import org.apache.kafka.streams.processor.internals.assignment.AssignorConfiguration;
+import org.apache.kafka.streams.processor.internals.assignment.AssignorConfiguration.AssignmentConfigs;
+import org.apache.kafka.streams.processor.internals.assignment.AssignorConfiguration.AssignmentListener;
+import org.apache.kafka.streams.processor.internals.assignment.AssignorError;
+import org.apache.kafka.streams.processor.internals.assignment.ClientState;
+import org.apache.kafka.streams.processor.internals.assignment.CopartitionedTopicsEnforcer;
+import org.apache.kafka.streams.processor.internals.assignment.FallbackPriorTaskAssignor;
+import org.apache.kafka.streams.processor.internals.assignment.ReferenceContainer;
+import org.apache.kafka.streams.processor.internals.assignment.StickyTaskAssignor;
+import org.apache.kafka.streams.processor.internals.assignment.SubscriptionInfo;
+import org.apache.kafka.streams.processor.internals.assignment.TaskAssignor;
+import org.apache.kafka.streams.state.HostInfo;
+import org.slf4j.Logger;
+
+import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Iterator;
+import java.util.LinkedList;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.PriorityQueue;
+import java.util.Queue;
+import java.util.Set;
+import java.util.SortedSet;
+import java.util.TreeMap;
+import java.util.TreeSet;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Supplier;
+import java.util.stream.Collectors;
+
+import static java.util.Comparator.comparingLong;
+import static java.util.UUID.randomUUID;
+import static org.apache.kafka.streams.processor.internals.ClientUtils.fetchCommittedOffsets;
+import static org.apache.kafka.streams.processor.internals.ClientUtils.fetchEndOffsetsFuture;
+import static org.apache.kafka.streams.processor.internals.assignment.StreamsAssignmentProtocolVersions.EARLIEST_PROBEABLE_VERSION;
+import static org.apache.kafka.streams.processor.internals.assignment.StreamsAssignmentProtocolVersions.LATEST_SUPPORTED_VERSION;
+import static org.apache.kafka.streams.processor.internals.assignment.StreamsAssignmentProtocolVersions.UNKNOWN;
+import static org.apache.kafka.streams.processor.internals.assignment.SubscriptionInfo.UNKNOWN_OFFSET_SUM;
+
+<span class="fc" id="L89">public class StreamsPartitionAssignor implements ConsumerPartitionAssignor, Configurable {</span>
+
+    private Logger log;
+    private String logPrefix;
+
+    private static class AssignedPartition implements Comparable&lt;AssignedPartition&gt; {
+
+        private final TaskId taskId;
+        private final TopicPartition partition;
+
+<span class="fc" id="L99">        AssignedPartition(final TaskId taskId, final TopicPartition partition) {</span>
+<span class="fc" id="L100">            this.taskId = taskId;</span>
+<span class="fc" id="L101">            this.partition = partition;</span>
+<span class="fc" id="L102">        }</span>
+
+        @Override
+        public int compareTo(final AssignedPartition that) {
+<span class="nc" id="L106">            return PARTITION_COMPARATOR.compare(partition, that.partition);</span>
+        }
+
+        @Override
+        public boolean equals(final Object o) {
+<span class="nc bnc" id="L111" title="All 2 branches missed.">            if (!(o instanceof AssignedPartition)) {</span>
+<span class="nc" id="L112">                return false;</span>
+            }
+<span class="nc" id="L114">            final AssignedPartition other = (AssignedPartition) o;</span>
+<span class="nc bnc" id="L115" title="All 2 branches missed.">            return compareTo(other) == 0;</span>
+        }
+
+        @Override
+        public int hashCode() {
+            // Only partition is important for compareTo, equals and hashCode.
+<span class="nc" id="L121">            return partition.hashCode();</span>
+        }
+    }
+
+    private static class ClientMetadata {
+
+        private final HostInfo hostInfo;
+        private final ClientState state;
+        private final SortedSet&lt;String&gt; consumers;
+
+<span class="fc" id="L131">        ClientMetadata(final String endPoint) {</span>
+
+            // get the host info, or null if no endpoint is configured (ie endPoint == null)
+<span class="fc" id="L134">            hostInfo = HostInfo.buildFromEndpoint(endPoint);</span>
+
+            // initialize the consumer memberIds
+<span class="fc" id="L137">            consumers = new TreeSet&lt;&gt;();</span>
+
+            // initialize the client state
+<span class="fc" id="L140">            state = new ClientState();</span>
+<span class="fc" id="L141">        }</span>
+
+        void addConsumer(final String consumerMemberId, final List&lt;TopicPartition&gt; ownedPartitions) {
+<span class="fc" id="L144">            consumers.add(consumerMemberId);</span>
+<span class="fc" id="L145">            state.incrementCapacity();</span>
+<span class="fc" id="L146">            state.addOwnedPartitions(ownedPartitions, consumerMemberId);</span>
+<span class="fc" id="L147">        }</span>
+
+        void addPreviousTasksAndOffsetSums(final String consumerId, final Map&lt;TaskId, Long&gt; taskOffsetSums) {
+<span class="fc" id="L150">            state.addPreviousTasksAndOffsetSums(consumerId, taskOffsetSums);</span>
+<span class="fc" id="L151">        }</span>
+
+        @Override
+        public String toString() {
+<span class="nc" id="L155">            return &quot;ClientMetadata{&quot; +</span>
+                &quot;hostInfo=&quot; + hostInfo +
+                &quot;, consumers=&quot; + consumers +
+                &quot;, state=&quot; + state +
+                '}';
+        }
+    }
+
+    // keep track of any future consumers in a &quot;dummy&quot; Client since we can't decipher their subscription
+<span class="fc" id="L164">    private static final UUID FUTURE_ID = randomUUID();</span>
+
+<span class="fc" id="L166">    protected static final Comparator&lt;TopicPartition&gt; PARTITION_COMPARATOR =</span>
+<span class="fc" id="L167">        Comparator.comparing(TopicPartition::topic).thenComparingInt(TopicPartition::partition);</span>
+
+    private String userEndPoint;
+    private AssignmentConfigs assignmentConfigs;
+
+    // for the main consumer, we need to use a supplier to break a cyclic setup dependency
+    private Supplier&lt;Consumer&lt;byte[], byte[]&gt;&gt; mainConsumerSupplier;
+    private Admin adminClient;
+    private TaskManager taskManager;
+    private StreamsMetadataState streamsMetadataState;
+    private PartitionGrouper partitionGrouper;
+    private AtomicInteger assignmentErrorCode;
+    private AtomicLong nextScheduledRebalanceMs;
+    private Time time;
+
+<span class="fc" id="L182">    protected int usedSubscriptionMetadataVersion = LATEST_SUPPORTED_VERSION;</span>
+
+    private InternalTopicManager internalTopicManager;
+    private CopartitionedTopicsEnforcer copartitionedTopicsEnforcer;
+    private RebalanceProtocol rebalanceProtocol;
+    private AssignmentListener assignmentListener;
+
+    private Supplier&lt;TaskAssignor&gt; taskAssignorSupplier;
+    private byte uniqueField;
+
+    /**
+     * We need to have the PartitionAssignor and its StreamThread to be mutually accessible since the former needs
+     * latter's cached metadata while sending subscriptions, and the latter needs former's returned assignment when
+     * adding tasks.
+     *
+     * @throws KafkaException if the stream thread is not specified
+     */
+    @Override
+    public void configure(final Map&lt;String, ?&gt; configs) {
+<span class="fc" id="L201">        final AssignorConfiguration assignorConfiguration = new AssignorConfiguration(configs);</span>
+
+<span class="fc" id="L203">        logPrefix = assignorConfiguration.logPrefix();</span>
+<span class="fc" id="L204">        log = new LogContext(logPrefix).logger(getClass());</span>
+<span class="fc" id="L205">        usedSubscriptionMetadataVersion = assignorConfiguration.configuredMetadataVersion(usedSubscriptionMetadataVersion);</span>
+
+<span class="fc" id="L207">        final ReferenceContainer referenceContainer = assignorConfiguration.referenceContainer();</span>
+<span class="fc" id="L208">        mainConsumerSupplier = () -&gt; Objects.requireNonNull(referenceContainer.mainConsumer, &quot;Main consumer was not specified&quot;);</span>
+<span class="fc" id="L209">        adminClient = Objects.requireNonNull(referenceContainer.adminClient, &quot;Admin client was not specified&quot;);</span>
+<span class="fc" id="L210">        taskManager = Objects.requireNonNull(referenceContainer.taskManager, &quot;TaskManager was not specified&quot;);</span>
+<span class="fc" id="L211">        streamsMetadataState = Objects.requireNonNull(referenceContainer.streamsMetadataState, &quot;StreamsMetadataState was not specified&quot;);</span>
+<span class="fc" id="L212">        assignmentErrorCode = referenceContainer.assignmentErrorCode;</span>
+<span class="fc" id="L213">        nextScheduledRebalanceMs = referenceContainer.nextScheduledRebalanceMs;</span>
+<span class="fc" id="L214">        time = Objects.requireNonNull(referenceContainer.time, &quot;Time was not specified&quot;);</span>
+<span class="fc" id="L215">        assignmentConfigs = assignorConfiguration.assignmentConfigs();</span>
+<span class="fc" id="L216">        partitionGrouper = new PartitionGrouper();</span>
+<span class="fc" id="L217">        userEndPoint = assignorConfiguration.userEndPoint();</span>
+<span class="fc" id="L218">        internalTopicManager = assignorConfiguration.internalTopicManager();</span>
+<span class="fc" id="L219">        copartitionedTopicsEnforcer = assignorConfiguration.copartitionedTopicsEnforcer();</span>
+<span class="fc" id="L220">        rebalanceProtocol = assignorConfiguration.rebalanceProtocol();</span>
+<span class="fc" id="L221">        taskAssignorSupplier = assignorConfiguration::taskAssignor;</span>
+<span class="fc" id="L222">        assignmentListener = assignorConfiguration.assignmentListener();</span>
+<span class="fc" id="L223">        uniqueField = 0;</span>
+<span class="fc" id="L224">    }</span>
+
+    @Override
+    public String name() {
+<span class="fc" id="L228">        return &quot;stream&quot;;</span>
+    }
+
+    @Override
+    public List&lt;RebalanceProtocol&gt; supportedProtocols() {
+<span class="fc" id="L233">        final List&lt;RebalanceProtocol&gt; supportedProtocols = new ArrayList&lt;&gt;();</span>
+<span class="fc" id="L234">        supportedProtocols.add(RebalanceProtocol.EAGER);</span>
+<span class="pc bpc" id="L235" title="1 of 2 branches missed.">        if (rebalanceProtocol == RebalanceProtocol.COOPERATIVE) {</span>
+<span class="fc" id="L236">            supportedProtocols.add(rebalanceProtocol);</span>
+        }
+<span class="fc" id="L238">        return supportedProtocols;</span>
+    }
+
+    @Override
+    public ByteBuffer subscriptionUserData(final Set&lt;String&gt; topics) {
+        // Adds the following information to subscription
+        // 1. Client UUID (a unique id assigned to an instance of KafkaStreams)
+        // 2. Map from task id to its overall lag
+        // 3. Unique Field to ensure a rebalance when a thread rejoins by forcing the user data to be different
+
+<span class="fc" id="L248">        handleRebalanceStart(topics);</span>
+<span class="fc" id="L249">        uniqueField++;</span>
+
+<span class="fc" id="L251">        return new SubscriptionInfo(</span>
+            usedSubscriptionMetadataVersion,
+            LATEST_SUPPORTED_VERSION,
+<span class="fc" id="L254">            taskManager.processId(),</span>
+            userEndPoint,
+<span class="fc" id="L256">            taskManager.getTaskOffsetSums(),</span>
+            uniqueField,
+<span class="fc" id="L258">            assignmentErrorCode.get()</span>
+<span class="fc" id="L259">        ).encode();</span>
+    }
+
+    private Map&lt;String, Assignment&gt; errorAssignment(final Map&lt;UUID, ClientMetadata&gt; clientsMetadata,
+                                                    final int errorCode) {
+<span class="fc" id="L264">        final Map&lt;String, Assignment&gt; assignment = new HashMap&lt;&gt;();</span>
+<span class="fc bfc" id="L265" title="All 2 branches covered.">        for (final ClientMetadata clientMetadata : clientsMetadata.values()) {</span>
+<span class="fc bfc" id="L266" title="All 2 branches covered.">            for (final String consumerId : clientMetadata.consumers) {</span>
+<span class="fc" id="L267">                assignment.put(consumerId, new Assignment(</span>
+<span class="fc" id="L268">                    Collections.emptyList(),</span>
+                    new AssignmentInfo(LATEST_SUPPORTED_VERSION,
+<span class="fc" id="L270">                        Collections.emptyList(),</span>
+<span class="fc" id="L271">                        Collections.emptyMap(),</span>
+<span class="fc" id="L272">                        Collections.emptyMap(),</span>
+<span class="fc" id="L273">                        Collections.emptyMap(),</span>
+<span class="fc" id="L274">                        errorCode).encode()</span>
+                ));
+<span class="fc" id="L276">            }</span>
+<span class="fc" id="L277">        }</span>
+<span class="fc" id="L278">        return assignment;</span>
+    }
+
+    /*
+     * This assigns tasks to consumer clients in the following steps.
+     *
+     * 0. decode the subscriptions to assemble the metadata for each client and check for version probing
+     *
+     * 1. check all repartition source topics and use internal topic manager to make sure
+     *    they have been created with the right number of partitions. Also verify and/or create
+     *    any changelog topics with the correct number of partitions.
+     *
+     * 2. use the partition grouper to generate tasks along with their assigned partitions, then use
+     *    the configured TaskAssignor to construct the mapping of tasks to clients.
+     *
+     * 3. construct the global mapping of host to partitions to enable query routing.
+     *
+     * 4. within each client, assign tasks to consumer clients.
+     */
+    @Override
+    public GroupAssignment assign(final Cluster metadata, final GroupSubscription groupSubscription) {
+<span class="fc" id="L299">        final Map&lt;String, Subscription&gt; subscriptions = groupSubscription.groupSubscription();</span>
+
+        // ---------------- Step Zero ---------------- //
+
+        // construct the client metadata from the decoded subscription info
+
+<span class="fc" id="L305">        final Map&lt;UUID, ClientMetadata&gt; clientMetadataMap = new HashMap&lt;&gt;();</span>
+<span class="fc" id="L306">        final Set&lt;TopicPartition&gt; allOwnedPartitions = new HashSet&lt;&gt;();</span>
+
+<span class="fc" id="L308">        int minReceivedMetadataVersion = LATEST_SUPPORTED_VERSION;</span>
+<span class="fc" id="L309">        int minSupportedMetadataVersion = LATEST_SUPPORTED_VERSION;</span>
+
+<span class="fc" id="L311">        boolean shutdownRequested = false;</span>
+<span class="fc" id="L312">        boolean assignementErrorFound = false;</span>
+<span class="fc" id="L313">        int futureMetadataVersion = UNKNOWN;</span>
+<span class="fc bfc" id="L314" title="All 2 branches covered.">        for (final Map.Entry&lt;String, Subscription&gt; entry : subscriptions.entrySet()) {</span>
+<span class="fc" id="L315">            final String consumerId = entry.getKey();</span>
+<span class="fc" id="L316">            final Subscription subscription = entry.getValue();</span>
+<span class="fc" id="L317">            final SubscriptionInfo info = SubscriptionInfo.decode(subscription.userData());</span>
+<span class="fc" id="L318">            final int usedVersion = info.version();</span>
+<span class="pc bpc" id="L319" title="1 of 2 branches missed.">            if (info.errorCode() == AssignorError.SHUTDOWN_REQUESTED.code()) {</span>
+<span class="nc" id="L320">                shutdownRequested = true;</span>
+            }
+
+<span class="fc" id="L323">            minReceivedMetadataVersion = updateMinReceivedVersion(usedVersion, minReceivedMetadataVersion);</span>
+<span class="fc" id="L324">            minSupportedMetadataVersion = updateMinSupportedVersion(info.latestSupportedVersion(), minSupportedMetadataVersion);</span>
+
+            final UUID processId;
+<span class="pc bpc" id="L327" title="1 of 2 branches missed.">            if (usedVersion &gt; LATEST_SUPPORTED_VERSION) {</span>
+<span class="nc" id="L328">                futureMetadataVersion = usedVersion;</span>
+<span class="nc" id="L329">                processId = FUTURE_ID;</span>
+<span class="nc bnc" id="L330" title="All 2 branches missed.">                if (!clientMetadataMap.containsKey(FUTURE_ID)) {</span>
+<span class="nc" id="L331">                    clientMetadataMap.put(FUTURE_ID, new ClientMetadata(null));</span>
+                }
+            } else {
+<span class="fc" id="L334">                processId = info.processId();</span>
+            }
+
+<span class="fc" id="L337">            ClientMetadata clientMetadata = clientMetadataMap.get(processId);</span>
+
+            // create the new client metadata if necessary
+<span class="pc bpc" id="L340" title="1 of 2 branches missed.">            if (clientMetadata == null) {</span>
+<span class="fc" id="L341">                clientMetadata = new ClientMetadata(info.userEndPoint());</span>
+<span class="fc" id="L342">                clientMetadataMap.put(info.processId(), clientMetadata);</span>
+            }
+
+            // add the consumer and any info in its subscription to the client
+<span class="fc" id="L346">            clientMetadata.addConsumer(consumerId, subscription.ownedPartitions());</span>
+<span class="fc" id="L347">            final int prevSize = allOwnedPartitions.size();</span>
+<span class="fc" id="L348">            allOwnedPartitions.addAll(subscription.ownedPartitions());</span>
+<span class="pc bpc" id="L349" title="1 of 2 branches missed.">            if (allOwnedPartitions.size() &lt; prevSize + subscription.ownedPartitions().size()) {</span>
+<span class="nc" id="L350">                assignementErrorFound = true;</span>
+            }
+<span class="fc" id="L352">            clientMetadata.addPreviousTasksAndOffsetSums(consumerId, info.taskOffsetSums());</span>
+<span class="fc" id="L353">        }</span>
+
+<span class="pc bpc" id="L355" title="1 of 2 branches missed.">        if (assignementErrorFound) {</span>
+<span class="nc" id="L356">            log.warn(&quot;The previous assignment contains a partition more than once. &quot; +</span>
+                &quot;\t Mapping: {}&quot;, subscriptions);
+        }
+
+        try {
+<span class="fc" id="L361">            final boolean versionProbing =</span>
+<span class="fc" id="L362">                checkMetadataVersions(minReceivedMetadataVersion, minSupportedMetadataVersion, futureMetadataVersion);</span>
+
+<span class="fc" id="L364">            log.debug(&quot;Constructed client metadata {} from the member subscriptions.&quot;, clientMetadataMap);</span>
+
+            // ---------------- Step One ---------------- //
+
+<span class="pc bpc" id="L368" title="1 of 2 branches missed.">            if (shutdownRequested) {</span>
+<span class="nc" id="L369">                return new GroupAssignment(errorAssignment(clientMetadataMap, AssignorError.SHUTDOWN_REQUESTED.code()));</span>
+            }
+
+            // parse the topology to determine the repartition source topics,
+            // making sure they are created with the number of partitions as
+            // the maximum of the depending sub-topologies source topics' number of partitions
+<span class="fc" id="L375">            final Map&lt;TopicPartition, PartitionInfo&gt; allRepartitionTopicPartitions = prepareRepartitionTopics(metadata);</span>
+<span class="fc" id="L376">            final Cluster fullMetadata = metadata.withPartitions(allRepartitionTopicPartitions);</span>
+<span class="fc" id="L377">            log.debug(&quot;Created repartition topics {} from the parsed topology.&quot;, allRepartitionTopicPartitions.values());</span>
+
+            // ---------------- Step Two ---------------- //
+
+            // construct the assignment of tasks to clients
+
+<span class="fc" id="L383">            final Map&lt;Subtopology, TopicsInfo&gt; topicGroups = taskManager.builder().topicGroups();</span>
+<span class="fc" id="L384">            final Set&lt;String&gt; allSourceTopics = new HashSet&lt;&gt;();</span>
+<span class="fc" id="L385">            final Map&lt;Subtopology, Set&lt;String&gt;&gt; sourceTopicsByGroup = new HashMap&lt;&gt;();</span>
+<span class="fc bfc" id="L386" title="All 2 branches covered.">            for (final Map.Entry&lt;Subtopology, TopicsInfo&gt; entry : topicGroups.entrySet()) {</span>
+<span class="fc" id="L387">                allSourceTopics.addAll(entry.getValue().sourceTopics);</span>
+<span class="fc" id="L388">                sourceTopicsByGroup.put(entry.getKey(), entry.getValue().sourceTopics);</span>
+<span class="fc" id="L389">            }</span>
+
+            // get the tasks as partition groups from the partition grouper
+<span class="fc" id="L392">            final Map&lt;TaskId, Set&lt;TopicPartition&gt;&gt; partitionsForTask =</span>
+<span class="fc" id="L393">                partitionGrouper.partitionGroups(sourceTopicsByGroup, fullMetadata);</span>
+
+<span class="fc" id="L395">            final Set&lt;TaskId&gt; statefulTasks = new HashSet&lt;&gt;();</span>
+
+<span class="fc" id="L397">            final boolean probingRebalanceNeeded = assignTasksToClients(fullMetadata, allSourceTopics, topicGroups, clientMetadataMap, partitionsForTask, statefulTasks);</span>
+
+            // ---------------- Step Three ---------------- //
+
+            // construct the global partition assignment per host map
+
+<span class="fc" id="L403">            final Map&lt;HostInfo, Set&lt;TopicPartition&gt;&gt; partitionsByHost = new HashMap&lt;&gt;();</span>
+<span class="fc" id="L404">            final Map&lt;HostInfo, Set&lt;TopicPartition&gt;&gt; standbyPartitionsByHost = new HashMap&lt;&gt;();</span>
+<span class="pc bpc" id="L405" title="1 of 2 branches missed.">            if (minReceivedMetadataVersion &gt;= 2) {</span>
+<span class="fc" id="L406">                populatePartitionsByHostMaps(partitionsByHost, standbyPartitionsByHost, partitionsForTask, clientMetadataMap);</span>
+            }
+<span class="fc" id="L408">            streamsMetadataState.onChange(partitionsByHost, standbyPartitionsByHost, fullMetadata);</span>
+
+            // ---------------- Step Four ---------------- //
+
+            // compute the assignment of tasks to threads within each client and build the final group assignment
+
+<span class="fc" id="L414">            final Map&lt;String, Assignment&gt; assignment = computeNewAssignment(</span>
+                statefulTasks,
+                clientMetadataMap,
+                partitionsForTask,
+                partitionsByHost,
+                standbyPartitionsByHost,
+                allOwnedPartitions,
+                minReceivedMetadataVersion,
+                minSupportedMetadataVersion,
+                versionProbing,
+                probingRebalanceNeeded
+            );
+
+<span class="fc" id="L427">            return new GroupAssignment(assignment);</span>
+<span class="fc" id="L428">        } catch (final MissingSourceTopicException e) {</span>
+<span class="fc" id="L429">            log.error(&quot;Caught an error in the task assignment. Returning an error assignment.&quot;, e);</span>
+<span class="fc" id="L430">            return new GroupAssignment(</span>
+<span class="fc" id="L431">                errorAssignment(clientMetadataMap, AssignorError.INCOMPLETE_SOURCE_TOPIC_METADATA.code())</span>
+            );
+<span class="nc" id="L433">        } catch (final TaskAssignmentException e) {</span>
+<span class="nc" id="L434">            log.error(&quot;Caught an error in the task assignment. Returning an error assignment.&quot;, e);</span>
+<span class="nc" id="L435">            return new GroupAssignment(</span>
+<span class="nc" id="L436">                errorAssignment(clientMetadataMap, AssignorError.ASSIGNMENT_ERROR.code())</span>
+            );
+        }
+    }
+
+    /**
+     * Verify the subscription versions are within the expected bounds and check for version probing.
+     *
+     * @return whether this was a version probing rebalance
+     */
+    private boolean checkMetadataVersions(final int minReceivedMetadataVersion,
+                                          final int minSupportedMetadataVersion,
+                                          final int futureMetadataVersion) {
+        final boolean versionProbing;
+
+<span class="pc bpc" id="L451" title="1 of 2 branches missed.">        if (futureMetadataVersion == UNKNOWN) {</span>
+<span class="fc" id="L452">            versionProbing = false;</span>
+<span class="nc bnc" id="L453" title="All 2 branches missed.">        } else if (minReceivedMetadataVersion &gt;= EARLIEST_PROBEABLE_VERSION) {</span>
+<span class="nc" id="L454">            versionProbing = true;</span>
+<span class="nc" id="L455">            log.info(&quot;Received a future (version probing) subscription (version: {}).&quot;</span>
+                         + &quot; Sending assignment back (with supported version {}).&quot;,
+<span class="nc" id="L457">                futureMetadataVersion,</span>
+<span class="nc" id="L458">                minSupportedMetadataVersion);</span>
+
+        } else {
+<span class="nc" id="L461">            throw new TaskAssignmentException(</span>
+                &quot;Received a future (version probing) subscription (version: &quot; + futureMetadataVersion
+                    + &quot;) and an incompatible pre Kafka 2.0 subscription (version: &quot; + minReceivedMetadataVersion
+                    + &quot;) at the same time.&quot;
+            );
+        }
+
+<span class="pc bpc" id="L468" title="1 of 2 branches missed.">        if (minReceivedMetadataVersion &lt; LATEST_SUPPORTED_VERSION) {</span>
+<span class="nc" id="L469">            log.info(&quot;Downgrade metadata to version {}. Latest supported version is {}.&quot;,</span>
+<span class="nc" id="L470">                minReceivedMetadataVersion,</span>
+<span class="nc" id="L471">                LATEST_SUPPORTED_VERSION);</span>
+        }
+<span class="pc bpc" id="L473" title="1 of 2 branches missed.">        if (minSupportedMetadataVersion &lt; LATEST_SUPPORTED_VERSION) {</span>
+<span class="nc" id="L474">            log.info(&quot;Downgrade latest supported metadata to version {}. Latest supported version is {}.&quot;,</span>
+<span class="nc" id="L475">                minSupportedMetadataVersion,</span>
+<span class="nc" id="L476">                LATEST_SUPPORTED_VERSION);</span>
+        }
+<span class="fc" id="L478">        return versionProbing;</span>
+    }
+
+    /**
+     * Computes and assembles all repartition topic metadata then creates the topics if necessary.
+     *
+     * @return map from repartition topic to its partition info
+     */
+    private Map&lt;TopicPartition, PartitionInfo&gt; prepareRepartitionTopics(final Cluster metadata) {
+
+<span class="fc" id="L488">        final RepartitionTopics repartitionTopics = new RepartitionTopics(</span>
+<span class="fc" id="L489">            taskManager.builder(),</span>
+            internalTopicManager,
+            copartitionedTopicsEnforcer,
+            metadata,
+            logPrefix
+        );
+<span class="fc" id="L495">        repartitionTopics.setup();</span>
+<span class="fc" id="L496">        return repartitionTopics.topicPartitionsInfo();</span>
+    }
+
+    /**
+     * Populates the taskForPartition and tasksForTopicGroup maps, and checks that partitions are assigned to exactly
+     * one task.
+     *
+     * @param taskForPartition a map from partition to the corresponding task. Populated here.
+     * @param tasksForTopicGroup a map from the topicGroupId to the set of corresponding tasks. Populated here.
+     * @param allSourceTopics a set of all source topics in the topology
+     * @param partitionsForTask a map from task to the set of input partitions
+     * @param fullMetadata the cluster metadata
+     */
+    private void populateTasksForMaps(final Map&lt;TopicPartition, TaskId&gt; taskForPartition,
+                                      final Map&lt;Subtopology, Set&lt;TaskId&gt;&gt; tasksForTopicGroup,
+                                      final Set&lt;String&gt; allSourceTopics,
+                                      final Map&lt;TaskId, Set&lt;TopicPartition&gt;&gt; partitionsForTask,
+                                      final Cluster fullMetadata) {
+        // check if all partitions are assigned, and there are no duplicates of partitions in multiple tasks
+<span class="fc" id="L515">        final Set&lt;TopicPartition&gt; allAssignedPartitions = new HashSet&lt;&gt;();</span>
+<span class="fc bfc" id="L516" title="All 2 branches covered.">        for (final Map.Entry&lt;TaskId, Set&lt;TopicPartition&gt;&gt; entry : partitionsForTask.entrySet()) {</span>
+<span class="fc" id="L517">            final TaskId id = entry.getKey();</span>
+<span class="fc" id="L518">            final Set&lt;TopicPartition&gt; partitions = entry.getValue();</span>
+
+<span class="fc bfc" id="L520" title="All 2 branches covered.">            for (final TopicPartition partition : partitions) {</span>
+<span class="fc" id="L521">                taskForPartition.put(partition, id);</span>
+<span class="pc bpc" id="L522" title="1 of 2 branches missed.">                if (allAssignedPartitions.contains(partition)) {</span>
+<span class="nc" id="L523">                    log.warn(&quot;Partition {} is assigned to more than one tasks: {}&quot;, partition, partitionsForTask);</span>
+                }
+<span class="fc" id="L525">            }</span>
+<span class="fc" id="L526">            allAssignedPartitions.addAll(partitions);</span>
+
+<span class="fc" id="L528">            tasksForTopicGroup.computeIfAbsent(new Subtopology(id.subtopology(), id.topologyName()), k -&gt; new HashSet&lt;&gt;()).add(id);</span>
+<span class="fc" id="L529">        }</span>
+
+<span class="fc" id="L531">        checkAllPartitions(allSourceTopics, partitionsForTask, allAssignedPartitions, fullMetadata);</span>
+<span class="fc" id="L532">    }</span>
+
+    // Logs a warning if any partitions are not assigned to a task, or a task has no assigned partitions
+    private void checkAllPartitions(final Set&lt;String&gt; allSourceTopics,
+                                    final Map&lt;TaskId, Set&lt;TopicPartition&gt;&gt; partitionsForTask,
+                                    final Set&lt;TopicPartition&gt; allAssignedPartitions,
+                                    final Cluster fullMetadata) {
+<span class="fc bfc" id="L539" title="All 2 branches covered.">        for (final String topic : allSourceTopics) {</span>
+<span class="fc" id="L540">            final List&lt;PartitionInfo&gt; partitionInfoList = fullMetadata.partitionsForTopic(topic);</span>
+<span class="pc bpc" id="L541" title="1 of 2 branches missed.">            if (partitionInfoList.isEmpty()) {</span>
+<span class="nc" id="L542">                log.warn(&quot;No partitions found for topic {}&quot;, topic);</span>
+            } else {
+<span class="fc bfc" id="L544" title="All 2 branches covered.">                for (final PartitionInfo partitionInfo : partitionInfoList) {</span>
+<span class="fc" id="L545">                    final TopicPartition partition = new TopicPartition(partitionInfo.topic(),</span>
+<span class="fc" id="L546">                        partitionInfo.partition());</span>
+<span class="pc bpc" id="L547" title="1 of 2 branches missed.">                    if (!allAssignedPartitions.contains(partition)) {</span>
+<span class="nc" id="L548">                        log.warn(&quot;Partition {} is not assigned to any tasks: {}&quot;</span>
+                                     + &quot; Possible causes of a partition not getting assigned&quot;
+                                     + &quot; is that another topic defined in the topology has not been&quot;
+                                     + &quot; created when starting your streams application,&quot;
+                                     + &quot; resulting in no tasks created for this topology at all.&quot;, partition,
+                            partitionsForTask);
+                    }
+<span class="fc" id="L555">                }</span>
+            }
+<span class="fc" id="L557">        }</span>
+<span class="fc" id="L558">    }</span>
+
+    /**
+     * Assigns a set of tasks to each client (Streams instance) using the configured task assignor, and also
+     * populate the stateful tasks that have been assigned to the clients
+     * @return true if a probing rebalance should be triggered
+     */
+    private boolean assignTasksToClients(final Cluster fullMetadata,
+                                         final Set&lt;String&gt; allSourceTopics,
+                                         final Map&lt;Subtopology, TopicsInfo&gt; topicGroups,
+                                         final Map&lt;UUID, ClientMetadata&gt; clientMetadataMap,
+                                         final Map&lt;TaskId, Set&lt;TopicPartition&gt;&gt; partitionsForTask,
+                                         final Set&lt;TaskId&gt; statefulTasks) {
+<span class="pc bpc" id="L571" title="1 of 2 branches missed.">        if (!statefulTasks.isEmpty()) {</span>
+<span class="nc" id="L572">            throw new TaskAssignmentException(&quot;The stateful tasks should not be populated before assigning tasks to clients&quot;);</span>
+        }
+
+<span class="fc" id="L575">        final Map&lt;TopicPartition, TaskId&gt; taskForPartition = new HashMap&lt;&gt;();</span>
+<span class="fc" id="L576">        final Map&lt;Subtopology, Set&lt;TaskId&gt;&gt; tasksForTopicGroup = new HashMap&lt;&gt;();</span>
+<span class="fc" id="L577">        populateTasksForMaps(taskForPartition, tasksForTopicGroup, allSourceTopics, partitionsForTask, fullMetadata);</span>
+
+<span class="fc" id="L579">        final ChangelogTopics changelogTopics = new ChangelogTopics(</span>
+            internalTopicManager,
+            topicGroups,
+            tasksForTopicGroup,
+            logPrefix
+        );
+<span class="fc" id="L585">        changelogTopics.setup();</span>
+
+<span class="fc" id="L587">        final Map&lt;UUID, ClientState&gt; clientStates = new HashMap&lt;&gt;();</span>
+<span class="fc" id="L588">        final boolean lagComputationSuccessful =</span>
+<span class="fc" id="L589">            populateClientStatesMap(clientStates, clientMetadataMap, taskForPartition, changelogTopics);</span>
+
+<span class="fc" id="L591">        log.info(&quot;All members participating in this rebalance: \n{}.&quot;,</span>
+<span class="fc" id="L592">                 clientStates.entrySet().stream()</span>
+<span class="fc" id="L593">                     .map(entry -&gt; entry.getKey() + &quot;: &quot; + entry.getValue().consumers())</span>
+<span class="fc" id="L594">                     .collect(Collectors.joining(Utils.NL)));</span>
+
+<span class="fc" id="L596">        final Set&lt;TaskId&gt; allTasks = partitionsForTask.keySet();</span>
+<span class="fc" id="L597">        statefulTasks.addAll(changelogTopics.statefulTaskIds());</span>
+
+<span class="fc" id="L599">        log.debug(&quot;Assigning tasks {} including stateful {} to clients {} with number of replicas {}&quot;,</span>
+<span class="fc" id="L600">            allTasks, statefulTasks, clientStates, numStandbyReplicas());</span>
+
+<span class="fc" id="L602">        final TaskAssignor taskAssignor = createTaskAssignor(lagComputationSuccessful);</span>
+
+<span class="fc" id="L604">        final boolean probingRebalanceNeeded = taskAssignor.assign(clientStates,</span>
+                                                                   allTasks,
+                                                                   statefulTasks,
+                                                                   assignmentConfigs);
+
+<span class="fc" id="L609">        log.info(&quot;Assigned tasks {} including stateful {} to clients as: \n{}.&quot;,</span>
+<span class="fc" id="L610">                allTasks, statefulTasks, clientStates.entrySet().stream()</span>
+<span class="fc" id="L611">                        .map(entry -&gt; entry.getKey() + &quot;=&quot; + entry.getValue().currentAssignment())</span>
+<span class="fc" id="L612">                        .collect(Collectors.joining(Utils.NL)));</span>
+
+<span class="fc" id="L614">        return probingRebalanceNeeded;</span>
+    }
+
+    private TaskAssignor createTaskAssignor(final boolean lagComputationSuccessful) {
+<span class="fc" id="L618">        final TaskAssignor taskAssignor = taskAssignorSupplier.get();</span>
+<span class="pc bpc" id="L619" title="1 of 2 branches missed.">        if (taskAssignor instanceof StickyTaskAssignor) {</span>
+            // special case: to preserve pre-existing behavior, we invoke the StickyTaskAssignor
+            // whether or not lag computation failed.
+<span class="nc" id="L622">            return taskAssignor;</span>
+<span class="pc bpc" id="L623" title="1 of 2 branches missed.">        } else if (lagComputationSuccessful) {</span>
+<span class="fc" id="L624">            return taskAssignor;</span>
+        } else {
+<span class="nc" id="L626">            log.info(&quot;Failed to fetch end offsets for changelogs, will return previous assignment to clients and &quot;</span>
+                         + &quot;trigger another rebalance to retry.&quot;);
+<span class="nc" id="L628">            return new FallbackPriorTaskAssignor();</span>
+        }
+    }
+
+    /**
+     * Builds a map from client to state, and readies each ClientState for assignment by adding any missing prev tasks
+     * and computing the per-task overall lag based on the fetched end offsets for each changelog.
+     *
+     * @param clientStates a map from each client to its state, including offset lags. Populated by this method.
+     * @param clientMetadataMap a map from each client to its full metadata
+     * @param taskForPartition map from topic partition to its corresponding task
+     * @param changelogTopics object that manages changelog topics
+     *
+     * @return whether we were able to successfully fetch the changelog end offsets and compute each client's lag
+     */
+    private boolean populateClientStatesMap(final Map&lt;UUID, ClientState&gt; clientStates,
+                                            final Map&lt;UUID, ClientMetadata&gt; clientMetadataMap,
+                                            final Map&lt;TopicPartition, TaskId&gt; taskForPartition,
+                                            final ChangelogTopics changelogTopics) {
+        boolean fetchEndOffsetsSuccessful;
+        Map&lt;TaskId, Long&gt; allTaskEndOffsetSums;
+        try {
+            // Make the listOffsets request first so it can  fetch the offsets for non-source changelogs
+            // asynchronously while we use the blocking Consumer#committed call to fetch source-changelog offsets
+<span class="fc" id="L652">            final KafkaFuture&lt;Map&lt;TopicPartition, ListOffsetsResultInfo&gt;&gt; endOffsetsFuture =</span>
+<span class="fc" id="L653">                fetchEndOffsetsFuture(changelogTopics.preExistingNonSourceTopicBasedPartitions(), adminClient);</span>
+
+<span class="fc" id="L655">            final Map&lt;TopicPartition, Long&gt; sourceChangelogEndOffsets =</span>
+<span class="fc" id="L656">                fetchCommittedOffsets(changelogTopics.preExistingSourceTopicBasedPartitions(), mainConsumerSupplier.get());</span>
+
+<span class="fc" id="L658">            final Map&lt;TopicPartition, ListOffsetsResultInfo&gt; endOffsets = ClientUtils.getEndOffsets(endOffsetsFuture);</span>
+
+<span class="fc" id="L660">            allTaskEndOffsetSums = computeEndOffsetSumsByTask(</span>
+                endOffsets,
+                sourceChangelogEndOffsets,
+                changelogTopics
+            );
+<span class="fc" id="L665">            fetchEndOffsetsSuccessful = true;</span>
+<span class="nc" id="L666">        } catch (final StreamsException | TimeoutException e) {</span>
+<span class="nc" id="L667">            allTaskEndOffsetSums = changelogTopics.statefulTaskIds().stream().collect(Collectors.toMap(t -&gt; t, t -&gt; UNKNOWN_OFFSET_SUM));</span>
+<span class="nc" id="L668">            fetchEndOffsetsSuccessful = false;</span>
+<span class="fc" id="L669">        }</span>
+
+<span class="fc bfc" id="L671" title="All 2 branches covered.">        for (final Map.Entry&lt;UUID, ClientMetadata&gt; entry : clientMetadataMap.entrySet()) {</span>
+<span class="fc" id="L672">            final UUID uuid = entry.getKey();</span>
+<span class="fc" id="L673">            final ClientState state = entry.getValue().state;</span>
+<span class="fc" id="L674">            state.initializePrevTasks(taskForPartition);</span>
+
+<span class="fc" id="L676">            state.computeTaskLags(uuid, allTaskEndOffsetSums);</span>
+<span class="fc" id="L677">            clientStates.put(uuid, state);</span>
+<span class="fc" id="L678">        }</span>
+
+<span class="fc" id="L680">        return fetchEndOffsetsSuccessful;</span>
+    }
+
+    /**
+     * @param endOffsets the listOffsets result from the adminClient
+     * @param sourceChangelogEndOffsets the end (committed) offsets of optimized source changelogs
+     * @param changelogTopics object that manages changelog topics
+     *
+     * @return Map from stateful task to its total end offset summed across all changelog partitions
+     */
+    private Map&lt;TaskId, Long&gt; computeEndOffsetSumsByTask(final Map&lt;TopicPartition, ListOffsetsResultInfo&gt; endOffsets,
+                                                         final Map&lt;TopicPartition, Long&gt; sourceChangelogEndOffsets,
+                                                         final ChangelogTopics changelogTopics) {
+
+<span class="fc" id="L694">        final Map&lt;TaskId, Long&gt; taskEndOffsetSums = new HashMap&lt;&gt;();</span>
+<span class="fc bfc" id="L695" title="All 2 branches covered.">        for (final TaskId taskId : changelogTopics.statefulTaskIds()) {</span>
+<span class="fc" id="L696">            taskEndOffsetSums.put(taskId, 0L);</span>
+<span class="fc bfc" id="L697" title="All 2 branches covered.">            for (final TopicPartition changelogPartition : changelogTopics.preExistingPartitionsFor(taskId)) {</span>
+                final long changelogPartitionEndOffset;
+<span class="pc bpc" id="L699" title="1 of 2 branches missed.">                if (sourceChangelogEndOffsets.containsKey(changelogPartition)) {</span>
+<span class="nc" id="L700">                    changelogPartitionEndOffset = sourceChangelogEndOffsets.get(changelogPartition);</span>
+<span class="pc bpc" id="L701" title="1 of 2 branches missed.">                } else if (endOffsets.containsKey(changelogPartition)) {</span>
+<span class="fc" id="L702">                    changelogPartitionEndOffset = endOffsets.get(changelogPartition).offset();</span>
+                } else {
+<span class="nc" id="L704">                    log.debug(&quot;Fetched offsets did not contain the changelog {} of task {}&quot;, changelogPartition, taskId);</span>
+<span class="nc" id="L705">                    throw new IllegalStateException(&quot;Could not get end offset for &quot; + changelogPartition);</span>
+                }
+<span class="fc" id="L707">                final long newEndOffsetSum = taskEndOffsetSums.get(taskId) + changelogPartitionEndOffset;</span>
+<span class="pc bpc" id="L708" title="1 of 2 branches missed.">                if (newEndOffsetSum &lt; 0) {</span>
+<span class="nc" id="L709">                    taskEndOffsetSums.put(taskId, Long.MAX_VALUE);</span>
+<span class="nc" id="L710">                    break;</span>
+                } else {
+<span class="fc" id="L712">                    taskEndOffsetSums.put(taskId, newEndOffsetSum);</span>
+                }
+<span class="fc" id="L714">            }</span>
+<span class="fc" id="L715">        }</span>
+<span class="fc" id="L716">        return taskEndOffsetSums;</span>
+    }
+
+    /**
+     * Populates the global partitionsByHost and standbyPartitionsByHost maps that are sent to each member
+     *
+     * @param partitionsByHost a map from host to the set of partitions hosted there. Populated here.
+     * @param standbyPartitionsByHost a map from host to the set of standby partitions hosted there. Populated here.
+     * @param partitionsForTask a map from task to its set of assigned partitions
+     * @param clientMetadataMap a map from client to its metadata and state
+     */
+    private void populatePartitionsByHostMaps(final Map&lt;HostInfo, Set&lt;TopicPartition&gt;&gt; partitionsByHost,
+                                              final Map&lt;HostInfo, Set&lt;TopicPartition&gt;&gt; standbyPartitionsByHost,
+                                              final Map&lt;TaskId, Set&lt;TopicPartition&gt;&gt; partitionsForTask,
+                                              final Map&lt;UUID, ClientMetadata&gt; clientMetadataMap) {
+<span class="fc bfc" id="L731" title="All 2 branches covered.">        for (final Map.Entry&lt;UUID, ClientMetadata&gt; entry : clientMetadataMap.entrySet()) {</span>
+<span class="fc" id="L732">            final HostInfo hostInfo = entry.getValue().hostInfo;</span>
+
+            // if application server is configured, also include host state map
+<span class="pc bpc" id="L735" title="1 of 2 branches missed.">            if (hostInfo != null) {</span>
+<span class="nc" id="L736">                final Set&lt;TopicPartition&gt; topicPartitions = new HashSet&lt;&gt;();</span>
+<span class="nc" id="L737">                final Set&lt;TopicPartition&gt; standbyPartitions = new HashSet&lt;&gt;();</span>
+<span class="nc" id="L738">                final ClientState state = entry.getValue().state;</span>
+
+<span class="nc bnc" id="L740" title="All 2 branches missed.">                for (final TaskId id : state.activeTasks()) {</span>
+<span class="nc" id="L741">                    topicPartitions.addAll(partitionsForTask.get(id));</span>
+<span class="nc" id="L742">                }</span>
+
+<span class="nc bnc" id="L744" title="All 2 branches missed.">                for (final TaskId id : state.standbyTasks()) {</span>
+<span class="nc" id="L745">                    standbyPartitions.addAll(partitionsForTask.get(id));</span>
+<span class="nc" id="L746">                }</span>
+
+<span class="nc" id="L748">                partitionsByHost.put(hostInfo, topicPartitions);</span>
+<span class="nc" id="L749">                standbyPartitionsByHost.put(hostInfo, standbyPartitions);</span>
+            }
+<span class="fc" id="L751">        }</span>
+<span class="fc" id="L752">    }</span>
+
+    /**
+     * Computes the assignment of tasks to threads within each client and assembles the final assignment to send out.
+     *
+     * @return the final assignment for each StreamThread consumer
+     */
+    private Map&lt;String, Assignment&gt; computeNewAssignment(final Set&lt;TaskId&gt; statefulTasks,
+                                                         final Map&lt;UUID, ClientMetadata&gt; clientsMetadata,
+                                                         final Map&lt;TaskId, Set&lt;TopicPartition&gt;&gt; partitionsForTask,
+                                                         final Map&lt;HostInfo, Set&lt;TopicPartition&gt;&gt; partitionsByHostState,
+                                                         final Map&lt;HostInfo, Set&lt;TopicPartition&gt;&gt; standbyPartitionsByHost,
+                                                         final Set&lt;TopicPartition&gt; allOwnedPartitions,
+                                                         final int minUserMetadataVersion,
+                                                         final int minSupportedMetadataVersion,
+                                                         final boolean versionProbing,
+                                                         final boolean shouldTriggerProbingRebalance) {
+<span class="pc bpc" id="L769" title="2 of 4 branches missed.">        boolean rebalanceRequired = shouldTriggerProbingRebalance || versionProbing;</span>
+<span class="fc" id="L770">        final Map&lt;String, Assignment&gt; assignment = new HashMap&lt;&gt;();</span>
+
+        // within the client, distribute tasks to its owned consumers
+<span class="fc bfc" id="L773" title="All 2 branches covered.">        for (final Map.Entry&lt;UUID, ClientMetadata&gt; clientEntry : clientsMetadata.entrySet()) {</span>
+<span class="fc" id="L774">            final UUID clientId = clientEntry.getKey();</span>
+<span class="fc" id="L775">            final ClientMetadata clientMetadata = clientEntry.getValue();</span>
+<span class="fc" id="L776">            final ClientState state = clientMetadata.state;</span>
+<span class="fc" id="L777">            final SortedSet&lt;String&gt; consumers = clientMetadata.consumers;</span>
+
+<span class="fc" id="L779">            final Map&lt;String, List&lt;TaskId&gt;&gt; activeTaskAssignment = assignTasksToThreads(</span>
+<span class="fc" id="L780">                state.statefulActiveTasks(),</span>
+<span class="fc" id="L781">                state.statelessActiveTasks(),</span>
+                consumers,
+                state
+            );
+
+<span class="fc" id="L786">            final Map&lt;String, List&lt;TaskId&gt;&gt; standbyTaskAssignment = assignTasksToThreads(</span>
+<span class="fc" id="L787">                state.standbyTasks(),</span>
+<span class="fc" id="L788">                Collections.emptySet(),</span>
+                consumers,
+                state
+            );
+
+            // Arbitrarily choose the leader's client to be responsible for triggering the probing rebalance,
+            // note once we pick the first consumer within the process to trigger probing rebalance, other consumer
+            // would not set to trigger any more.
+<span class="pc bpc" id="L796" title="3 of 4 branches missed.">            final boolean encodeNextProbingRebalanceTime = shouldTriggerProbingRebalance &amp;&amp; clientId.equals(taskManager.processId());</span>
+
+<span class="fc" id="L798">            final boolean tasksRevoked = addClientAssignments(</span>
+                statefulTasks,
+                assignment,
+                clientMetadata,
+                partitionsForTask,
+                partitionsByHostState,
+                standbyPartitionsByHost,
+                allOwnedPartitions,
+                activeTaskAssignment,
+                standbyTaskAssignment,
+                minUserMetadataVersion,
+                minSupportedMetadataVersion,
+                encodeNextProbingRebalanceTime
+            );
+
+<span class="pc bpc" id="L813" title="2 of 4 branches missed.">            if (tasksRevoked || encodeNextProbingRebalanceTime) {</span>
+<span class="nc" id="L814">                rebalanceRequired = true;</span>
+<span class="nc" id="L815">                log.debug(&quot;Requested client {} to schedule a followup rebalance&quot;, clientId);</span>
+            }
+
+<span class="fc" id="L818">            log.info(&quot;Client {} per-consumer assignment:\n&quot; +</span>
+                &quot;\tprev owned active {}\n&quot; +
+                &quot;\tprev owned standby {}\n&quot; +
+                &quot;\tassigned active {}\n&quot; +
+                &quot;\trevoking active {}\n&quot; +
+                &quot;\tassigned standby {}\n&quot;,
+                clientId,
+<span class="fc" id="L825">                clientMetadata.state.prevOwnedActiveTasksByConsumer(),</span>
+<span class="fc" id="L826">                clientMetadata.state.prevOwnedStandbyByConsumer(),</span>
+<span class="fc" id="L827">                clientMetadata.state.assignedActiveTasksByConsumer(),</span>
+<span class="fc" id="L828">                clientMetadata.state.revokingActiveTasksByConsumer(),</span>
+<span class="fc" id="L829">                clientMetadata.state.assignedStandbyTasksByConsumer());</span>
+<span class="fc" id="L830">        }</span>
+
+<span class="pc bpc" id="L832" title="1 of 2 branches missed.">        if (rebalanceRequired) {</span>
+<span class="nc" id="L833">            assignmentListener.onAssignmentComplete(false);</span>
+<span class="nc" id="L834">            log.info(&quot;Finished unstable assignment of tasks, a followup rebalance will be scheduled.&quot;);</span>
+        } else {
+<span class="fc" id="L836">            assignmentListener.onAssignmentComplete(true);</span>
+<span class="fc" id="L837">            log.info(&quot;Finished stable assignment of tasks, no followup rebalances required.&quot;);</span>
+        }
+
+<span class="fc" id="L840">        return assignment;</span>
+    }
+
+    /**
+     * Adds the encoded assignment for each StreamThread consumer in the client to the overall assignment map
+     * @return true if a followup rebalance will be required due to revoked tasks
+     */
+    private boolean addClientAssignments(final Set&lt;TaskId&gt; statefulTasks,
+                                         final Map&lt;String, Assignment&gt; assignment,
+                                         final ClientMetadata clientMetadata,
+                                         final Map&lt;TaskId, Set&lt;TopicPartition&gt;&gt; partitionsForTask,
+                                         final Map&lt;HostInfo, Set&lt;TopicPartition&gt;&gt; partitionsByHostState,
+                                         final Map&lt;HostInfo, Set&lt;TopicPartition&gt;&gt; standbyPartitionsByHost,
+                                         final Set&lt;TopicPartition&gt; allOwnedPartitions,
+                                         final Map&lt;String, List&lt;TaskId&gt;&gt; activeTaskAssignments,
+                                         final Map&lt;String, List&lt;TaskId&gt;&gt; standbyTaskAssignments,
+                                         final int minUserMetadataVersion,
+                                         final int minSupportedMetadataVersion,
+                                         final boolean probingRebalanceNeeded) {
+<span class="fc" id="L859">        boolean followupRebalanceRequiredForRevokedTasks = false;</span>
+
+        // We only want to encode a scheduled probing rebalance for a single member in this client
+<span class="fc" id="L862">        boolean shouldEncodeProbingRebalance = probingRebalanceNeeded;</span>
+
+        // Loop through the consumers and build their assignment
+<span class="fc bfc" id="L865" title="All 2 branches covered.">        for (final String consumer : clientMetadata.consumers) {</span>
+<span class="fc" id="L866">            final List&lt;TaskId&gt; activeTasksForConsumer = activeTaskAssignments.get(consumer);</span>
+
+            // These will be filled in by populateActiveTaskAndPartitionsLists below
+<span class="fc" id="L869">            final List&lt;TopicPartition&gt; activePartitionsList = new ArrayList&lt;&gt;();</span>
+<span class="fc" id="L870">            final List&lt;TaskId&gt; assignedActiveList = new ArrayList&lt;&gt;();</span>
+
+<span class="fc" id="L872">            final Set&lt;TaskId&gt; activeTasksRemovedPendingRevokation = populateActiveTaskAndPartitionsLists(</span>
+                activePartitionsList,
+                assignedActiveList,
+                consumer,
+<span class="fc" id="L876">                clientMetadata.state,</span>
+                activeTasksForConsumer,
+                partitionsForTask,
+                allOwnedPartitions
+            );
+
+<span class="fc" id="L882">            final Map&lt;TaskId, Set&lt;TopicPartition&gt;&gt; standbyTaskMap = buildStandbyTaskMap(</span>
+                    consumer,
+<span class="fc" id="L884">                    standbyTaskAssignments.get(consumer),</span>
+                    activeTasksRemovedPendingRevokation,
+                    statefulTasks,
+                    partitionsForTask,
+<span class="fc" id="L888">                    clientMetadata.state</span>
+                );
+
+<span class="fc" id="L891">            final AssignmentInfo info = new AssignmentInfo(</span>
+                minUserMetadataVersion,
+                minSupportedMetadataVersion,
+                assignedActiveList,
+                standbyTaskMap,
+                partitionsByHostState,
+                standbyPartitionsByHost,
+<span class="fc" id="L898">                AssignorError.NONE.code()</span>
+            );
+
+<span class="pc bpc" id="L901" title="1 of 2 branches missed.">            if (!activeTasksRemovedPendingRevokation.isEmpty()) {</span>
+                // TODO: once KAFKA-10078 is resolved we can leave it to the client to trigger this rebalance
+<span class="nc" id="L903">                log.info(&quot;Requesting followup rebalance be scheduled immediately by {} due to tasks changing ownership.&quot;, consumer);</span>
+<span class="nc" id="L904">                info.setNextRebalanceTime(0L);</span>
+<span class="nc" id="L905">                followupRebalanceRequiredForRevokedTasks = true;</span>
+                // Don't bother to schedule a probing rebalance if an immediate one is already scheduled
+<span class="nc" id="L907">                shouldEncodeProbingRebalance = false;</span>
+<span class="pc bpc" id="L908" title="1 of 2 branches missed.">            } else if (shouldEncodeProbingRebalance) {</span>
+<span class="nc" id="L909">                final long nextRebalanceTimeMs = time.milliseconds() + probingRebalanceIntervalMs();</span>
+<span class="nc" id="L910">                log.info(&quot;Requesting followup rebalance be scheduled by {} for {} ms to probe for caught-up replica tasks.&quot;,</span>
+<span class="nc" id="L911">                        consumer, nextRebalanceTimeMs);</span>
+<span class="nc" id="L912">                info.setNextRebalanceTime(nextRebalanceTimeMs);</span>
+<span class="nc" id="L913">                shouldEncodeProbingRebalance = false;</span>
+            }
+
+<span class="fc" id="L916">            assignment.put(</span>
+                consumer,
+                new Assignment(
+                    activePartitionsList,
+<span class="fc" id="L920">                    info.encode()</span>
+                )
+            );
+<span class="fc" id="L923">        }</span>
+<span class="fc" id="L924">        return followupRebalanceRequiredForRevokedTasks;</span>
+    }
+
+    /**
+     * Populates the lists of active tasks and active task partitions for the consumer with a 1:1 mapping between them
+     * such that the nth task corresponds to the nth partition in the list. This means tasks with multiple partitions
+     * will be repeated in the list.
+     */
+    private Set&lt;TaskId&gt; populateActiveTaskAndPartitionsLists(final List&lt;TopicPartition&gt; activePartitionsList,
+                                                             final List&lt;TaskId&gt; assignedActiveList,
+                                                             final String consumer,
+                                                             final ClientState clientState,
+                                                             final List&lt;TaskId&gt; activeTasksForConsumer,
+                                                             final Map&lt;TaskId, Set&lt;TopicPartition&gt;&gt; partitionsForTask,
+                                                             final Set&lt;TopicPartition&gt; allOwnedPartitions) {
+<span class="fc" id="L939">        final List&lt;AssignedPartition&gt; assignedPartitions = new ArrayList&lt;&gt;();</span>
+<span class="fc" id="L940">        final Set&lt;TaskId&gt; removedActiveTasks = new TreeSet&lt;&gt;();</span>
+
+<span class="fc bfc" id="L942" title="All 2 branches covered.">        for (final TaskId taskId : activeTasksForConsumer) {</span>
+            // Populate the consumer for assigned tasks without considering revocation,
+            // this is for debugging purposes only
+<span class="fc" id="L945">            clientState.assignActiveToConsumer(taskId, consumer);</span>
+
+<span class="fc" id="L947">            final List&lt;AssignedPartition&gt; assignedPartitionsForTask = new ArrayList&lt;&gt;();</span>
+<span class="fc bfc" id="L948" title="All 2 branches covered.">            for (final TopicPartition partition : partitionsForTask.get(taskId)) {</span>
+<span class="fc" id="L949">                final String oldOwner = clientState.previousOwnerForPartition(partition);</span>
+<span class="pc bpc" id="L950" title="3 of 4 branches missed.">                final boolean newPartitionForConsumer = oldOwner == null || !oldOwner.equals(consumer);</span>
+
+                // If the partition is new to this consumer but is still owned by another, remove from the assignment
+                // until it has been revoked and can safely be reassigned according to the COOPERATIVE protocol
+<span class="pc bpc" id="L954" title="2 of 4 branches missed.">                if (newPartitionForConsumer &amp;&amp; allOwnedPartitions.contains(partition)) {</span>
+<span class="nc" id="L955">                    log.info(</span>
+                        &quot;Removing task {} from {} active assignment until it is safely revoked in followup rebalance&quot;,
+                        taskId,
+                        consumer
+                    );
+<span class="nc" id="L960">                    removedActiveTasks.add(taskId);</span>
+
+<span class="nc" id="L962">                    clientState.revokeActiveFromConsumer(taskId, consumer);</span>
+
+                    // Clear the assigned partitions list for this task if any partition can not safely be assigned,
+                    // so as not to encode a partial task
+<span class="nc" id="L966">                    assignedPartitionsForTask.clear();</span>
+
+                    // This has no effect on the assignment, as we'll never consult the ClientState again, but
+                    // it does perform a useful assertion that the task was actually assigned.
+<span class="nc" id="L970">                    clientState.unassignActive(taskId);</span>
+<span class="nc" id="L971">                    break;</span>
+                } else {
+<span class="fc" id="L973">                    assignedPartitionsForTask.add(new AssignedPartition(taskId, partition));</span>
+                }
+<span class="fc" id="L975">            }</span>
+            // assignedPartitionsForTask will either contain all partitions for the task or be empty, so just add all
+<span class="fc" id="L977">            assignedPartitions.addAll(assignedPartitionsForTask);</span>
+<span class="fc" id="L978">        }</span>
+
+        // Add one copy of a task for each corresponding partition, so the receiver can determine the task &lt;-&gt; tp mapping
+<span class="fc" id="L981">        Collections.sort(assignedPartitions);</span>
+<span class="fc bfc" id="L982" title="All 2 branches covered.">        for (final AssignedPartition partition : assignedPartitions) {</span>
+<span class="fc" id="L983">            assignedActiveList.add(partition.taskId);</span>
+<span class="fc" id="L984">            activePartitionsList.add(partition.partition);</span>
+<span class="fc" id="L985">        }</span>
+<span class="fc" id="L986">        return removedActiveTasks;</span>
+    }
+
+    /**
+     * @return map from task id to its assigned partitions for all standby tasks
+     */
+    private Map&lt;TaskId, Set&lt;TopicPartition&gt;&gt; buildStandbyTaskMap(final String consumer,
+                                                                 final Iterable&lt;TaskId&gt; standbyTasks,
+                                                                 final Iterable&lt;TaskId&gt; revokedTasks,
+                                                                 final Set&lt;TaskId&gt; allStatefulTasks,
+                                                                 final Map&lt;TaskId, Set&lt;TopicPartition&gt;&gt; partitionsForTask,
+                                                                 final ClientState clientState) {
+<span class="fc" id="L998">        final Map&lt;TaskId, Set&lt;TopicPartition&gt;&gt; standbyTaskMap = new HashMap&lt;&gt;();</span>
+
+<span class="pc bpc" id="L1000" title="1 of 2 branches missed.">        for (final TaskId task : standbyTasks) {</span>
+<span class="nc" id="L1001">            clientState.assignStandbyToConsumer(task, consumer);</span>
+<span class="nc" id="L1002">            standbyTaskMap.put(task, partitionsForTask.get(task));</span>
+<span class="nc" id="L1003">        }</span>
+
+<span class="pc bpc" id="L1005" title="1 of 2 branches missed.">        for (final TaskId task : revokedTasks) {</span>
+<span class="nc bnc" id="L1006" title="All 2 branches missed.">            if (allStatefulTasks.contains(task)) {</span>
+<span class="nc" id="L1007">                log.info(&quot;Adding removed stateful active task {} as a standby for {} before it is revoked in followup rebalance&quot;,</span>
+                        task, consumer);
+
+                // This has no effect on the assignment, as we'll never consult the ClientState again, but
+                // it does perform a useful assertion that the it's legal to assign this task as a standby to this instance
+<span class="nc" id="L1012">                clientState.assignStandbyToConsumer(task, consumer);</span>
+<span class="nc" id="L1013">                clientState.assignStandby(task);</span>
+
+<span class="nc" id="L1015">                standbyTaskMap.put(task, partitionsForTask.get(task));</span>
+            }
+<span class="nc" id="L1017">        }</span>
+<span class="fc" id="L1018">        return standbyTaskMap;</span>
+    }
+
+    /**
+     * Generate an assignment that tries to preserve thread-level stickiness of stateful tasks without violating
+     * balance. The stateful and total task load are both balanced across threads. Tasks without previous owners
+     * will be interleaved by group id to spread subtopologies across threads and further balance the workload.
+     */
+    static Map&lt;String, List&lt;TaskId&gt;&gt; assignTasksToThreads(final Collection&lt;TaskId&gt; statefulTasksToAssign,
+                                                          final Collection&lt;TaskId&gt; statelessTasksToAssign,
+                                                          final SortedSet&lt;String&gt; consumers,
+                                                          final ClientState state) {
+<span class="fc" id="L1030">        final Map&lt;String, List&lt;TaskId&gt;&gt; assignment = new HashMap&lt;&gt;();</span>
+<span class="fc bfc" id="L1031" title="All 2 branches covered.">        for (final String consumer : consumers) {</span>
+<span class="fc" id="L1032">            assignment.put(consumer, new ArrayList&lt;&gt;());</span>
+<span class="fc" id="L1033">        }</span>
+
+<span class="fc" id="L1035">        final List&lt;TaskId&gt; unassignedStatelessTasks = new ArrayList&lt;&gt;(statelessTasksToAssign);</span>
+<span class="fc" id="L1036">        Collections.sort(unassignedStatelessTasks);</span>
+
+<span class="fc" id="L1038">        final Iterator&lt;TaskId&gt; unassignedStatelessTasksIter = unassignedStatelessTasks.iterator();</span>
+
+<span class="fc" id="L1040">        final int minStatefulTasksPerThread = (int) Math.floor(((double) statefulTasksToAssign.size()) / consumers.size());</span>
+<span class="fc" id="L1041">        final PriorityQueue&lt;TaskId&gt; unassignedStatefulTasks = new PriorityQueue&lt;&gt;(statefulTasksToAssign);</span>
+
+<span class="fc" id="L1043">        final Queue&lt;String&gt; consumersToFill = new LinkedList&lt;&gt;();</span>
+        // keep track of tasks that we have to skip during the first pass in case we can reassign them later
+        // using tree-map to make sure the iteration ordering over keys are preserved
+<span class="fc" id="L1046">        final Map&lt;TaskId, String&gt; unassignedTaskToPreviousOwner = new TreeMap&lt;&gt;();</span>
+
+<span class="fc bfc" id="L1048" title="All 2 branches covered.">        if (!unassignedStatefulTasks.isEmpty()) {</span>
+            // First assign stateful tasks to previous owner, up to the min expected tasks/thread
+<span class="fc bfc" id="L1050" title="All 2 branches covered.">            for (final String consumer : consumers) {</span>
+<span class="fc" id="L1051">                final List&lt;TaskId&gt; threadAssignment = assignment.get(consumer);</span>
+
+<span class="fc bfc" id="L1053" title="All 2 branches covered.">                for (final TaskId task : getPreviousTasksByLag(state, consumer)) {</span>
+<span class="pc bpc" id="L1054" title="1 of 2 branches missed.">                    if (unassignedStatefulTasks.contains(task)) {</span>
+<span class="pc bpc" id="L1055" title="1 of 2 branches missed.">                        if (threadAssignment.size() &lt; minStatefulTasksPerThread) {</span>
+<span class="fc" id="L1056">                            threadAssignment.add(task);</span>
+<span class="fc" id="L1057">                            unassignedStatefulTasks.remove(task);</span>
+                        } else {
+<span class="nc" id="L1059">                            unassignedTaskToPreviousOwner.put(task, consumer);</span>
+                        }
+                    }
+<span class="fc" id="L1062">                }</span>
+
+<span class="fc bfc" id="L1064" title="All 2 branches covered.">                if (threadAssignment.size() &lt; minStatefulTasksPerThread) {</span>
+<span class="fc" id="L1065">                    consumersToFill.offer(consumer);</span>
+                }
+<span class="fc" id="L1067">            }</span>
+
+            // Next interleave remaining unassigned tasks amongst unfilled consumers
+<span class="fc bfc" id="L1070" title="All 2 branches covered.">            while (!consumersToFill.isEmpty()) {</span>
+<span class="fc" id="L1071">                final TaskId task = unassignedStatefulTasks.poll();</span>
+<span class="pc bpc" id="L1072" title="1 of 2 branches missed.">                if (task != null) {</span>
+<span class="fc" id="L1073">                    final String consumer = consumersToFill.poll();</span>
+<span class="fc" id="L1074">                    final List&lt;TaskId&gt; threadAssignment = assignment.get(consumer);</span>
+<span class="fc" id="L1075">                    threadAssignment.add(task);</span>
+<span class="pc bpc" id="L1076" title="1 of 2 branches missed.">                    if (threadAssignment.size() &lt; minStatefulTasksPerThread) {</span>
+<span class="nc" id="L1077">                        consumersToFill.offer(consumer);</span>
+                    }
+<span class="fc" id="L1079">                } else {</span>
+<span class="nc" id="L1080">                    throw new TaskAssignmentException(&quot;Ran out of unassigned stateful tasks but some members were not at capacity&quot;);</span>
+                }
+<span class="fc" id="L1082">            }</span>
+
+            // At this point all consumers are at the min capacity, so there may be up to N - 1 unassigned
+            // stateful tasks still remaining that should now be distributed over the consumers
+<span class="pc bpc" id="L1086" title="1 of 2 branches missed.">            if (!unassignedStatefulTasks.isEmpty()) {</span>
+<span class="nc" id="L1087">                consumersToFill.addAll(consumers);</span>
+
+                // Go over the tasks we skipped earlier and assign them to their previous owner when possible
+<span class="nc bnc" id="L1090" title="All 2 branches missed.">                for (final Map.Entry&lt;TaskId, String&gt; taskEntry : unassignedTaskToPreviousOwner.entrySet()) {</span>
+<span class="nc" id="L1091">                    final TaskId task = taskEntry.getKey();</span>
+<span class="nc" id="L1092">                    final String consumer = taskEntry.getValue();</span>
+<span class="nc bnc" id="L1093" title="All 4 branches missed.">                    if (consumersToFill.contains(consumer) &amp;&amp; unassignedStatefulTasks.contains(task)) {</span>
+<span class="nc" id="L1094">                        assignment.get(consumer).add(task);</span>
+<span class="nc" id="L1095">                        unassignedStatefulTasks.remove(task);</span>
+                        // Remove this consumer since we know it is now at minCapacity + 1
+<span class="nc" id="L1097">                        consumersToFill.remove(consumer);</span>
+                    }
+<span class="nc" id="L1099">                }</span>
+
+                // Now just distribute the remaining unassigned stateful tasks over the consumers still at min capacity
+<span class="nc bnc" id="L1102" title="All 2 branches missed.">                for (final TaskId task : unassignedStatefulTasks) {</span>
+<span class="nc" id="L1103">                    final String consumer = consumersToFill.poll();</span>
+<span class="nc" id="L1104">                    final List&lt;TaskId&gt; threadAssignment = assignment.get(consumer);</span>
+<span class="nc" id="L1105">                    threadAssignment.add(task);</span>
+<span class="nc" id="L1106">                }</span>
+
+
+                // There must be at least one consumer still at min capacity while all the others are at min
+                // capacity + 1, so start distributing stateless tasks to get all consumers back to the same count
+<span class="nc bnc" id="L1111" title="All 2 branches missed.">                while (unassignedStatelessTasksIter.hasNext()) {</span>
+<span class="nc" id="L1112">                    final String consumer = consumersToFill.poll();</span>
+<span class="nc bnc" id="L1113" title="All 2 branches missed.">                    if (consumer != null) {</span>
+<span class="nc" id="L1114">                        final TaskId task = unassignedStatelessTasksIter.next();</span>
+<span class="nc" id="L1115">                        unassignedStatelessTasksIter.remove();</span>
+<span class="nc" id="L1116">                        assignment.get(consumer).add(task);</span>
+                    } else {
+                        break;
+                    }
+<span class="nc" id="L1120">                }</span>
+            }
+        }
+
+        // Now just distribute tasks while circling through all the consumers
+<span class="fc" id="L1125">        consumersToFill.addAll(consumers);</span>
+
+<span class="fc bfc" id="L1127" title="All 2 branches covered.">        while (unassignedStatelessTasksIter.hasNext()) {</span>
+<span class="fc" id="L1128">            final TaskId task = unassignedStatelessTasksIter.next();</span>
+<span class="fc" id="L1129">            final String consumer = consumersToFill.poll();</span>
+<span class="fc" id="L1130">            assignment.get(consumer).add(task);</span>
+<span class="fc" id="L1131">            consumersToFill.offer(consumer);</span>
+<span class="fc" id="L1132">        }</span>
+
+<span class="fc" id="L1134">        return assignment;</span>
+    }
+
+    private static SortedSet&lt;TaskId&gt; getPreviousTasksByLag(final ClientState state, final String consumer) {
+<span class="fc" id="L1138">        final SortedSet&lt;TaskId&gt; prevTasksByLag = new TreeSet&lt;&gt;(comparingLong(state::lagFor).thenComparing(TaskId::compareTo));</span>
+<span class="fc" id="L1139">        prevTasksByLag.addAll(state.prevOwnedStatefulTasksByConsumer(consumer));</span>
+<span class="fc" id="L1140">        return prevTasksByLag;</span>
+    }
+
+    private void validateMetadataVersions(final int receivedAssignmentMetadataVersion,
+                                          final int latestCommonlySupportedVersion) {
+
+<span class="pc bpc" id="L1146" title="1 of 2 branches missed.">        if (receivedAssignmentMetadataVersion &gt; usedSubscriptionMetadataVersion) {</span>
+<span class="nc" id="L1147">            log.error(&quot;Leader sent back an assignment with version {} which was greater than our used version {}&quot;,</span>
+<span class="nc" id="L1148">                receivedAssignmentMetadataVersion, usedSubscriptionMetadataVersion);</span>
+<span class="nc" id="L1149">            throw new TaskAssignmentException(</span>
+                &quot;Sent a version &quot; + usedSubscriptionMetadataVersion
+                    + &quot; subscription but got an assignment with higher version &quot;
+                    + receivedAssignmentMetadataVersion + &quot;.&quot;
+            );
+        }
+
+<span class="pc bpc" id="L1156" title="1 of 2 branches missed.">        if (latestCommonlySupportedVersion &gt; LATEST_SUPPORTED_VERSION) {</span>
+<span class="nc" id="L1157">            log.error(&quot;Leader sent back assignment with commonly supported version {} that is greater than our &quot;</span>
+<span class="nc" id="L1158">                + &quot;actual latest supported version {}&quot;, latestCommonlySupportedVersion, LATEST_SUPPORTED_VERSION);</span>
+<span class="nc" id="L1159">            throw new TaskAssignmentException(&quot;Can't upgrade to metadata version greater than we support&quot;);</span>
+        }
+<span class="fc" id="L1161">    }</span>
+
+    // Returns true if subscription version was changed, indicating version probing and need to rebalance again
+    protected boolean maybeUpdateSubscriptionVersion(final int receivedAssignmentMetadataVersion,
+                                                     final int latestCommonlySupportedVersion) {
+<span class="pc bpc" id="L1166" title="1 of 2 branches missed.">        if (receivedAssignmentMetadataVersion &gt;= EARLIEST_PROBEABLE_VERSION) {</span>
+            // If the latest commonly supported version is now greater than our used version, this indicates we have just
+            // completed the rolling upgrade and can now update our subscription version for the final rebalance
+<span class="pc bpc" id="L1169" title="1 of 2 branches missed.">            if (latestCommonlySupportedVersion &gt; usedSubscriptionMetadataVersion) {</span>
+<span class="nc" id="L1170">                log.info(</span>
+                    &quot;Sent a version {} subscription and group's latest commonly supported version is {} (successful &quot;
+                        +
+                        &quot;version probing and end of rolling upgrade). Upgrading subscription metadata version to &quot; +
+                        &quot;{} for next rebalance.&quot;,
+<span class="nc" id="L1175">                    usedSubscriptionMetadataVersion,</span>
+<span class="nc" id="L1176">                    latestCommonlySupportedVersion,</span>
+<span class="nc" id="L1177">                    latestCommonlySupportedVersion</span>
+                );
+<span class="nc" id="L1179">                usedSubscriptionMetadataVersion = latestCommonlySupportedVersion;</span>
+<span class="nc" id="L1180">                return true;</span>
+            }
+
+            // If we received a lower version than we sent, someone else in the group still hasn't upgraded. We
+            // should downgrade our subscription until everyone is on the latest version
+<span class="pc bpc" id="L1185" title="1 of 2 branches missed.">            if (receivedAssignmentMetadataVersion &lt; usedSubscriptionMetadataVersion) {</span>
+<span class="nc" id="L1186">                log.info(</span>
+                    &quot;Sent a version {} subscription and got version {} assignment back (successful version probing). &quot;
+                        +
+                        &quot;Downgrade subscription metadata to commonly supported version {} and trigger new rebalance.&quot;,
+<span class="nc" id="L1190">                    usedSubscriptionMetadataVersion,</span>
+<span class="nc" id="L1191">                    receivedAssignmentMetadataVersion,</span>
+<span class="nc" id="L1192">                    latestCommonlySupportedVersion</span>
+                );
+<span class="nc" id="L1194">                usedSubscriptionMetadataVersion = latestCommonlySupportedVersion;</span>
+<span class="nc" id="L1195">                return true;</span>
+            }
+        } else {
+<span class="nc" id="L1198">            log.debug(&quot;Received an assignment version {} that is less than the earliest version that allows version &quot; +</span>
+                &quot;probing {}. If this is not during a rolling upgrade from version 2.0 or below, this is an error.&quot;,
+<span class="nc" id="L1200">                receivedAssignmentMetadataVersion, EARLIEST_PROBEABLE_VERSION);</span>
+        }
+
+<span class="fc" id="L1203">        return false;</span>
+    }
+
+    @Override
+    public void onAssignment(final Assignment assignment, final ConsumerGroupMetadata metadata) {
+<span class="fc" id="L1208">        final List&lt;TopicPartition&gt; partitions = new ArrayList&lt;&gt;(assignment.partitions());</span>
+<span class="fc" id="L1209">        partitions.sort(PARTITION_COMPARATOR);</span>
+
+<span class="fc" id="L1211">        final AssignmentInfo info = AssignmentInfo.decode(assignment.userData());</span>
+<span class="fc bfc" id="L1212" title="All 2 branches covered.">        if (info.errCode() != AssignorError.NONE.code()) {</span>
+            // set flag to shutdown streams app
+<span class="fc" id="L1214">            assignmentErrorCode.set(info.errCode());</span>
+<span class="fc" id="L1215">            return;</span>
+        }
+        /*
+         * latestCommonlySupportedVersion belongs to [usedSubscriptionMetadataVersion, LATEST_SUPPORTED_VERSION]
+         * receivedAssignmentMetadataVersion belongs to [EARLIEST_PROBEABLE_VERSION, usedSubscriptionMetadataVersion]
+         *
+         * usedSubscriptionMetadataVersion will be downgraded to receivedAssignmentMetadataVersion during a rolling
+         * bounce upgrade with version probing.
+         *
+         * usedSubscriptionMetadataVersion will be upgraded to latestCommonlySupportedVersion when all members have
+         * been bounced and it is safe to use the latest version.
+         */
+<span class="fc" id="L1227">        final int receivedAssignmentMetadataVersion = info.version();</span>
+<span class="fc" id="L1228">        final int latestCommonlySupportedVersion = info.commonlySupportedVersion();</span>
+
+<span class="fc" id="L1230">        validateMetadataVersions(receivedAssignmentMetadataVersion, latestCommonlySupportedVersion);</span>
+
+        // version 1 field
+        final Map&lt;TaskId, Set&lt;TopicPartition&gt;&gt; activeTasks;
+        // version 2 fields
+        final Map&lt;TopicPartition, PartitionInfo&gt; topicToPartitionInfo;
+        final Map&lt;HostInfo, Set&lt;TopicPartition&gt;&gt; partitionsByHost;
+        final Map&lt;HostInfo, Set&lt;TopicPartition&gt;&gt; standbyPartitionsByHost;
+        final long encodedNextScheduledRebalanceMs;
+
+<span class="pc bpc" id="L1240" title="4 of 5 branches missed.">        switch (receivedAssignmentMetadataVersion) {</span>
+            case 1:
+<span class="nc" id="L1242">                validateActiveTaskEncoding(partitions, info, logPrefix);</span>
+
+<span class="nc" id="L1244">                activeTasks = getActiveTasks(partitions, info);</span>
+<span class="nc" id="L1245">                partitionsByHost = Collections.emptyMap();</span>
+<span class="nc" id="L1246">                standbyPartitionsByHost = Collections.emptyMap();</span>
+<span class="nc" id="L1247">                topicToPartitionInfo = Collections.emptyMap();</span>
+<span class="nc" id="L1248">                encodedNextScheduledRebalanceMs = Long.MAX_VALUE;</span>
+<span class="nc" id="L1249">                break;</span>
+            case 2:
+            case 3:
+            case 4:
+            case 5:
+<span class="nc" id="L1254">                validateActiveTaskEncoding(partitions, info, logPrefix);</span>
+
+<span class="nc" id="L1256">                activeTasks = getActiveTasks(partitions, info);</span>
+<span class="nc" id="L1257">                partitionsByHost = info.partitionsByHost();</span>
+<span class="nc" id="L1258">                standbyPartitionsByHost = Collections.emptyMap();</span>
+<span class="nc" id="L1259">                topicToPartitionInfo = getTopicPartitionInfo(partitionsByHost);</span>
+<span class="nc" id="L1260">                encodedNextScheduledRebalanceMs = Long.MAX_VALUE;</span>
+<span class="nc" id="L1261">                break;</span>
+            case 6:
+<span class="nc" id="L1263">                validateActiveTaskEncoding(partitions, info, logPrefix);</span>
+
+<span class="nc" id="L1265">                activeTasks = getActiveTasks(partitions, info);</span>
+<span class="nc" id="L1266">                partitionsByHost = info.partitionsByHost();</span>
+<span class="nc" id="L1267">                standbyPartitionsByHost = info.standbyPartitionByHost();</span>
+<span class="nc" id="L1268">                topicToPartitionInfo = getTopicPartitionInfo(partitionsByHost);</span>
+<span class="nc" id="L1269">                encodedNextScheduledRebalanceMs = Long.MAX_VALUE;</span>
+<span class="nc" id="L1270">                break;</span>
+            case 7:
+            case 8:
+            case 9:
+            case 10:
+<span class="fc" id="L1275">                validateActiveTaskEncoding(partitions, info, logPrefix);</span>
+
+<span class="fc" id="L1277">                activeTasks = getActiveTasks(partitions, info);</span>
+<span class="fc" id="L1278">                partitionsByHost = info.partitionsByHost();</span>
+<span class="fc" id="L1279">                standbyPartitionsByHost = info.standbyPartitionByHost();</span>
+<span class="fc" id="L1280">                topicToPartitionInfo = getTopicPartitionInfo(partitionsByHost);</span>
+<span class="fc" id="L1281">                encodedNextScheduledRebalanceMs = info.nextRebalanceMs();</span>
+<span class="fc" id="L1282">                break;</span>
+            default:
+<span class="nc" id="L1284">                throw new IllegalStateException(</span>
+                    &quot;This code should never be reached.&quot;
+                        + &quot; Please file a bug report at https://issues.apache.org/jira/projects/KAFKA/&quot;
+                );
+        }
+
+<span class="fc" id="L1290">        maybeScheduleFollowupRebalance(</span>
+            encodedNextScheduledRebalanceMs,
+            receivedAssignmentMetadataVersion,
+            latestCommonlySupportedVersion,
+<span class="fc" id="L1294">            partitionsByHost.keySet()</span>
+        );
+
+<span class="fc" id="L1297">        final Cluster fakeCluster = Cluster.empty().withPartitions(topicToPartitionInfo);</span>
+<span class="fc" id="L1298">        streamsMetadataState.onChange(partitionsByHost, standbyPartitionsByHost, fakeCluster);</span>
+
+        // we do not capture any exceptions but just let the exception thrown from consumer.poll directly
+        // since when stream thread captures it, either we close all tasks as dirty or we close thread
+<span class="fc" id="L1302">        taskManager.handleAssignment(activeTasks, info.standbyTasks());</span>
+<span class="fc" id="L1303">    }</span>
+
+    private void maybeScheduleFollowupRebalance(final long encodedNextScheduledRebalanceMs,
+                                                final int receivedAssignmentMetadataVersion,
+                                                final int latestCommonlySupportedVersion,
+                                                final Set&lt;HostInfo&gt; groupHostInfo) {
+<span class="pc bpc" id="L1309" title="1 of 2 branches missed.">        if (maybeUpdateSubscriptionVersion(receivedAssignmentMetadataVersion, latestCommonlySupportedVersion)) {</span>
+<span class="nc" id="L1310">            log.info(&quot;Requested to schedule immediate rebalance due to version probing.&quot;);</span>
+<span class="nc" id="L1311">            nextScheduledRebalanceMs.set(0L);</span>
+<span class="pc bpc" id="L1312" title="1 of 2 branches missed.">        } else if (!verifyHostInfo(groupHostInfo)) {</span>
+<span class="nc" id="L1313">            log.info(&quot;Requested to schedule immediate rebalance to update group with new host endpoint = {}.&quot;, userEndPoint);</span>
+<span class="nc" id="L1314">            nextScheduledRebalanceMs.set(0L);</span>
+<span class="pc bpc" id="L1315" title="1 of 2 branches missed.">        } else if (encodedNextScheduledRebalanceMs == 0L) {</span>
+<span class="nc" id="L1316">            log.info(&quot;Requested to schedule immediate rebalance for new tasks to be safely revoked from current owner.&quot;);</span>
+<span class="nc" id="L1317">            nextScheduledRebalanceMs.set(0L);</span>
+<span class="pc bpc" id="L1318" title="1 of 2 branches missed.">        } else if (encodedNextScheduledRebalanceMs &lt; Long.MAX_VALUE) {</span>
+<span class="nc" id="L1319">            log.info(&quot;Requested to schedule probing rebalance for {} ms.&quot;, encodedNextScheduledRebalanceMs);</span>
+<span class="nc" id="L1320">            nextScheduledRebalanceMs.set(encodedNextScheduledRebalanceMs);</span>
+        } else {
+<span class="fc" id="L1322">            log.info(&quot;No followup rebalance was requested, resetting the rebalance schedule.&quot;);</span>
+<span class="fc" id="L1323">            nextScheduledRebalanceMs.set(Long.MAX_VALUE);</span>
+        }
+<span class="fc" id="L1325">    }</span>
+
+    /**
+     * Verify that this client's host info was included in the map returned in the assignment, and trigger a
+     * rebalance if not. This may be necessary when using static membership, as a rejoining client will be handed
+     * back its original assignment to avoid an unnecessary rebalance. If the client's endpoint has changed, we need
+     * to force a rebalance for the other members in the group to get the updated host info for this client.
+     *
+     * @param groupHostInfo the HostInfo of all clients in the group
+     * @return false if the current host info does not match that in the group assignment
+     */
+    private boolean verifyHostInfo(final Set&lt;HostInfo&gt; groupHostInfo) {
+<span class="pc bpc" id="L1337" title="3 of 4 branches missed.">        if (userEndPoint != null &amp;&amp; !groupHostInfo.isEmpty()) {</span>
+<span class="nc" id="L1338">            final HostInfo myHostInfo = HostInfo.buildFromEndpoint(userEndPoint);</span>
+
+<span class="nc" id="L1340">            return groupHostInfo.contains(myHostInfo);</span>
+        } else {
+<span class="fc" id="L1342">            return true;</span>
+        }
+    }
+
+    // protected for upgrade test
+    protected static Map&lt;TaskId, Set&lt;TopicPartition&gt;&gt; getActiveTasks(final List&lt;TopicPartition&gt; partitions, final AssignmentInfo info) {
+<span class="fc" id="L1348">        final Map&lt;TaskId, Set&lt;TopicPartition&gt;&gt; activeTasks = new HashMap&lt;&gt;();</span>
+<span class="fc bfc" id="L1349" title="All 2 branches covered.">        for (int i = 0; i &lt; partitions.size(); i++) {</span>
+<span class="fc" id="L1350">            final TopicPartition partition = partitions.get(i);</span>
+<span class="fc" id="L1351">            final TaskId id = info.activeTasks().get(i);</span>
+<span class="fc" id="L1352">            activeTasks.computeIfAbsent(id, k1 -&gt; new HashSet&lt;&gt;()).add(partition);</span>
+        }
+<span class="fc" id="L1354">        return activeTasks;</span>
+    }
+
+    static Map&lt;TopicPartition, PartitionInfo&gt; getTopicPartitionInfo(final Map&lt;HostInfo, Set&lt;TopicPartition&gt;&gt; partitionsByHost) {
+<span class="fc" id="L1358">        final Map&lt;TopicPartition, PartitionInfo&gt; topicToPartitionInfo = new HashMap&lt;&gt;();</span>
+<span class="pc bpc" id="L1359" title="1 of 2 branches missed.">        for (final Set&lt;TopicPartition&gt; value : partitionsByHost.values()) {</span>
+<span class="nc bnc" id="L1360" title="All 2 branches missed.">            for (final TopicPartition topicPartition : value) {</span>
+<span class="nc" id="L1361">                topicToPartitionInfo.put(</span>
+                    topicPartition,
+                    new PartitionInfo(
+<span class="nc" id="L1364">                        topicPartition.topic(),</span>
+<span class="nc" id="L1365">                        topicPartition.partition(),</span>
+                        null,
+                        new Node[0],
+                        new Node[0]
+                    )
+                );
+<span class="nc" id="L1371">            }</span>
+<span class="nc" id="L1372">        }</span>
+<span class="fc" id="L1373">        return topicToPartitionInfo;</span>
+    }
+
+    private static void validateActiveTaskEncoding(final List&lt;TopicPartition&gt; partitions, final AssignmentInfo info, final String logPrefix) {
+        // the number of assigned partitions should be the same as number of active tasks, which
+        // could be duplicated if one task has more than one assigned partitions
+<span class="pc bpc" id="L1379" title="1 of 2 branches missed.">        if (partitions.size() != info.activeTasks().size()) {</span>
+<span class="nc" id="L1380">            throw new TaskAssignmentException(</span>
+<span class="nc" id="L1381">                String.format(</span>
+                    &quot;%sNumber of assigned partitions %d is not equal to &quot;
+                        + &quot;the number of active taskIds %d, assignmentInfo=%s&quot;,
+<span class="nc" id="L1384">                    logPrefix, partitions.size(),</span>
+<span class="nc" id="L1385">                    info.activeTasks().size(), info.toString()</span>
+                )
+            );
+        }
+<span class="fc" id="L1389">    }</span>
+
+    private int updateMinReceivedVersion(final int usedVersion, final int minReceivedMetadataVersion) {
+<span class="fc" id="L1392">        return Math.min(usedVersion, minReceivedMetadataVersion);</span>
+    }
+
+    private int updateMinSupportedVersion(final int supportedVersion, final int minSupportedMetadataVersion) {
+<span class="pc bpc" id="L1396" title="1 of 2 branches missed.">        if (supportedVersion &lt; minSupportedMetadataVersion) {</span>
+<span class="nc" id="L1397">            log.debug(&quot;Downgrade the current minimum supported version {} to the smaller seen supported version {}&quot;,</span>
+<span class="nc" id="L1398">                minSupportedMetadataVersion, supportedVersion);</span>
+<span class="nc" id="L1399">            return supportedVersion;</span>
+        } else {
+<span class="fc" id="L1401">            log.debug(&quot;Current minimum supported version remains at {}, last seen supported version was {}&quot;,</span>
+<span class="fc" id="L1402">                minSupportedMetadataVersion, supportedVersion);</span>
+<span class="fc" id="L1403">            return minSupportedMetadataVersion;</span>
+        }
+    }
+
+    // following functions are for test only
+    void setInternalTopicManager(final InternalTopicManager internalTopicManager) {
+<span class="nc" id="L1409">        this.internalTopicManager = internalTopicManager;</span>
+<span class="nc" id="L1410">    }</span>
+
+    RebalanceProtocol rebalanceProtocol() {
+<span class="nc" id="L1413">        return rebalanceProtocol;</span>
+    }
+
+    protected String userEndPoint() {
+<span class="nc" id="L1417">        return userEndPoint;</span>
+    }
+
+    protected TaskManager taskManager() {
+<span class="nc" id="L1421">        return taskManager;</span>
+    }
+
+    protected byte uniqueField() {
+<span class="nc" id="L1425">        return uniqueField;</span>
+    }
+
+    protected void handleRebalanceStart(final Set&lt;String&gt; topics) {
+<span class="fc" id="L1429">        taskManager.handleRebalanceStart(topics);</span>
+<span class="fc" id="L1430">    }</span>
+
+    long acceptableRecoveryLag() {
+<span class="nc" id="L1433">        return assignmentConfigs.acceptableRecoveryLag;</span>
+    }
+
+    int maxWarmupReplicas() {
+<span class="nc" id="L1437">        return assignmentConfigs.maxWarmupReplicas;</span>
+    }
+
+    int numStandbyReplicas() {
+<span class="fc" id="L1441">        return assignmentConfigs.numStandbyReplicas;</span>
+    }
+
+    long probingRebalanceIntervalMs() {
+<span class="nc" id="L1445">        return assignmentConfigs.probingRebalanceIntervalMs;</span>
+    }
+
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

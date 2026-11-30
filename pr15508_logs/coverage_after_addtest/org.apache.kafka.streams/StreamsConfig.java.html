@@ -1,0 +1,1523 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>StreamsConfig.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">streams</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.streams</a> &gt; <span class="el_source">StreamsConfig.java</span></div><h1>StreamsConfig.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.streams;
+
+import org.apache.kafka.clients.CommonClientConfigs;
+import org.apache.kafka.clients.admin.Admin;
+import org.apache.kafka.clients.admin.AdminClientConfig;
+import org.apache.kafka.clients.consumer.ConsumerConfig;
+import org.apache.kafka.clients.consumer.KafkaConsumer;
+import org.apache.kafka.clients.producer.KafkaProducer;
+import org.apache.kafka.clients.producer.ProducerConfig;
+import org.apache.kafka.common.config.AbstractConfig;
+import org.apache.kafka.common.config.ConfigDef;
+import org.apache.kafka.common.config.ConfigDef.Importance;
+import org.apache.kafka.common.config.ConfigDef.Type;
+import org.apache.kafka.common.config.ConfigException;
+import org.apache.kafka.common.config.TopicConfig;
+import org.apache.kafka.common.metrics.Sensor;
+import org.apache.kafka.common.metrics.Sensor.RecordingLevel;
+import org.apache.kafka.common.serialization.Serde;
+import org.apache.kafka.streams.errors.DefaultProductionExceptionHandler;
+import org.apache.kafka.streams.errors.DeserializationExceptionHandler;
+import org.apache.kafka.streams.errors.LogAndFailExceptionHandler;
+import org.apache.kafka.streams.errors.ProductionExceptionHandler;
+import org.apache.kafka.streams.errors.StreamsException;
+import org.apache.kafka.streams.processor.FailOnInvalidTimestamp;
+import org.apache.kafka.streams.processor.TimestampExtractor;
+import org.apache.kafka.streams.processor.internals.StreamThread;
+import org.apache.kafka.streams.processor.internals.StreamsPartitionAssignor;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.io.File;
+import java.time.Duration;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Properties;
+import java.util.Set;
+
+import static org.apache.kafka.common.IsolationLevel.READ_COMMITTED;
+import static org.apache.kafka.common.config.ConfigDef.Range.atLeast;
+import static org.apache.kafka.common.config.ConfigDef.Range.between;
+import static org.apache.kafka.common.config.ConfigDef.ValidString.in;
+import static org.apache.kafka.common.config.ConfigDef.parseType;
+
+/**
+ * Configuration for a {@link KafkaStreams} instance.
+ * Can also be used to configure the Kafka Streams internal {@link KafkaConsumer}, {@link KafkaProducer} and {@link Admin}.
+ * To avoid consumer/producer/admin property conflicts, you should prefix those properties using
+ * {@link #consumerPrefix(String)}, {@link #producerPrefix(String)} and {@link #adminClientPrefix(String)}, respectively.
+ * &lt;p&gt;
+ * Example:
+ * &lt;pre&gt;{@code
+ * // potentially wrong: sets &quot;metadata.max.age.ms&quot; to 1 minute for producer AND consumer
+ * Properties streamsProperties = new Properties();
+ * streamsProperties.put(ConsumerConfig.METADATA_MAX_AGE_CONFIG, 60000);
+ * // or
+ * streamsProperties.put(ProducerConfig.METADATA_MAX_AGE_CONFIG, 60000);
+ *
+ * // suggested:
+ * Properties streamsProperties = new Properties();
+ * // sets &quot;metadata.max.age.ms&quot; to 1 minute for consumer only
+ * streamsProperties.put(StreamsConfig.consumerPrefix(ConsumerConfig.METADATA_MAX_AGE_CONFIG), 60000);
+ * // sets &quot;metadata.max.age.ms&quot; to 1 minute for producer only
+ * streamsProperties.put(StreamsConfig.producerPrefix(ProducerConfig.METADATA_MAX_AGE_CONFIG), 60000);
+ *
+ * StreamsConfig streamsConfig = new StreamsConfig(streamsProperties);
+ * }&lt;/pre&gt;
+ *
+ * This instance can also be used to pass in custom configurations to different modules (e.g. passing a special config in your customized serde class).
+ * The consumer/producer/admin prefix can also be used to distinguish these custom config values passed to different clients with the same config name.
+ * * Example:
+ * &lt;pre&gt;{@code
+ * Properties streamsProperties = new Properties();
+ * // sets &quot;my.custom.config&quot; to &quot;foo&quot; for consumer only
+ * streamsProperties.put(StreamsConfig.consumerPrefix(&quot;my.custom.config&quot;), &quot;foo&quot;);
+ * // sets &quot;my.custom.config&quot; to &quot;bar&quot; for producer only
+ * streamsProperties.put(StreamsConfig.producerPrefix(&quot;my.custom.config&quot;), &quot;bar&quot;);
+ * // sets &quot;my.custom.config2&quot; to &quot;boom&quot; for all clients universally
+ * streamsProperties.put(&quot;my.custom.config2&quot;, &quot;boom&quot;);
+ *
+ * // as a result, inside producer's serde class configure(..) function,
+ * // users can now read both key-value pairs &quot;my.custom.config&quot; -&gt; &quot;foo&quot;
+ * // and &quot;my.custom.config2&quot; -&gt; &quot;boom&quot; from the config map
+ * StreamsConfig streamsConfig = new StreamsConfig(streamsProperties);
+ * }&lt;/pre&gt;
+ *
+ *
+ * When increasing {@link ProducerConfig#MAX_BLOCK_MS_CONFIG} to be more resilient to non-available brokers you should also
+ * increase {@link ConsumerConfig#MAX_POLL_INTERVAL_MS_CONFIG} using the following guidance:
+ * &lt;pre&gt;
+ *     max.poll.interval.ms &amp;gt; max.block.ms
+ * &lt;/pre&gt;
+ *
+ *
+ * Kafka Streams requires at least the following properties to be set:
+ * &lt;ul&gt;
+ *  &lt;li&gt;{@link #APPLICATION_ID_CONFIG &quot;application.id&quot;}&lt;/li&gt;
+ *  &lt;li&gt;{@link #BOOTSTRAP_SERVERS_CONFIG &quot;bootstrap.servers&quot;}&lt;/li&gt;
+ * &lt;/ul&gt;
+ *
+ * By default, Kafka Streams does not allow users to overwrite the following properties (Streams setting shown in parentheses):
+ * &lt;ul&gt;
+ *   &lt;li&gt;{@link ConsumerConfig#GROUP_ID_CONFIG &quot;group.id&quot;} (&amp;lt;application.id&amp;gt;) - Streams client will always use the application ID a consumer group ID&lt;/li&gt;
+ *   &lt;li&gt;{@link ConsumerConfig#ENABLE_AUTO_COMMIT_CONFIG &quot;enable.auto.commit&quot;} (false) - Streams client will always disable/turn off auto committing&lt;/li&gt;
+ *   &lt;li&gt;{@link ConsumerConfig#PARTITION_ASSIGNMENT_STRATEGY_CONFIG &quot;partition.assignment.strategy&quot;} (&lt;code&gt;StreamsPartitionAssignor&lt;/code&gt;) - Streams client will always use its own partition assignor&lt;/li&gt;
+ * &lt;/ul&gt;
+ *
+ * If {@link #PROCESSING_GUARANTEE_CONFIG &quot;processing.guarantee&quot;} is set to {@link #EXACTLY_ONCE_V2 &quot;exactly_once_v2&quot;},
+ * {@link #EXACTLY_ONCE &quot;exactly_once&quot;} (deprecated), or {@link #EXACTLY_ONCE_BETA &quot;exactly_once_beta&quot;} (deprecated), Kafka Streams does not
+ * allow users to overwrite the following properties (Streams setting shown in parentheses):
+ * &lt;ul&gt;
+ *   &lt;li&gt;{@link ConsumerConfig#ISOLATION_LEVEL_CONFIG &quot;isolation.level&quot;} (read_committed) - Consumers will always read committed data only&lt;/li&gt;
+ *   &lt;li&gt;{@link ProducerConfig#ENABLE_IDEMPOTENCE_CONFIG &quot;enable.idempotence&quot;} (true) - Producer will always have idempotency enabled&lt;/li&gt;
+ * &lt;/ul&gt;
+ *
+ * @see KafkaStreams#KafkaStreams(org.apache.kafka.streams.Topology, Properties)
+ * @see ConsumerConfig
+ * @see ProducerConfig
+ */
+public class StreamsConfig extends AbstractConfig {
+
+<span class="nc" id="L139">    private static final Logger log = LoggerFactory.getLogger(StreamsConfig.class);</span>
+
+    private static final ConfigDef CONFIG;
+
+    private final boolean eosEnabled;
+    private static final long DEFAULT_COMMIT_INTERVAL_MS = 30000L;
+    private static final long EOS_DEFAULT_COMMIT_INTERVAL_MS = 100L;
+    private static final int DEFAULT_TRANSACTION_TIMEOUT = 10000;
+
+    public static final int DUMMY_THREAD_INDEX = 1;
+    public static final long MAX_TASK_IDLE_MS_DISABLED = -1;
+
+    /**
+     * Prefix used to provide default topic configs to be applied when creating internal topics.
+     * These should be valid properties from {@link org.apache.kafka.common.config.TopicConfig TopicConfig}.
+     * It is recommended to use {@link #topicPrefix(String)}.
+     */
+    // TODO: currently we cannot get the full topic configurations and hence cannot allow topic configs without the prefix,
+    //       this can be lifted once kafka.log.LogConfig is completely deprecated by org.apache.kafka.common.config.TopicConfig
+    @SuppressWarnings(&quot;WeakerAccess&quot;)
+    public static final String TOPIC_PREFIX = &quot;topic.&quot;;
+
+    /**
+     * Prefix used to isolate {@link KafkaConsumer consumer} configs from other client configs.
+     * It is recommended to use {@link #consumerPrefix(String)} to add this prefix to {@link ConsumerConfig consumer
+     * properties}.
+     */
+    @SuppressWarnings(&quot;WeakerAccess&quot;)
+    public static final String CONSUMER_PREFIX = &quot;consumer.&quot;;
+
+    /**
+     * Prefix used to override {@link KafkaConsumer consumer} configs for the main consumer client from
+     * the general consumer client configs. The override precedence is the following (from highest to lowest precedence):
+     * 1. main.consumer.[config-name]
+     * 2. consumer.[config-name]
+     * 3. [config-name]
+     */
+    @SuppressWarnings(&quot;WeakerAccess&quot;)
+    public static final String MAIN_CONSUMER_PREFIX = &quot;main.consumer.&quot;;
+
+    /**
+     * Prefix used to override {@link KafkaConsumer consumer} configs for the restore consumer client from
+     * the general consumer client configs. The override precedence is the following (from highest to lowest precedence):
+     * 1. restore.consumer.[config-name]
+     * 2. consumer.[config-name]
+     * 3. [config-name]
+     */
+    @SuppressWarnings(&quot;WeakerAccess&quot;)
+    public static final String RESTORE_CONSUMER_PREFIX = &quot;restore.consumer.&quot;;
+
+    /**
+     * Prefix used to override {@link KafkaConsumer consumer} configs for the global consumer client from
+     * the general consumer client configs. The override precedence is the following (from highest to lowest precedence):
+     * 1. global.consumer.[config-name]
+     * 2. consumer.[config-name]
+     * 3. [config-name]
+     */
+    @SuppressWarnings(&quot;WeakerAccess&quot;)
+    public static final String GLOBAL_CONSUMER_PREFIX = &quot;global.consumer.&quot;;
+
+    /**
+     * Prefix used to isolate {@link KafkaProducer producer} configs from other client configs.
+     * It is recommended to use {@link #producerPrefix(String)} to add this prefix to {@link ProducerConfig producer
+     * properties}.
+     */
+    @SuppressWarnings(&quot;WeakerAccess&quot;)
+    public static final String PRODUCER_PREFIX = &quot;producer.&quot;;
+
+    /**
+     * Prefix used to isolate {@link Admin admin} configs from other client configs.
+     * It is recommended to use {@link #adminClientPrefix(String)} to add this prefix to {@link AdminClientConfig admin
+     * client properties}.
+     */
+    @SuppressWarnings(&quot;WeakerAccess&quot;)
+    public static final String ADMIN_CLIENT_PREFIX = &quot;admin.&quot;;
+
+    /**
+     * Config value for parameter {@link #TOPOLOGY_OPTIMIZATION_CONFIG &quot;topology.optimization&quot;} for disabling topology optimization
+     */
+    public static final String NO_OPTIMIZATION = &quot;none&quot;;
+
+    /**
+     * Config value for parameter {@link #TOPOLOGY_OPTIMIZATION_CONFIG &quot;topology.optimization&quot;} for enabling topology optimization
+     */
+    public static final String OPTIMIZE = &quot;all&quot;;
+
+    /**
+     * Config value for parameter {@link #UPGRADE_FROM_CONFIG &quot;upgrade.from&quot;} for upgrading an application from version {@code 0.10.0.x}.
+     */
+    @SuppressWarnings(&quot;WeakerAccess&quot;)
+    public static final String UPGRADE_FROM_0100 = &quot;0.10.0&quot;;
+
+    /**
+     * Config value for parameter {@link #UPGRADE_FROM_CONFIG &quot;upgrade.from&quot;} for upgrading an application from version {@code 0.10.1.x}.
+     */
+    @SuppressWarnings(&quot;WeakerAccess&quot;)
+    public static final String UPGRADE_FROM_0101 = &quot;0.10.1&quot;;
+
+    /**
+     * Config value for parameter {@link #UPGRADE_FROM_CONFIG &quot;upgrade.from&quot;} for upgrading an application from version {@code 0.10.2.x}.
+     */
+    @SuppressWarnings(&quot;WeakerAccess&quot;)
+    public static final String UPGRADE_FROM_0102 = &quot;0.10.2&quot;;
+
+    /**
+     * Config value for parameter {@link #UPGRADE_FROM_CONFIG &quot;upgrade.from&quot;} for upgrading an application from version {@code 0.11.0.x}.
+     */
+    @SuppressWarnings(&quot;WeakerAccess&quot;)
+    public static final String UPGRADE_FROM_0110 = &quot;0.11.0&quot;;
+
+    /**
+     * Config value for parameter {@link #UPGRADE_FROM_CONFIG &quot;upgrade.from&quot;} for upgrading an application from version {@code 1.0.x}.
+     */
+    @SuppressWarnings(&quot;WeakerAccess&quot;)
+    public static final String UPGRADE_FROM_10 = &quot;1.0&quot;;
+
+    /**
+     * Config value for parameter {@link #UPGRADE_FROM_CONFIG &quot;upgrade.from&quot;} for upgrading an application from version {@code 1.1.x}.
+     */
+    @SuppressWarnings(&quot;WeakerAccess&quot;)
+    public static final String UPGRADE_FROM_11 = &quot;1.1&quot;;
+
+    /**
+     * Config value for parameter {@link #UPGRADE_FROM_CONFIG &quot;upgrade.from&quot;} for upgrading an application from version {@code 2.0.x}.
+     */
+    @SuppressWarnings(&quot;WeakerAccess&quot;)
+    public static final String UPGRADE_FROM_20 = &quot;2.0&quot;;
+
+    /**
+     * Config value for parameter {@link #UPGRADE_FROM_CONFIG &quot;upgrade.from&quot;} for upgrading an application from version {@code 2.1.x}.
+     */
+    @SuppressWarnings(&quot;WeakerAccess&quot;)
+    public static final String UPGRADE_FROM_21 = &quot;2.1&quot;;
+
+    /**
+     * Config value for parameter {@link #UPGRADE_FROM_CONFIG &quot;upgrade.from&quot;} for upgrading an application from version {@code 2.2.x}.
+     */
+    @SuppressWarnings(&quot;WeakerAccess&quot;)
+    public static final String UPGRADE_FROM_22 = &quot;2.2&quot;;
+
+    /**
+     * Config value for parameter {@link #UPGRADE_FROM_CONFIG &quot;upgrade.from&quot;} for upgrading an application from version {@code 2.3.x}.
+     */
+    @SuppressWarnings(&quot;WeakerAccess&quot;)
+    public static final String UPGRADE_FROM_23 = &quot;2.3&quot;;
+
+    /**
+     * Config value for parameter {@link #PROCESSING_GUARANTEE_CONFIG &quot;processing.guarantee&quot;} for at-least-once processing guarantees.
+     */
+    @SuppressWarnings(&quot;WeakerAccess&quot;)
+    public static final String AT_LEAST_ONCE = &quot;at_least_once&quot;;
+
+    /**
+     * Config value for parameter {@link #PROCESSING_GUARANTEE_CONFIG &quot;processing.guarantee&quot;} for exactly-once processing guarantees.
+     * &lt;p&gt;
+     * Enabling exactly-once processing semantics requires broker version 0.11.0 or higher.
+     * If you enable this feature Kafka Streams will use more resources (like broker connections)
+     * compared to {@link #AT_LEAST_ONCE &quot;at_least_once&quot;} and {@link #EXACTLY_ONCE_V2 &quot;exactly_once_v2&quot;}.
+     *
+     * @deprecated Since 3.0.0, will be removed in 4.0. Use {@link #EXACTLY_ONCE_V2 &quot;exactly_once_v2&quot;} instead.
+     */
+    @SuppressWarnings(&quot;WeakerAccess&quot;)
+    @Deprecated
+    public static final String EXACTLY_ONCE = &quot;exactly_once&quot;;
+
+    /**
+     * Config value for parameter {@link #PROCESSING_GUARANTEE_CONFIG &quot;processing.guarantee&quot;} for exactly-once processing guarantees.
+     * &lt;p&gt;
+     * Enabling exactly-once (beta) requires broker version 2.5 or higher.
+     * If you enable this feature Kafka Streams will use fewer resources (like broker connections)
+     * compared to the {@link #EXACTLY_ONCE} (deprecated) case.
+     *
+     * @deprecated Since 3.0.0, will be removed in 4.0. Use {@link #EXACTLY_ONCE_V2 &quot;exactly_once_v2&quot;} instead.
+     */
+    @SuppressWarnings(&quot;WeakerAccess&quot;)
+    @Deprecated
+    public static final String EXACTLY_ONCE_BETA = &quot;exactly_once_beta&quot;;
+
+    /**
+     * Config value for parameter {@link #PROCESSING_GUARANTEE_CONFIG &quot;processing.guarantee&quot;} for exactly-once processing guarantees.
+     * &lt;p&gt;
+     * Enabling exactly-once-v2 requires broker version 2.5 or higher.
+     */
+    @SuppressWarnings(&quot;WeakerAccess&quot;)
+    public static final String EXACTLY_ONCE_V2 = &quot;exactly_once_v2&quot;;
+
+    /**
+     * Config value for parameter {@link #BUILT_IN_METRICS_VERSION_CONFIG &quot;built.in.metrics.version&quot;} for the latest built-in metrics version.
+     */
+    public static final String METRICS_LATEST = &quot;latest&quot;;
+
+    /** {@code acceptable.recovery.lag} */
+    public static final String ACCEPTABLE_RECOVERY_LAG_CONFIG = &quot;acceptable.recovery.lag&quot;;
+    private static final String ACCEPTABLE_RECOVERY_LAG_DOC = &quot;The maximum acceptable lag (number of offsets to catch up) for a client to be considered caught-up for an active task.&quot; +
+                                                                  &quot;Should correspond to a recovery time of well under a minute for a given workload. Must be at least 0.&quot;;
+
+    /** {@code application.id} */
+    @SuppressWarnings(&quot;WeakerAccess&quot;)
+    public static final String APPLICATION_ID_CONFIG = &quot;application.id&quot;;
+    private static final String APPLICATION_ID_DOC = &quot;An identifier for the stream processing application. Must be unique within the Kafka cluster. It is used as 1) the default client-id prefix, 2) the group-id for membership management, 3) the changelog topic prefix.&quot;;
+
+    /**{@code application.server} */
+    @SuppressWarnings(&quot;WeakerAccess&quot;)
+    public static final String APPLICATION_SERVER_CONFIG = &quot;application.server&quot;;
+    private static final String APPLICATION_SERVER_DOC = &quot;A host:port pair pointing to a user-defined endpoint that can be used for state store discovery and interactive queries on this KafkaStreams instance.&quot;;
+
+    /** {@code bootstrap.servers} */
+    @SuppressWarnings(&quot;WeakerAccess&quot;)
+    public static final String BOOTSTRAP_SERVERS_CONFIG = CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG;
+
+    /** {@code buffered.records.per.partition} */
+    @SuppressWarnings(&quot;WeakerAccess&quot;)
+    public static final String BUFFERED_RECORDS_PER_PARTITION_CONFIG = &quot;buffered.records.per.partition&quot;;
+    private static final String BUFFERED_RECORDS_PER_PARTITION_DOC = &quot;Maximum number of records to buffer per partition.&quot;;
+
+    /** {@code built.in.metrics.version} */
+    public static final String BUILT_IN_METRICS_VERSION_CONFIG = &quot;built.in.metrics.version&quot;;
+    private static final String BUILT_IN_METRICS_VERSION_DOC = &quot;Version of the built-in metrics to use.&quot;;
+
+    /** {@code cache.max.bytes.buffering} */
+    @SuppressWarnings(&quot;WeakerAccess&quot;)
+    public static final String CACHE_MAX_BYTES_BUFFERING_CONFIG = &quot;cache.max.bytes.buffering&quot;;
+    private static final String CACHE_MAX_BYTES_BUFFERING_DOC = &quot;Maximum number of memory bytes to be used for buffering across all threads&quot;;
+
+    /** {@code client.id} */
+    @SuppressWarnings(&quot;WeakerAccess&quot;)
+    public static final String CLIENT_ID_CONFIG = CommonClientConfigs.CLIENT_ID_CONFIG;
+    private static final String CLIENT_ID_DOC = &quot;An ID prefix string used for the client IDs of internal consumer, producer and restore-consumer,&quot; +
+        &quot; with pattern '&lt;client.id&gt;-StreamThread-&lt;threadSequenceNumber&gt;-&lt;consumer|producer|restore-consumer&gt;'.&quot;;
+
+    /** {@code commit.interval.ms} */
+    @SuppressWarnings(&quot;WeakerAccess&quot;)
+    public static final String COMMIT_INTERVAL_MS_CONFIG = &quot;commit.interval.ms&quot;;
+    private static final String COMMIT_INTERVAL_MS_DOC = &quot;The frequency in milliseconds with which to save the position of the processor.&quot; +
+        &quot; (Note, if &lt;code&gt;processing.guarantee&lt;/code&gt; is set to &lt;code&gt;&quot; + EXACTLY_ONCE_V2 + &quot;&lt;/code&gt;, &lt;code&gt;&quot; + EXACTLY_ONCE + &quot;&lt;/code&gt;,the default value is &lt;code&gt;&quot; + EOS_DEFAULT_COMMIT_INTERVAL_MS + &quot;&lt;/code&gt;,&quot; +
+        &quot; otherwise the default value is &lt;code&gt;&quot; + DEFAULT_COMMIT_INTERVAL_MS + &quot;&lt;/code&gt;.&quot;;
+
+    /** {@code connections.max.idle.ms} */
+    @SuppressWarnings(&quot;WeakerAccess&quot;)
+    public static final String CONNECTIONS_MAX_IDLE_MS_CONFIG = CommonClientConfigs.CONNECTIONS_MAX_IDLE_MS_CONFIG;
+
+    /** {@code default.deserialization.exception.handler} */
+    @SuppressWarnings(&quot;WeakerAccess&quot;)
+    public static final String DEFAULT_DESERIALIZATION_EXCEPTION_HANDLER_CLASS_CONFIG = &quot;default.deserialization.exception.handler&quot;;
+    private static final String DEFAULT_DESERIALIZATION_EXCEPTION_HANDLER_CLASS_DOC = &quot;Exception handling class that implements the &lt;code&gt;org.apache.kafka.streams.errors.DeserializationExceptionHandler&lt;/code&gt; interface.&quot;;
+
+    /** {@code default.production.exception.handler} */
+    @SuppressWarnings(&quot;WeakerAccess&quot;)
+    public static final String DEFAULT_PRODUCTION_EXCEPTION_HANDLER_CLASS_CONFIG = &quot;default.production.exception.handler&quot;;
+    private static final String DEFAULT_PRODUCTION_EXCEPTION_HANDLER_CLASS_DOC = &quot;Exception handling class that implements the &lt;code&gt;org.apache.kafka.streams.errors.ProductionExceptionHandler&lt;/code&gt; interface.&quot;;
+
+    /** {@code default.windowed.key.serde.inner} */
+    @SuppressWarnings(&quot;WeakerAccess&quot;)
+    @Deprecated
+    public static final String DEFAULT_WINDOWED_KEY_SERDE_INNER_CLASS = &quot;default.windowed.key.serde.inner&quot;;
+    private static final String DEFAULT_WINDOWED_KEY_SERDE_INNER_CLASS_DOC = &quot;Default serializer / deserializer for the inner class of a windowed key. Must implement the &quot; +
+        &quot;&lt;code&gt;org.apache.kafka.common.serialization.Serde&lt;/code&gt; interface.&quot;;
+
+    /** {@code default.windowed.value.serde.inner} */
+    @SuppressWarnings(&quot;WeakerAccess&quot;)
+    @Deprecated
+    public static final String DEFAULT_WINDOWED_VALUE_SERDE_INNER_CLASS = &quot;default.windowed.value.serde.inner&quot;;
+    private static final String DEFAULT_WINDOWED_VALUE_SERDE_INNER_CLASS_DOC = &quot;Default serializer / deserializer for the inner class of a windowed value. Must implement the &quot; +
+        &quot;&lt;code&gt;org.apache.kafka.common.serialization.Serde&lt;/code&gt; interface.&quot;;
+
+    public static final String WINDOWED_INNER_CLASS_SERDE = &quot;windowed.inner.class.serde&quot;;
+    private static final String WINDOWED_INNER_CLASS_SERDE_DOC = &quot; Default serializer / deserializer for the inner class of a windowed record. Must implement the \&quot; +\n&quot; +
+        &quot;        \&quot;&lt;code&gt;org.apache.kafka.common.serialization.Serde&lt;/code&gt; interface.. Note that setting this config in KafkaStreams application would result &quot; +
+        &quot;in an error as it is meant to be used only from Plain consumer client.&quot;;
+
+    /** {@code default key.serde} */
+    @SuppressWarnings(&quot;WeakerAccess&quot;)
+    public static final String DEFAULT_KEY_SERDE_CLASS_CONFIG = &quot;default.key.serde&quot;;
+    private static final String DEFAULT_KEY_SERDE_CLASS_DOC = &quot; Default serializer / deserializer class for key that implements the &lt;code&gt;org.apache.kafka.common.serialization.Serde&lt;/code&gt; interface. &quot;
+            + &quot;Note when windowed serde class is used, one needs to set the inner serde class that implements the &lt;code&gt;org.apache.kafka.common.serialization.Serde&lt;/code&gt; interface via '&quot;
+            + DEFAULT_WINDOWED_KEY_SERDE_INNER_CLASS + &quot;' or '&quot; + DEFAULT_WINDOWED_VALUE_SERDE_INNER_CLASS + &quot;' as well&quot;;
+
+    /** {@code default value.serde} */
+    @SuppressWarnings(&quot;WeakerAccess&quot;)
+    public static final String DEFAULT_VALUE_SERDE_CLASS_CONFIG = &quot;default.value.serde&quot;;
+    private static final String DEFAULT_VALUE_SERDE_CLASS_DOC = &quot;Default serializer / deserializer class for value that implements the &lt;code&gt;org.apache.kafka.common.serialization.Serde&lt;/code&gt; interface. &quot;
+            + &quot;Note when windowed serde class is used, one needs to set the inner serde class that implements the &lt;code&gt;org.apache.kafka.common.serialization.Serde&lt;/code&gt; interface via '&quot;
+            + DEFAULT_WINDOWED_KEY_SERDE_INNER_CLASS + &quot;' or '&quot; + DEFAULT_WINDOWED_VALUE_SERDE_INNER_CLASS + &quot;' as well&quot;;
+
+    /** {@code default.timestamp.extractor} */
+    @SuppressWarnings(&quot;WeakerAccess&quot;)
+    public static final String DEFAULT_TIMESTAMP_EXTRACTOR_CLASS_CONFIG = &quot;default.timestamp.extractor&quot;;
+    private static final String DEFAULT_TIMESTAMP_EXTRACTOR_CLASS_DOC = &quot;Default timestamp extractor class that implements the &lt;code&gt;org.apache.kafka.streams.processor.TimestampExtractor&lt;/code&gt; interface.&quot;;
+
+    /** {@code max.task.idle.ms} */
+    public static final String MAX_TASK_IDLE_MS_CONFIG = &quot;max.task.idle.ms&quot;;
+    private static final String MAX_TASK_IDLE_MS_DOC = &quot;This config controls whether joins and merges&quot;
+        + &quot; may produce out-of-order results.&quot;
+        + &quot; The config value is the maximum amount of time in milliseconds a stream task will stay idle&quot;
+        + &quot; when it is fully caught up on some (but not all) input partitions&quot;
+        + &quot; to wait for producers to send additional records and avoid potential&quot;
+        + &quot; out-of-order record processing across multiple input streams.&quot;
+        + &quot; The default (zero) does not wait for producers to send more records,&quot;
+        + &quot; but it does wait to fetch data that is already present on the brokers.&quot;
+        + &quot; This default means that for records that are already present on the brokers,&quot;
+        + &quot; Streams will process them in timestamp order.&quot;
+        + &quot; Set to -1 to disable idling entirely and process any locally available data,&quot;
+        + &quot; even though doing so may produce out-of-order processing.&quot;;
+
+    /** {@code max.warmup.replicas} */
+    public static final String MAX_WARMUP_REPLICAS_CONFIG = &quot;max.warmup.replicas&quot;;
+    private static final String MAX_WARMUP_REPLICAS_DOC = &quot;The maximum number of warmup replicas (extra standbys beyond the configured num.standbys) that can be assigned at once for the purpose of keeping &quot; +
+                                                              &quot; the task available on one instance while it is warming up on another instance it has been reassigned to. Used to throttle how much extra broker &quot; +
+                                                              &quot; traffic and cluster state can be used for high availability. Must be at least 1.&quot;;
+
+    /** {@code metadata.max.age.ms} */
+    @SuppressWarnings(&quot;WeakerAccess&quot;)
+    public static final String METADATA_MAX_AGE_CONFIG = CommonClientConfigs.METADATA_MAX_AGE_CONFIG;
+
+    /** {@code metrics.num.samples} */
+    @SuppressWarnings(&quot;WeakerAccess&quot;)
+    public static final String METRICS_NUM_SAMPLES_CONFIG = CommonClientConfigs.METRICS_NUM_SAMPLES_CONFIG;
+
+    /** {@code metrics.record.level} */
+    @SuppressWarnings(&quot;WeakerAccess&quot;)
+    public static final String METRICS_RECORDING_LEVEL_CONFIG = CommonClientConfigs.METRICS_RECORDING_LEVEL_CONFIG;
+
+    /** {@code metric.reporters} */
+    @SuppressWarnings(&quot;WeakerAccess&quot;)
+    public static final String METRIC_REPORTER_CLASSES_CONFIG = CommonClientConfigs.METRIC_REPORTER_CLASSES_CONFIG;
+
+    /** {@code metrics.sample.window.ms} */
+    @SuppressWarnings(&quot;WeakerAccess&quot;)
+    public static final String METRICS_SAMPLE_WINDOW_MS_CONFIG = CommonClientConfigs.METRICS_SAMPLE_WINDOW_MS_CONFIG;
+
+    /** {@code num.standby.replicas} */
+    @SuppressWarnings(&quot;WeakerAccess&quot;)
+    public static final String NUM_STANDBY_REPLICAS_CONFIG = &quot;num.standby.replicas&quot;;
+    private static final String NUM_STANDBY_REPLICAS_DOC = &quot;The number of standby replicas for each task.&quot;;
+
+    /** {@code num.stream.threads} */
+    @SuppressWarnings(&quot;WeakerAccess&quot;)
+    public static final String NUM_STREAM_THREADS_CONFIG = &quot;num.stream.threads&quot;;
+    private static final String NUM_STREAM_THREADS_DOC = &quot;The number of threads to execute stream processing.&quot;;
+
+    /** {@code poll.ms} */
+    @SuppressWarnings(&quot;WeakerAccess&quot;)
+    public static final String POLL_MS_CONFIG = &quot;poll.ms&quot;;
+    private static final String POLL_MS_DOC = &quot;The amount of time in milliseconds to block waiting for input.&quot;;
+
+    /** {@code probing.rebalance.interval.ms} */
+    public static final String PROBING_REBALANCE_INTERVAL_MS_CONFIG = &quot;probing.rebalance.interval.ms&quot;;
+    private static final String PROBING_REBALANCE_INTERVAL_MS_DOC = &quot;The maximum time in milliseconds to wait before triggering a rebalance to probe for warmup replicas that have finished warming up and are ready to become active.&quot; +
+        &quot; Probing rebalances will continue to be triggered until the assignment is balanced. Must be at least 1 minute.&quot;;
+
+    /** {@code processing.guarantee} */
+    @SuppressWarnings(&quot;WeakerAccess&quot;)
+    public static final String PROCESSING_GUARANTEE_CONFIG = &quot;processing.guarantee&quot;;
+    private static final String PROCESSING_GUARANTEE_DOC = &quot;The processing guarantee that should be used. &quot; +
+        &quot;Possible values are &lt;code&gt;&quot; + AT_LEAST_ONCE + &quot;&lt;/code&gt; (default) &quot; +
+        &quot;and &lt;code&gt;&quot; + EXACTLY_ONCE_V2 + &quot;&lt;/code&gt; (requires brokers version 2.5 or higher). &quot; +
+        &quot;Deprecated options are &lt;code&gt;&quot; + EXACTLY_ONCE + &quot;&lt;/code&gt; (requires brokers version 0.11.0 or higher) &quot; +
+        &quot;and &lt;code&gt;&quot; + EXACTLY_ONCE_BETA + &quot;&lt;/code&gt; (requires brokers version 2.5 or higher). &quot; +
+        &quot;Note that exactly-once processing requires a cluster of at least three brokers by default what is the &quot; +
+        &quot;recommended setting for production; for development you can change this, by adjusting broker setting &quot; +
+        &quot;&lt;code&gt;transaction.state.log.replication.factor&lt;/code&gt; and &lt;code&gt;transaction.state.log.min.isr&lt;/code&gt;.&quot;;
+
+    /** {@code receive.buffer.bytes} */
+    @SuppressWarnings(&quot;WeakerAccess&quot;)
+    public static final String RECEIVE_BUFFER_CONFIG = CommonClientConfigs.RECEIVE_BUFFER_CONFIG;
+
+    /** {@code reconnect.backoff.ms} */
+    @SuppressWarnings(&quot;WeakerAccess&quot;)
+    public static final String RECONNECT_BACKOFF_MS_CONFIG = CommonClientConfigs.RECONNECT_BACKOFF_MS_CONFIG;
+
+    /** {@code reconnect.backoff.max} */
+    @SuppressWarnings(&quot;WeakerAccess&quot;)
+    public static final String RECONNECT_BACKOFF_MAX_MS_CONFIG = CommonClientConfigs.RECONNECT_BACKOFF_MAX_MS_CONFIG;
+
+    /** {@code replication.factor} */
+    @SuppressWarnings(&quot;WeakerAccess&quot;)
+    public static final String REPLICATION_FACTOR_CONFIG = &quot;replication.factor&quot;;
+    private static final String REPLICATION_FACTOR_DOC = &quot;The replication factor for change log topics and repartition topics created by the stream processing application.&quot;
+        + &quot; The default of &lt;code&gt;-1&lt;/code&gt; (meaning: use broker default replication factor) requires broker version 2.4 or newer&quot;;
+
+    /** {@code request.timeout.ms} */
+    @SuppressWarnings(&quot;WeakerAccess&quot;)
+    public static final String REQUEST_TIMEOUT_MS_CONFIG = CommonClientConfigs.REQUEST_TIMEOUT_MS_CONFIG;
+
+    /**
+     * {@code retries}
+     * &lt;p&gt;
+     * This config is ignored by Kafka Streams. Note, that the internal clients (producer, admin) are still impacted by this config.
+     *
+     * @deprecated since 2.7
+     */
+    @SuppressWarnings(&quot;WeakerAccess&quot;)
+    @Deprecated
+    public static final String RETRIES_CONFIG = CommonClientConfigs.RETRIES_CONFIG;
+
+    /** {@code retry.backoff.ms} */
+    @SuppressWarnings(&quot;WeakerAccess&quot;)
+    public static final String RETRY_BACKOFF_MS_CONFIG = CommonClientConfigs.RETRY_BACKOFF_MS_CONFIG;
+
+    /** {@code rocksdb.config.setter} */
+    @SuppressWarnings(&quot;WeakerAccess&quot;)
+    public static final String ROCKSDB_CONFIG_SETTER_CLASS_CONFIG = &quot;rocksdb.config.setter&quot;;
+    private static final String ROCKSDB_CONFIG_SETTER_CLASS_DOC = &quot;A Rocks DB config setter class or class name that implements the &lt;code&gt;org.apache.kafka.streams.state.RocksDBConfigSetter&lt;/code&gt; interface&quot;;
+
+    /** {@code security.protocol} */
+    @SuppressWarnings(&quot;WeakerAccess&quot;)
+    public static final String SECURITY_PROTOCOL_CONFIG = CommonClientConfigs.SECURITY_PROTOCOL_CONFIG;
+
+    /** {@code send.buffer.bytes} */
+    @SuppressWarnings(&quot;WeakerAccess&quot;)
+    public static final String SEND_BUFFER_CONFIG = CommonClientConfigs.SEND_BUFFER_CONFIG;
+
+    /** {@code state.cleanup.delay} */
+    @SuppressWarnings(&quot;WeakerAccess&quot;)
+    public static final String STATE_CLEANUP_DELAY_MS_CONFIG = &quot;state.cleanup.delay.ms&quot;;
+    private static final String STATE_CLEANUP_DELAY_MS_DOC = &quot;The amount of time in milliseconds to wait before deleting state when a partition has migrated. Only state directories that have not been modified for at least &lt;code&gt;state.cleanup.delay.ms&lt;/code&gt; will be removed&quot;;
+
+    /** {@code state.dir} */
+    @SuppressWarnings(&quot;WeakerAccess&quot;)
+    public static final String STATE_DIR_CONFIG = &quot;state.dir&quot;;
+    private static final String STATE_DIR_DOC = &quot;Directory location for state store. This path must be unique for each streams instance sharing the same underlying filesystem.&quot;;
+
+    /** {@code task.timeout.ms} */
+    public static final String TASK_TIMEOUT_MS_CONFIG = &quot;task.timeout.ms&quot;;
+    public static final String TASK_TIMEOUT_MS_DOC = &quot;The maximum amount of time in milliseconds a task might stall due to internal errors and retries until an error is raised. &quot; +
+        &quot;For a timeout of 0ms, a task would raise an error for the first internal error. &quot; +
+        &quot;For any timeout larger than 0ms, a task will retry at least once before an error is raised.&quot;;
+
+    /** {@code topology.optimization} */
+    public static final String TOPOLOGY_OPTIMIZATION_CONFIG = &quot;topology.optimization&quot;;
+    private static final String TOPOLOGY_OPTIMIZATION_DOC = &quot;A configuration telling Kafka Streams if it should optimize the topology, disabled by default&quot;;
+
+    /** {@code window.size.ms} */
+    public static final String WINDOW_SIZE_MS_CONFIG = &quot;window.size.ms&quot;;
+    private static final String WINDOW_SIZE_MS_DOC = &quot;Sets window size for the deserializer in order to calculate window end times.&quot;;
+
+    /** {@code upgrade.from} */
+    @SuppressWarnings(&quot;WeakerAccess&quot;)
+    public static final String UPGRADE_FROM_CONFIG = &quot;upgrade.from&quot;;
+    private static final String UPGRADE_FROM_DOC = &quot;Allows upgrading in a backward compatible way. &quot; +
+        &quot;This is needed when upgrading from [0.10.0, 1.1] to 2.0+, or when upgrading from [2.0, 2.3] to 2.4+. &quot; +
+        &quot;When upgrading from 2.4 to a newer version it is not required to specify this config. Default is `null`. &quot; +
+        &quot;Accepted values are \&quot;&quot; + UPGRADE_FROM_0100 + &quot;\&quot;, \&quot;&quot; + UPGRADE_FROM_0101 + &quot;\&quot;, \&quot;&quot; +
+        UPGRADE_FROM_0102 + &quot;\&quot;, \&quot;&quot; + UPGRADE_FROM_0110 + &quot;\&quot;, \&quot;&quot; + UPGRADE_FROM_10 + &quot;\&quot;, \&quot;&quot; +
+        UPGRADE_FROM_11 + &quot;\&quot;, \&quot;&quot; + UPGRADE_FROM_20 + &quot;\&quot;, \&quot;&quot; + UPGRADE_FROM_21 + &quot;\&quot;, \&quot;&quot; +
+        UPGRADE_FROM_22 + &quot;\&quot;, \&quot;&quot; + UPGRADE_FROM_23 + &quot;\&quot; (for upgrading from the corresponding old version).&quot;;
+
+    /** {@code windowstore.changelog.additional.retention.ms} */
+    @SuppressWarnings(&quot;WeakerAccess&quot;)
+    public static final String WINDOW_STORE_CHANGE_LOG_ADDITIONAL_RETENTION_MS_CONFIG = &quot;windowstore.changelog.additional.retention.ms&quot;;
+    private static final String WINDOW_STORE_CHANGE_LOG_ADDITIONAL_RETENTION_MS_DOC = &quot;Added to a windows maintainMs to ensure data is not deleted from the log prematurely. Allows for clock drift. Default is 1 day&quot;;
+
+    /**
+     * {@code topology.optimization}
+     * @deprecated since 2.7; use {@link #TOPOLOGY_OPTIMIZATION_CONFIG} instead
+     */
+    @Deprecated
+    public static final String TOPOLOGY_OPTIMIZATION = TOPOLOGY_OPTIMIZATION_CONFIG;
+
+
+<span class="nc" id="L599">    private static final String[] NON_CONFIGURABLE_CONSUMER_DEFAULT_CONFIGS =</span>
+        new String[] {ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG};
+<span class="nc" id="L601">    private static final String[] NON_CONFIGURABLE_CONSUMER_EOS_CONFIGS =</span>
+        new String[] {ConsumerConfig.ISOLATION_LEVEL_CONFIG};
+<span class="nc" id="L603">    private static final String[] NON_CONFIGURABLE_PRODUCER_EOS_CONFIGS =</span>
+        new String[] {
+            ProducerConfig.ENABLE_IDEMPOTENCE_CONFIG,
+            ProducerConfig.MAX_IN_FLIGHT_REQUESTS_PER_CONNECTION,
+            ProducerConfig.TRANSACTIONAL_ID_CONFIG
+        };
+
+    static {
+<span class="nc" id="L611">        CONFIG = new ConfigDef()</span>
+
+            // HIGH
+
+<span class="nc" id="L615">            .define(APPLICATION_ID_CONFIG, // required with no default value</span>
+                    Type.STRING,
+                    Importance.HIGH,
+                    APPLICATION_ID_DOC)
+<span class="nc" id="L619">            .define(BOOTSTRAP_SERVERS_CONFIG, // required with no default value</span>
+                    Type.LIST,
+                    Importance.HIGH,
+                    CommonClientConfigs.BOOTSTRAP_SERVERS_DOC)
+<span class="nc" id="L623">            .define(STATE_DIR_CONFIG,</span>
+                    Type.STRING,
+<span class="nc" id="L625">                    System.getProperty(&quot;java.io.tmpdir&quot;) + File.separator + &quot;kafka-streams&quot;,</span>
+                    Importance.HIGH,
+                    STATE_DIR_DOC)
+
+            // MEDIUM
+
+<span class="nc" id="L631">            .define(ACCEPTABLE_RECOVERY_LAG_CONFIG,</span>
+                    Type.LONG,
+<span class="nc" id="L633">                    10_000L,</span>
+<span class="nc" id="L634">                    atLeast(0),</span>
+                    Importance.MEDIUM,
+                    ACCEPTABLE_RECOVERY_LAG_DOC)
+<span class="nc" id="L637">            .define(CACHE_MAX_BYTES_BUFFERING_CONFIG,</span>
+                    Type.LONG,
+<span class="nc" id="L639">                    10 * 1024 * 1024L,</span>
+<span class="nc" id="L640">                    atLeast(0),</span>
+                    Importance.MEDIUM,
+                    CACHE_MAX_BYTES_BUFFERING_DOC)
+<span class="nc" id="L643">            .define(CLIENT_ID_CONFIG,</span>
+                    Type.STRING,
+                    &quot;&quot;,
+                    Importance.MEDIUM,
+                    CLIENT_ID_DOC)
+<span class="nc" id="L648">            .define(DEFAULT_DESERIALIZATION_EXCEPTION_HANDLER_CLASS_CONFIG,</span>
+                    Type.CLASS,
+<span class="nc" id="L650">                    LogAndFailExceptionHandler.class.getName(),</span>
+                    Importance.MEDIUM,
+                    DEFAULT_DESERIALIZATION_EXCEPTION_HANDLER_CLASS_DOC)
+<span class="nc" id="L653">            .define(DEFAULT_KEY_SERDE_CLASS_CONFIG,</span>
+                    Type.CLASS,
+                    null,
+                    Importance.MEDIUM,
+                    DEFAULT_KEY_SERDE_CLASS_DOC)
+<span class="nc" id="L658">            .define(CommonClientConfigs.DEFAULT_LIST_KEY_SERDE_INNER_CLASS,</span>
+                    Type.CLASS,
+                    null,
+                    Importance.MEDIUM,
+                    CommonClientConfigs.DEFAULT_LIST_KEY_SERDE_INNER_CLASS_DOC)
+<span class="nc" id="L663">            .define(CommonClientConfigs.DEFAULT_LIST_VALUE_SERDE_INNER_CLASS,</span>
+                    Type.CLASS,
+                    null,
+                    Importance.MEDIUM,
+                    CommonClientConfigs.DEFAULT_LIST_VALUE_SERDE_INNER_CLASS_DOC)
+<span class="nc" id="L668">            .define(CommonClientConfigs.DEFAULT_LIST_KEY_SERDE_TYPE_CLASS,</span>
+                    Type.CLASS,
+                    null,
+                    Importance.MEDIUM,
+                    CommonClientConfigs.DEFAULT_LIST_KEY_SERDE_TYPE_CLASS_DOC)
+<span class="nc" id="L673">            .define(CommonClientConfigs.DEFAULT_LIST_VALUE_SERDE_TYPE_CLASS,</span>
+                    Type.CLASS,
+                    null,
+                    Importance.MEDIUM,
+                    CommonClientConfigs.DEFAULT_LIST_VALUE_SERDE_TYPE_CLASS_DOC)
+<span class="nc" id="L678">            .define(DEFAULT_PRODUCTION_EXCEPTION_HANDLER_CLASS_CONFIG,</span>
+                    Type.CLASS,
+<span class="nc" id="L680">                    DefaultProductionExceptionHandler.class.getName(),</span>
+                    Importance.MEDIUM,
+                    DEFAULT_PRODUCTION_EXCEPTION_HANDLER_CLASS_DOC)
+<span class="nc" id="L683">            .define(DEFAULT_TIMESTAMP_EXTRACTOR_CLASS_CONFIG,</span>
+                    Type.CLASS,
+<span class="nc" id="L685">                    FailOnInvalidTimestamp.class.getName(),</span>
+                    Importance.MEDIUM,
+                    DEFAULT_TIMESTAMP_EXTRACTOR_CLASS_DOC)
+<span class="nc" id="L688">            .define(DEFAULT_VALUE_SERDE_CLASS_CONFIG,</span>
+                    Type.CLASS,
+                    null,
+                    Importance.MEDIUM,
+                    DEFAULT_VALUE_SERDE_CLASS_DOC)
+<span class="nc" id="L693">            .define(MAX_TASK_IDLE_MS_CONFIG,</span>
+                    Type.LONG,
+<span class="nc" id="L695">                    0L,</span>
+                    Importance.MEDIUM,
+                    MAX_TASK_IDLE_MS_DOC)
+<span class="nc" id="L698">            .define(MAX_WARMUP_REPLICAS_CONFIG,</span>
+                    Type.INT,
+<span class="nc" id="L700">                    2,</span>
+<span class="nc" id="L701">                    atLeast(1),</span>
+                    Importance.MEDIUM,
+                    MAX_WARMUP_REPLICAS_DOC)
+<span class="nc" id="L704">            .define(NUM_STANDBY_REPLICAS_CONFIG,</span>
+                    Type.INT,
+<span class="nc" id="L706">                    0,</span>
+                    Importance.MEDIUM,
+                    NUM_STANDBY_REPLICAS_DOC)
+<span class="nc" id="L709">            .define(NUM_STREAM_THREADS_CONFIG,</span>
+                    Type.INT,
+<span class="nc" id="L711">                    1,</span>
+                    Importance.MEDIUM,
+                    NUM_STREAM_THREADS_DOC)
+<span class="nc" id="L714">            .define(PROCESSING_GUARANTEE_CONFIG,</span>
+                    Type.STRING,
+                    AT_LEAST_ONCE,
+<span class="nc" id="L717">                    in(AT_LEAST_ONCE, EXACTLY_ONCE, EXACTLY_ONCE_BETA, EXACTLY_ONCE_V2),</span>
+                    Importance.MEDIUM,
+                    PROCESSING_GUARANTEE_DOC)
+<span class="nc" id="L720">            .define(REPLICATION_FACTOR_CONFIG,</span>
+                    Type.INT,
+<span class="nc" id="L722">                    -1,</span>
+                    Importance.MEDIUM,
+                    REPLICATION_FACTOR_DOC)
+<span class="nc" id="L725">            .define(SECURITY_PROTOCOL_CONFIG,</span>
+                    Type.STRING,
+                    CommonClientConfigs.DEFAULT_SECURITY_PROTOCOL,
+                    Importance.MEDIUM,
+                    CommonClientConfigs.SECURITY_PROTOCOL_DOC)
+<span class="nc" id="L730">            .define(TASK_TIMEOUT_MS_CONFIG,</span>
+                    Type.LONG,
+<span class="nc" id="L732">                    Duration.ofMinutes(5L).toMillis(),</span>
+<span class="nc" id="L733">                    atLeast(0L),</span>
+                    Importance.MEDIUM,
+                    TASK_TIMEOUT_MS_DOC)
+<span class="nc" id="L736">            .define(TOPOLOGY_OPTIMIZATION_CONFIG,</span>
+                    Type.STRING,
+                    NO_OPTIMIZATION,
+<span class="nc" id="L739">                    in(NO_OPTIMIZATION, OPTIMIZE),</span>
+                    Importance.MEDIUM,
+                    TOPOLOGY_OPTIMIZATION_DOC)
+
+            // LOW
+
+<span class="nc" id="L745">            .define(APPLICATION_SERVER_CONFIG,</span>
+                    Type.STRING,
+                    &quot;&quot;,
+                    Importance.LOW,
+                    APPLICATION_SERVER_DOC)
+<span class="nc" id="L750">            .define(BUFFERED_RECORDS_PER_PARTITION_CONFIG,</span>
+                    Type.INT,
+<span class="nc" id="L752">                    1000,</span>
+                    Importance.LOW,
+                    BUFFERED_RECORDS_PER_PARTITION_DOC)
+<span class="nc" id="L755">            .define(BUILT_IN_METRICS_VERSION_CONFIG,</span>
+                    Type.STRING,
+                    METRICS_LATEST,
+<span class="nc" id="L758">                    in(</span>
+                        METRICS_LATEST
+                    ),
+                    Importance.LOW,
+                    BUILT_IN_METRICS_VERSION_DOC)
+<span class="nc" id="L763">            .define(COMMIT_INTERVAL_MS_CONFIG,</span>
+                    Type.LONG,
+<span class="nc" id="L765">                    DEFAULT_COMMIT_INTERVAL_MS,</span>
+<span class="nc" id="L766">                    atLeast(0),</span>
+                    Importance.LOW,
+                    COMMIT_INTERVAL_MS_DOC)
+<span class="nc" id="L769">            .define(CONNECTIONS_MAX_IDLE_MS_CONFIG,</span>
+                    ConfigDef.Type.LONG,
+<span class="nc" id="L771">                    9 * 60 * 1000L,</span>
+                    ConfigDef.Importance.LOW,
+                    CommonClientConfigs.CONNECTIONS_MAX_IDLE_MS_DOC)
+<span class="nc" id="L774">            .define(METADATA_MAX_AGE_CONFIG,</span>
+                    ConfigDef.Type.LONG,
+<span class="nc" id="L776">                    5 * 60 * 1000L,</span>
+<span class="nc" id="L777">                    atLeast(0),</span>
+                    ConfigDef.Importance.LOW,
+                    CommonClientConfigs.METADATA_MAX_AGE_DOC)
+<span class="nc" id="L780">            .define(METRICS_NUM_SAMPLES_CONFIG,</span>
+                    Type.INT,
+<span class="nc" id="L782">                    2,</span>
+<span class="nc" id="L783">                    atLeast(1),</span>
+                    Importance.LOW,
+                    CommonClientConfigs.METRICS_NUM_SAMPLES_DOC)
+<span class="nc" id="L786">            .define(METRIC_REPORTER_CLASSES_CONFIG,</span>
+                    Type.LIST,
+                    &quot;&quot;,
+                    Importance.LOW,
+                    CommonClientConfigs.METRIC_REPORTER_CLASSES_DOC)
+<span class="nc" id="L791">            .define(METRICS_RECORDING_LEVEL_CONFIG,</span>
+                    Type.STRING,
+<span class="nc" id="L793">                    Sensor.RecordingLevel.INFO.toString(),</span>
+<span class="nc" id="L794">                    in(Sensor.RecordingLevel.INFO.toString(), Sensor.RecordingLevel.DEBUG.toString(), RecordingLevel.TRACE.toString()),</span>
+                    Importance.LOW,
+                    CommonClientConfigs.METRICS_RECORDING_LEVEL_DOC)
+<span class="nc" id="L797">            .define(METRICS_SAMPLE_WINDOW_MS_CONFIG,</span>
+                    Type.LONG,
+<span class="nc" id="L799">                    30000L,</span>
+<span class="nc" id="L800">                    atLeast(0),</span>
+                    Importance.LOW,
+                    CommonClientConfigs.METRICS_SAMPLE_WINDOW_MS_DOC)
+<span class="nc" id="L803">            .define(POLL_MS_CONFIG,</span>
+                    Type.LONG,
+<span class="nc" id="L805">                    100L,</span>
+                    Importance.LOW,
+                    POLL_MS_DOC)
+<span class="nc" id="L808">            .define(PROBING_REBALANCE_INTERVAL_MS_CONFIG,</span>
+                    Type.LONG,
+<span class="nc" id="L810">                    10 * 60 * 1000L,</span>
+<span class="nc" id="L811">                    atLeast(60 * 1000L),</span>
+                    Importance.LOW,
+                    PROBING_REBALANCE_INTERVAL_MS_DOC)
+<span class="nc" id="L814">            .define(RECEIVE_BUFFER_CONFIG,</span>
+                    Type.INT,
+<span class="nc" id="L816">                    32 * 1024,</span>
+<span class="nc" id="L817">                    atLeast(CommonClientConfigs.RECEIVE_BUFFER_LOWER_BOUND),</span>
+                    Importance.LOW,
+                    CommonClientConfigs.RECEIVE_BUFFER_DOC)
+<span class="nc" id="L820">            .define(RECONNECT_BACKOFF_MS_CONFIG,</span>
+                    Type.LONG,
+<span class="nc" id="L822">                    50L,</span>
+<span class="nc" id="L823">                    atLeast(0L),</span>
+                    Importance.LOW,
+                    CommonClientConfigs.RECONNECT_BACKOFF_MS_DOC)
+<span class="nc" id="L826">            .define(RECONNECT_BACKOFF_MAX_MS_CONFIG,</span>
+                    Type.LONG,
+<span class="nc" id="L828">                    1000L,</span>
+<span class="nc" id="L829">                    atLeast(0L),</span>
+                    ConfigDef.Importance.LOW,
+                    CommonClientConfigs.RECONNECT_BACKOFF_MAX_MS_DOC)
+<span class="nc" id="L832">            .define(RETRIES_CONFIG,</span>
+                    Type.INT,
+<span class="nc" id="L834">                    0,</span>
+<span class="nc" id="L835">                    between(0, Integer.MAX_VALUE),</span>
+                    ConfigDef.Importance.LOW,
+                    CommonClientConfigs.RETRIES_DOC)
+<span class="nc" id="L838">            .define(RETRY_BACKOFF_MS_CONFIG,</span>
+                    Type.LONG,
+<span class="nc" id="L840">                    100L,</span>
+<span class="nc" id="L841">                    atLeast(0L),</span>
+                    ConfigDef.Importance.LOW,
+                    CommonClientConfigs.RETRY_BACKOFF_MS_DOC)
+<span class="nc" id="L844">            .define(REQUEST_TIMEOUT_MS_CONFIG,</span>
+                    Type.INT,
+<span class="nc" id="L846">                    40 * 1000,</span>
+<span class="nc" id="L847">                    atLeast(0),</span>
+                    ConfigDef.Importance.LOW,
+                    CommonClientConfigs.REQUEST_TIMEOUT_MS_DOC)
+<span class="nc" id="L850">            .define(ROCKSDB_CONFIG_SETTER_CLASS_CONFIG,</span>
+                    Type.CLASS,
+                    null,
+                    Importance.LOW,
+                    ROCKSDB_CONFIG_SETTER_CLASS_DOC)
+<span class="nc" id="L855">            .define(SEND_BUFFER_CONFIG,</span>
+                    Type.INT,
+<span class="nc" id="L857">                    128 * 1024,</span>
+<span class="nc" id="L858">                    atLeast(CommonClientConfigs.SEND_BUFFER_LOWER_BOUND),</span>
+                    Importance.LOW,
+                    CommonClientConfigs.SEND_BUFFER_DOC)
+<span class="nc" id="L861">            .define(STATE_CLEANUP_DELAY_MS_CONFIG,</span>
+                    Type.LONG,
+<span class="nc" id="L863">                    10 * 60 * 1000L,</span>
+                    Importance.LOW,
+                    STATE_CLEANUP_DELAY_MS_DOC)
+<span class="nc" id="L866">            .define(UPGRADE_FROM_CONFIG,</span>
+                    ConfigDef.Type.STRING,
+                    null,
+<span class="nc" id="L869">                    in(null,</span>
+                       UPGRADE_FROM_0100,
+                       UPGRADE_FROM_0101,
+                       UPGRADE_FROM_0102,
+                       UPGRADE_FROM_0110,
+                       UPGRADE_FROM_10,
+                       UPGRADE_FROM_11,
+                       UPGRADE_FROM_20,
+                       UPGRADE_FROM_21,
+                       UPGRADE_FROM_22,
+                       UPGRADE_FROM_23),
+                    Importance.LOW,
+                    UPGRADE_FROM_DOC)
+<span class="nc" id="L882">            .define(WINDOWED_INNER_CLASS_SERDE,</span>
+                Type.STRING,
+                null,
+                Importance.LOW,
+                WINDOWED_INNER_CLASS_SERDE_DOC)
+<span class="nc" id="L887">            .define(WINDOW_STORE_CHANGE_LOG_ADDITIONAL_RETENTION_MS_CONFIG,</span>
+                    Type.LONG,
+<span class="nc" id="L889">                    24 * 60 * 60 * 1000L,</span>
+                    Importance.LOW,
+                    WINDOW_STORE_CHANGE_LOG_ADDITIONAL_RETENTION_MS_DOC)
+<span class="nc" id="L892">            .define(WINDOW_SIZE_MS_CONFIG,</span>
+                    Type.LONG,
+                    null,
+                    Importance.LOW,
+                    WINDOW_SIZE_MS_DOC);
+    }
+
+    // this is the list of configs for underlying clients
+    // that streams prefer different default values
+    private static final Map&lt;String, Object&gt; PRODUCER_DEFAULT_OVERRIDES;
+    static {
+<span class="nc" id="L903">        final Map&lt;String, Object&gt; tempProducerDefaultOverrides = new HashMap&lt;&gt;();</span>
+<span class="nc" id="L904">        tempProducerDefaultOverrides.put(ProducerConfig.LINGER_MS_CONFIG, &quot;100&quot;);</span>
+<span class="nc" id="L905">        PRODUCER_DEFAULT_OVERRIDES = Collections.unmodifiableMap(tempProducerDefaultOverrides);</span>
+    }
+
+    private static final Map&lt;String, Object&gt; PRODUCER_EOS_OVERRIDES;
+    static {
+<span class="nc" id="L910">        final Map&lt;String, Object&gt; tempProducerDefaultOverrides = new HashMap&lt;&gt;(PRODUCER_DEFAULT_OVERRIDES);</span>
+<span class="nc" id="L911">        tempProducerDefaultOverrides.put(ProducerConfig.DELIVERY_TIMEOUT_MS_CONFIG, Integer.MAX_VALUE);</span>
+<span class="nc" id="L912">        tempProducerDefaultOverrides.put(ProducerConfig.ENABLE_IDEMPOTENCE_CONFIG, true);</span>
+        // Reduce the transaction timeout for quicker pending offset expiration on broker side.
+<span class="nc" id="L914">        tempProducerDefaultOverrides.put(ProducerConfig.TRANSACTION_TIMEOUT_CONFIG, DEFAULT_TRANSACTION_TIMEOUT);</span>
+
+<span class="nc" id="L916">        PRODUCER_EOS_OVERRIDES = Collections.unmodifiableMap(tempProducerDefaultOverrides);</span>
+    }
+
+    private static final Map&lt;String, Object&gt; CONSUMER_DEFAULT_OVERRIDES;
+    static {
+<span class="nc" id="L921">        final Map&lt;String, Object&gt; tempConsumerDefaultOverrides = new HashMap&lt;&gt;();</span>
+<span class="nc" id="L922">        tempConsumerDefaultOverrides.put(ConsumerConfig.MAX_POLL_RECORDS_CONFIG, &quot;1000&quot;);</span>
+<span class="nc" id="L923">        tempConsumerDefaultOverrides.put(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, &quot;earliest&quot;);</span>
+<span class="nc" id="L924">        tempConsumerDefaultOverrides.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, &quot;false&quot;);</span>
+<span class="nc" id="L925">        tempConsumerDefaultOverrides.put(&quot;internal.leave.group.on.close&quot;, false);</span>
+<span class="nc" id="L926">        CONSUMER_DEFAULT_OVERRIDES = Collections.unmodifiableMap(tempConsumerDefaultOverrides);</span>
+    }
+
+    private static final Map&lt;String, Object&gt; CONSUMER_EOS_OVERRIDES;
+    static {
+<span class="nc" id="L931">        final Map&lt;String, Object&gt; tempConsumerDefaultOverrides = new HashMap&lt;&gt;(CONSUMER_DEFAULT_OVERRIDES);</span>
+<span class="nc" id="L932">        tempConsumerDefaultOverrides.put(ConsumerConfig.ISOLATION_LEVEL_CONFIG, READ_COMMITTED.name().toLowerCase(Locale.ROOT));</span>
+<span class="nc" id="L933">        CONSUMER_EOS_OVERRIDES = Collections.unmodifiableMap(tempConsumerDefaultOverrides);</span>
+<span class="nc" id="L934">    }</span>
+
+<span class="nc" id="L936">    public static class InternalConfig {</span>
+        // This is settable in the main Streams config, but it's a private API for now
+        public static final String INTERNAL_TASK_ASSIGNOR_CLASS = &quot;internal.task.assignor.class&quot;;
+
+        // These are not settable in the main Streams config; they are set by the StreamThread to pass internal
+        // state into the assignor.
+        public static final String REFERENCE_CONTAINER_PARTITION_ASSIGNOR = &quot;__reference.container.instance__&quot;;
+
+        // This is settable in the main Streams config, but it's a private API for testing
+        public static final String ASSIGNMENT_LISTENER = &quot;__assignment.listener__&quot;;
+
+        // Private API used to control the emit latency for left/outer join results (https://issues.apache.org/jira/browse/KAFKA-10847)
+        public static final String EMIT_INTERVAL_MS_KSTREAMS_OUTER_JOIN_SPURIOUS_RESULTS_FIX = &quot;__emit.interval.ms.kstreams.outer.join.spurious.results.fix__&quot;;
+
+        public static boolean getBoolean(final Map&lt;String, Object&gt; configs, final String key, final boolean defaultValue) {
+<span class="nc" id="L951">            final Object value = configs.getOrDefault(key, defaultValue);</span>
+<span class="nc bnc" id="L952" title="All 2 branches missed.">            if (value instanceof Boolean) {</span>
+<span class="nc" id="L953">                return (boolean) value;</span>
+<span class="nc bnc" id="L954" title="All 2 branches missed.">            } else if (value instanceof String) {</span>
+<span class="nc" id="L955">                return Boolean.parseBoolean((String) value);</span>
+            } else {
+<span class="nc" id="L957">                log.warn(&quot;Invalid value (&quot; + value + &quot;) on internal configuration '&quot; + key + &quot;'. Please specify a true/false value.&quot;);</span>
+<span class="nc" id="L958">                return defaultValue;</span>
+            }
+        }
+
+        public static long getLong(final Map&lt;String, Object&gt; configs, final String key, final long defaultValue) {
+<span class="nc" id="L963">            final Object value = configs.getOrDefault(key, defaultValue);</span>
+<span class="nc bnc" id="L964" title="All 2 branches missed.">            if (value instanceof Number) {</span>
+<span class="nc" id="L965">                return ((Number) value).longValue();</span>
+<span class="nc bnc" id="L966" title="All 2 branches missed.">            } else if (value instanceof String) {</span>
+<span class="nc" id="L967">                return Long.parseLong((String) value);</span>
+            } else {
+<span class="nc" id="L969">                log.warn(&quot;Invalid value (&quot; + value + &quot;) on internal configuration '&quot; + key + &quot;'. Please specify a numeric value.&quot;);</span>
+<span class="nc" id="L970">                return defaultValue;</span>
+            }
+        }
+    }
+
+    /**
+     * Prefix a property with {@link #CONSUMER_PREFIX}. This is used to isolate {@link ConsumerConfig consumer configs}
+     * from other client configs.
+     *
+     * @param consumerProp the consumer property to be masked
+     * @return {@link #CONSUMER_PREFIX} + {@code consumerProp}
+     */
+    @SuppressWarnings(&quot;WeakerAccess&quot;)
+    public static String consumerPrefix(final String consumerProp) {
+<span class="nc" id="L984">        return CONSUMER_PREFIX + consumerProp;</span>
+    }
+
+    /**
+     * Prefix a property with {@link #MAIN_CONSUMER_PREFIX}. This is used to isolate {@link ConsumerConfig main consumer configs}
+     * from other client configs.
+     *
+     * @param consumerProp the consumer property to be masked
+     * @return {@link #MAIN_CONSUMER_PREFIX} + {@code consumerProp}
+     */
+    @SuppressWarnings(&quot;WeakerAccess&quot;)
+    public static String mainConsumerPrefix(final String consumerProp) {
+<span class="nc" id="L996">        return MAIN_CONSUMER_PREFIX + consumerProp;</span>
+    }
+
+    /**
+     * Prefix a property with {@link #RESTORE_CONSUMER_PREFIX}. This is used to isolate {@link ConsumerConfig restore consumer configs}
+     * from other client configs.
+     *
+     * @param consumerProp the consumer property to be masked
+     * @return {@link #RESTORE_CONSUMER_PREFIX} + {@code consumerProp}
+     */
+    @SuppressWarnings(&quot;WeakerAccess&quot;)
+    public static String restoreConsumerPrefix(final String consumerProp) {
+<span class="nc" id="L1008">        return RESTORE_CONSUMER_PREFIX + consumerProp;</span>
+    }
+
+    /**
+     * Prefix a property with {@link #GLOBAL_CONSUMER_PREFIX}. This is used to isolate {@link ConsumerConfig global consumer configs}
+     * from other client configs.
+     *
+     * @param consumerProp the consumer property to be masked
+     * @return {@link #GLOBAL_CONSUMER_PREFIX} + {@code consumerProp}
+     */
+    @SuppressWarnings(&quot;WeakerAccess&quot;)
+    public static String globalConsumerPrefix(final String consumerProp) {
+<span class="nc" id="L1020">        return GLOBAL_CONSUMER_PREFIX + consumerProp;</span>
+    }
+
+    /**
+     * Prefix a property with {@link #PRODUCER_PREFIX}. This is used to isolate {@link ProducerConfig producer configs}
+     * from other client configs.
+     *
+     * @param producerProp the producer property to be masked
+     * @return PRODUCER_PREFIX + {@code producerProp}
+     */
+    @SuppressWarnings(&quot;WeakerAccess&quot;)
+    public static String producerPrefix(final String producerProp) {
+<span class="nc" id="L1032">        return PRODUCER_PREFIX + producerProp;</span>
+    }
+
+    /**
+     * Prefix a property with {@link #ADMIN_CLIENT_PREFIX}. This is used to isolate {@link AdminClientConfig admin configs}
+     * from other client configs.
+     *
+     * @param adminClientProp the admin client property to be masked
+     * @return ADMIN_CLIENT_PREFIX + {@code adminClientProp}
+     */
+    @SuppressWarnings(&quot;WeakerAccess&quot;)
+    public static String adminClientPrefix(final String adminClientProp) {
+<span class="nc" id="L1044">        return ADMIN_CLIENT_PREFIX + adminClientProp;</span>
+    }
+
+    /**
+     * Prefix a property with {@link #TOPIC_PREFIX}
+     * used to provide default topic configs to be applied when creating internal topics.
+     *
+     * @param topicProp the topic property to be masked
+     * @return TOPIC_PREFIX + {@code topicProp}
+     */
+    @SuppressWarnings(&quot;WeakerAccess&quot;)
+    public static String topicPrefix(final String topicProp) {
+<span class="nc" id="L1056">        return TOPIC_PREFIX + topicProp;</span>
+    }
+
+    /**
+     * Return a copy of the config definition.
+     *
+     * @return a copy of the config definition
+     */
+    @SuppressWarnings(&quot;unused&quot;)
+    public static ConfigDef configDef() {
+<span class="nc" id="L1066">        return new ConfigDef(CONFIG);</span>
+    }
+
+    /**
+     * Create a new {@code StreamsConfig} using the given properties.
+     *
+     * @param props properties that specify Kafka Streams and internal consumer/producer configuration
+     */
+    public StreamsConfig(final Map&lt;?, ?&gt; props) {
+<span class="nc" id="L1075">        this(props, true);</span>
+<span class="nc" id="L1076">    }</span>
+
+    protected StreamsConfig(final Map&lt;?, ?&gt; props,
+                            final boolean doLog) {
+<span class="nc" id="L1080">        super(CONFIG, props, doLog);</span>
+<span class="nc" id="L1081">        eosEnabled = StreamThread.eosEnabled(this);</span>
+
+<span class="nc" id="L1083">        final String processingModeConfig = getString(StreamsConfig.PROCESSING_GUARANTEE_CONFIG);</span>
+<span class="nc bnc" id="L1084" title="All 2 branches missed.">        if (processingModeConfig.equals(EXACTLY_ONCE)) {</span>
+<span class="nc" id="L1085">            log.warn(&quot;Configuration parameter `{}` is deprecated and will be removed in the 4.0.0 release. &quot; +</span>
+                         &quot;Please use `{}` instead. Note that this requires broker version 2.5+ so you should prepare &quot;
+                         + &quot;to upgrade your brokers if necessary.&quot;, EXACTLY_ONCE, EXACTLY_ONCE_V2);
+        }
+<span class="nc bnc" id="L1089" title="All 2 branches missed.">        if (processingModeConfig.equals(EXACTLY_ONCE_BETA)) {</span>
+<span class="nc" id="L1090">            log.warn(&quot;Configuration parameter `{}` is deprecated and will be removed in the 4.0.0 release. &quot; +</span>
+                         &quot;Please use `{}` instead.&quot;, EXACTLY_ONCE_BETA, EXACTLY_ONCE_V2);
+        }
+
+<span class="nc bnc" id="L1094" title="All 2 branches missed.">        if (props.containsKey(RETRIES_CONFIG)) {</span>
+<span class="nc" id="L1095">            log.warn(&quot;Configuration parameter `{}` is deprecated and will be removed in the 4.0.0 release.&quot;, RETRIES_CONFIG);</span>
+        }
+
+<span class="nc bnc" id="L1098" title="All 2 branches missed.">        if (eosEnabled) {</span>
+<span class="nc" id="L1099">            verifyEOSTransactionTimeoutCompatibility();</span>
+        }
+<span class="nc" id="L1101">    }</span>
+
+    private void verifyEOSTransactionTimeoutCompatibility() {
+<span class="nc" id="L1104">        final long commitInterval = getLong(COMMIT_INTERVAL_MS_CONFIG);</span>
+<span class="nc" id="L1105">        final String transactionTimeoutConfigKey = producerPrefix(ProducerConfig.TRANSACTION_TIMEOUT_CONFIG);</span>
+<span class="nc bnc" id="L1106" title="All 2 branches missed.">        final int transactionTimeout = originals().containsKey(transactionTimeoutConfigKey) ? (int) parseType(</span>
+<span class="nc" id="L1107">            transactionTimeoutConfigKey, originals().get(transactionTimeoutConfigKey), Type.INT) : DEFAULT_TRANSACTION_TIMEOUT;</span>
+
+<span class="nc bnc" id="L1109" title="All 2 branches missed.">        if (transactionTimeout &lt; commitInterval) {</span>
+<span class="nc" id="L1110">            throw new IllegalArgumentException(String.format(&quot;Transaction timeout %d was set lower than &quot; +</span>
+                &quot;streams commit interval %d. This will cause ongoing transaction always timeout due to inactivity &quot; +
+                &quot;caused by long commit interval. Consider reconfiguring commit interval to match &quot; +
+                &quot;transaction timeout by tuning 'commit.interval.ms' config, or increase the transaction timeout to match &quot; +
+                &quot;commit interval by tuning `producer.transaction.timeout.ms` config.&quot;,
+<span class="nc" id="L1115">                transactionTimeout, commitInterval));</span>
+        }
+<span class="nc" id="L1117">    }</span>
+
+    @Override
+    protected Map&lt;String, Object&gt; postProcessParsedConfig(final Map&lt;String, Object&gt; parsedValues) {
+<span class="nc" id="L1121">        final Map&lt;String, Object&gt; configUpdates =</span>
+<span class="nc" id="L1122">            CommonClientConfigs.postProcessReconnectBackoffConfigs(this, parsedValues);</span>
+
+<span class="nc bnc" id="L1124" title="All 4 branches missed.">        if (StreamThread.eosEnabled(this) &amp;&amp; !originals().containsKey(COMMIT_INTERVAL_MS_CONFIG)) {</span>
+<span class="nc" id="L1125">            log.debug(&quot;Using {} default value of {} as exactly once is enabled.&quot;,</span>
+<span class="nc" id="L1126">                    COMMIT_INTERVAL_MS_CONFIG, EOS_DEFAULT_COMMIT_INTERVAL_MS);</span>
+<span class="nc" id="L1127">            configUpdates.put(COMMIT_INTERVAL_MS_CONFIG, EOS_DEFAULT_COMMIT_INTERVAL_MS);</span>
+        }
+
+<span class="nc" id="L1130">        return configUpdates;</span>
+    }
+
+    private Map&lt;String, Object&gt; getCommonConsumerConfigs() {
+<span class="nc" id="L1134">        final Map&lt;String, Object&gt; clientProvidedProps = getClientPropsWithPrefix(CONSUMER_PREFIX, ConsumerConfig.configNames());</span>
+
+<span class="nc" id="L1136">        checkIfUnexpectedUserSpecifiedConsumerConfig(clientProvidedProps, NON_CONFIGURABLE_CONSUMER_DEFAULT_CONFIGS);</span>
+<span class="nc" id="L1137">        checkIfUnexpectedUserSpecifiedConsumerConfig(clientProvidedProps, NON_CONFIGURABLE_CONSUMER_EOS_CONFIGS);</span>
+
+<span class="nc bnc" id="L1139" title="All 2 branches missed.">        final Map&lt;String, Object&gt; consumerProps = new HashMap&lt;&gt;(eosEnabled ? CONSUMER_EOS_OVERRIDES : CONSUMER_DEFAULT_OVERRIDES);</span>
+<span class="nc bnc" id="L1140" title="All 2 branches missed.">        if (StreamThread.processingMode(this) == StreamThread.ProcessingMode.EXACTLY_ONCE_V2) {</span>
+<span class="nc" id="L1141">            consumerProps.put(&quot;internal.throw.on.fetch.stable.offset.unsupported&quot;, true);</span>
+        }
+<span class="nc" id="L1143">        consumerProps.putAll(getClientCustomProps());</span>
+<span class="nc" id="L1144">        consumerProps.putAll(clientProvidedProps);</span>
+
+        // bootstrap.servers should be from StreamsConfig
+<span class="nc" id="L1147">        consumerProps.put(ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG, originals().get(BOOTSTRAP_SERVERS_CONFIG));</span>
+
+<span class="nc" id="L1149">        return consumerProps;</span>
+    }
+
+    private void checkIfUnexpectedUserSpecifiedConsumerConfig(final Map&lt;String, Object&gt; clientProvidedProps,
+                                                              final String[] nonConfigurableConfigs) {
+        // Streams does not allow users to configure certain consumer/producer configurations, for example,
+        // enable.auto.commit. In cases where user tries to override such non-configurable
+        // consumer/producer configurations, log a warning and remove the user defined value from the Map.
+        // Thus the default values for these consumer/producer configurations that are suitable for
+        // Streams will be used instead.
+
+<span class="nc" id="L1160">        final String nonConfigurableConfigMessage = &quot;Unexpected user-specified %s config: %s found. %sUser setting (%s) will be ignored and the Streams default setting (%s) will be used &quot;;</span>
+<span class="nc" id="L1161">        final String eosMessage = PROCESSING_GUARANTEE_CONFIG + &quot; is set to &quot; + getString(PROCESSING_GUARANTEE_CONFIG) + &quot;. Hence, &quot;;</span>
+
+<span class="nc bnc" id="L1163" title="All 2 branches missed.">        for (final String config: nonConfigurableConfigs) {</span>
+<span class="nc bnc" id="L1164" title="All 2 branches missed.">            if (clientProvidedProps.containsKey(config)) {</span>
+
+<span class="nc bnc" id="L1166" title="All 2 branches missed.">                if (CONSUMER_DEFAULT_OVERRIDES.containsKey(config)) {</span>
+<span class="nc bnc" id="L1167" title="All 2 branches missed.">                    if (!clientProvidedProps.get(config).equals(CONSUMER_DEFAULT_OVERRIDES.get(config))) {</span>
+<span class="nc" id="L1168">                        log.warn(String.format(nonConfigurableConfigMessage, &quot;consumer&quot;, config, &quot;&quot;, clientProvidedProps.get(config),  CONSUMER_DEFAULT_OVERRIDES.get(config)));</span>
+<span class="nc" id="L1169">                        clientProvidedProps.remove(config);</span>
+                    }
+<span class="nc bnc" id="L1171" title="All 2 branches missed.">                } else if (eosEnabled) {</span>
+<span class="nc bnc" id="L1172" title="All 2 branches missed.">                    if (CONSUMER_EOS_OVERRIDES.containsKey(config)) {</span>
+<span class="nc bnc" id="L1173" title="All 2 branches missed.">                        if (!clientProvidedProps.get(config).equals(CONSUMER_EOS_OVERRIDES.get(config))) {</span>
+<span class="nc" id="L1174">                            log.warn(String.format(nonConfigurableConfigMessage,</span>
+<span class="nc" id="L1175">                                    &quot;consumer&quot;, config, eosMessage, clientProvidedProps.get(config), CONSUMER_EOS_OVERRIDES.get(config)));</span>
+<span class="nc" id="L1176">                            clientProvidedProps.remove(config);</span>
+                        }
+<span class="nc bnc" id="L1178" title="All 2 branches missed.">                    } else if (PRODUCER_EOS_OVERRIDES.containsKey(config)) {</span>
+<span class="nc bnc" id="L1179" title="All 2 branches missed.">                        if (!clientProvidedProps.get(config).equals(PRODUCER_EOS_OVERRIDES.get(config))) {</span>
+<span class="nc" id="L1180">                            log.warn(String.format(nonConfigurableConfigMessage,</span>
+<span class="nc" id="L1181">                                    &quot;producer&quot;, config, eosMessage, clientProvidedProps.get(config), PRODUCER_EOS_OVERRIDES.get(config)));</span>
+<span class="nc" id="L1182">                            clientProvidedProps.remove(config);</span>
+                        }
+<span class="nc bnc" id="L1184" title="All 2 branches missed.">                    } else if (ProducerConfig.TRANSACTIONAL_ID_CONFIG.equals(config)) {</span>
+<span class="nc" id="L1185">                        log.warn(String.format(nonConfigurableConfigMessage,</span>
+<span class="nc" id="L1186">                            &quot;producer&quot;, config, eosMessage, clientProvidedProps.get(config), &quot;&lt;appId&gt;-&lt;generatedSuffix&gt;&quot;));</span>
+<span class="nc" id="L1187">                        clientProvidedProps.remove(config);</span>
+                    }
+                }
+            }
+        }
+
+<span class="nc bnc" id="L1193" title="All 2 branches missed.">        if (eosEnabled) {</span>
+<span class="nc" id="L1194">            verifyMaxInFlightRequestPerConnection(clientProvidedProps.get(ProducerConfig.MAX_IN_FLIGHT_REQUESTS_PER_CONNECTION));</span>
+        }
+<span class="nc" id="L1196">    }</span>
+
+    private void verifyMaxInFlightRequestPerConnection(final Object maxInFlightRequests) {
+<span class="nc bnc" id="L1199" title="All 2 branches missed.">        if (maxInFlightRequests != null) {</span>
+            final int maxInFlightRequestsAsInteger;
+<span class="nc bnc" id="L1201" title="All 2 branches missed.">            if (maxInFlightRequests instanceof Integer) {</span>
+<span class="nc" id="L1202">                maxInFlightRequestsAsInteger = (Integer) maxInFlightRequests;</span>
+<span class="nc bnc" id="L1203" title="All 2 branches missed.">            } else if (maxInFlightRequests instanceof String) {</span>
+                try {
+<span class="nc" id="L1205">                    maxInFlightRequestsAsInteger = Integer.parseInt(((String) maxInFlightRequests).trim());</span>
+<span class="nc" id="L1206">                } catch (final NumberFormatException e) {</span>
+<span class="nc" id="L1207">                    throw new ConfigException(ProducerConfig.MAX_IN_FLIGHT_REQUESTS_PER_CONNECTION, maxInFlightRequests, &quot;String value could not be parsed as 32-bit integer&quot;);</span>
+<span class="nc" id="L1208">                }</span>
+            } else {
+<span class="nc" id="L1210">                throw new ConfigException(ProducerConfig.MAX_IN_FLIGHT_REQUESTS_PER_CONNECTION, maxInFlightRequests, &quot;Expected value to be a 32-bit integer, but it was a &quot; + maxInFlightRequests.getClass().getName());</span>
+            }
+
+<span class="nc bnc" id="L1213" title="All 2 branches missed.">            if (maxInFlightRequestsAsInteger &gt; 5) {</span>
+<span class="nc" id="L1214">                throw new ConfigException(ProducerConfig.MAX_IN_FLIGHT_REQUESTS_PER_CONNECTION, maxInFlightRequestsAsInteger, &quot;Can't exceed 5 when exactly-once processing is enabled&quot;);</span>
+            }
+        }
+<span class="nc" id="L1217">    }</span>
+
+    /**
+     * Get the configs to the {@link KafkaConsumer main consumer}.
+     * Properties using the prefix {@link #MAIN_CONSUMER_PREFIX} will be used in favor over
+     * the properties prefixed with {@link #CONSUMER_PREFIX} and the non-prefixed versions
+     * (read the override precedence ordering in {@link #MAIN_CONSUMER_PREFIX}
+     * except in the case of {@link ConsumerConfig#BOOTSTRAP_SERVERS_CONFIG} where we always use the non-prefixed
+     * version as we only support reading/writing from/to the same Kafka Cluster.
+     * If not specified by {@link #MAIN_CONSUMER_PREFIX}, main consumer will share the general consumer configs
+     * prefixed by {@link #CONSUMER_PREFIX}.
+     *
+     * @param groupId      consumer groupId
+     * @param clientId     clientId
+     * @param threadIdx    stream thread index
+     * @return Map of the consumer configuration.
+     */
+    @SuppressWarnings(&quot;WeakerAccess&quot;)
+    public Map&lt;String, Object&gt; getMainConsumerConfigs(final String groupId, final String clientId, final int threadIdx) {
+<span class="nc" id="L1236">        final Map&lt;String, Object&gt; consumerProps = getCommonConsumerConfigs();</span>
+
+        // Get main consumer override configs
+<span class="nc" id="L1239">        final Map&lt;String, Object&gt; mainConsumerProps = originalsWithPrefix(MAIN_CONSUMER_PREFIX);</span>
+<span class="nc bnc" id="L1240" title="All 2 branches missed.">        for (final Map.Entry&lt;String, Object&gt; entry: mainConsumerProps.entrySet()) {</span>
+<span class="nc" id="L1241">            consumerProps.put(entry.getKey(), entry.getValue());</span>
+<span class="nc" id="L1242">        }</span>
+
+        // this is a hack to work around StreamsConfig constructor inside StreamsPartitionAssignor to avoid casting
+<span class="nc" id="L1245">        consumerProps.put(APPLICATION_ID_CONFIG, groupId);</span>
+
+        // add group id, client id with stream client id prefix, and group instance id
+<span class="nc" id="L1248">        consumerProps.put(ConsumerConfig.GROUP_ID_CONFIG, groupId);</span>
+<span class="nc" id="L1249">        consumerProps.put(CommonClientConfigs.CLIENT_ID_CONFIG, clientId);</span>
+<span class="nc" id="L1250">        final String groupInstanceId = (String) consumerProps.get(ConsumerConfig.GROUP_INSTANCE_ID_CONFIG);</span>
+        // Suffix each thread consumer with thread.id to enforce uniqueness of group.instance.id.
+<span class="nc bnc" id="L1252" title="All 2 branches missed.">        if (groupInstanceId != null) {</span>
+<span class="nc" id="L1253">            consumerProps.put(ConsumerConfig.GROUP_INSTANCE_ID_CONFIG, groupInstanceId + &quot;-&quot; + threadIdx);</span>
+        }
+
+        // add configs required for stream partition assignor
+<span class="nc" id="L1257">        consumerProps.put(UPGRADE_FROM_CONFIG, getString(UPGRADE_FROM_CONFIG));</span>
+<span class="nc" id="L1258">        consumerProps.put(REPLICATION_FACTOR_CONFIG, getInt(REPLICATION_FACTOR_CONFIG));</span>
+<span class="nc" id="L1259">        consumerProps.put(APPLICATION_SERVER_CONFIG, getString(APPLICATION_SERVER_CONFIG));</span>
+<span class="nc" id="L1260">        consumerProps.put(NUM_STANDBY_REPLICAS_CONFIG, getInt(NUM_STANDBY_REPLICAS_CONFIG));</span>
+<span class="nc" id="L1261">        consumerProps.put(ACCEPTABLE_RECOVERY_LAG_CONFIG, getLong(ACCEPTABLE_RECOVERY_LAG_CONFIG));</span>
+<span class="nc" id="L1262">        consumerProps.put(MAX_WARMUP_REPLICAS_CONFIG, getInt(MAX_WARMUP_REPLICAS_CONFIG));</span>
+<span class="nc" id="L1263">        consumerProps.put(PROBING_REBALANCE_INTERVAL_MS_CONFIG, getLong(PROBING_REBALANCE_INTERVAL_MS_CONFIG));</span>
+<span class="nc" id="L1264">        consumerProps.put(ConsumerConfig.PARTITION_ASSIGNMENT_STRATEGY_CONFIG, StreamsPartitionAssignor.class.getName());</span>
+<span class="nc" id="L1265">        consumerProps.put(WINDOW_STORE_CHANGE_LOG_ADDITIONAL_RETENTION_MS_CONFIG, getLong(WINDOW_STORE_CHANGE_LOG_ADDITIONAL_RETENTION_MS_CONFIG));</span>
+
+        // disable auto topic creation
+<span class="nc" id="L1268">        consumerProps.put(ConsumerConfig.ALLOW_AUTO_CREATE_TOPICS_CONFIG, &quot;false&quot;);</span>
+
+        // verify that producer batch config is no larger than segment size, then add topic configs required for creating topics
+<span class="nc" id="L1271">        final Map&lt;String, Object&gt; topicProps = originalsWithPrefix(TOPIC_PREFIX, false);</span>
+<span class="nc" id="L1272">        final Map&lt;String, Object&gt; producerProps = getClientPropsWithPrefix(PRODUCER_PREFIX, ProducerConfig.configNames());</span>
+
+<span class="nc bnc" id="L1274" title="All 2 branches missed.">        if (topicProps.containsKey(topicPrefix(TopicConfig.SEGMENT_BYTES_CONFIG)) &amp;&amp;</span>
+<span class="nc bnc" id="L1275" title="All 2 branches missed.">            producerProps.containsKey(ProducerConfig.BATCH_SIZE_CONFIG)) {</span>
+<span class="nc" id="L1276">            final int segmentSize = Integer.parseInt(topicProps.get(topicPrefix(TopicConfig.SEGMENT_BYTES_CONFIG)).toString());</span>
+<span class="nc" id="L1277">            final int batchSize = Integer.parseInt(producerProps.get(ProducerConfig.BATCH_SIZE_CONFIG).toString());</span>
+
+<span class="nc bnc" id="L1279" title="All 2 branches missed.">            if (segmentSize &lt; batchSize) {</span>
+<span class="nc" id="L1280">                throw new IllegalArgumentException(String.format(&quot;Specified topic segment size %d is is smaller than the configured producer batch size %d, this will cause produced batch not able to be appended to the topic&quot;,</span>
+<span class="nc" id="L1281">                        segmentSize,</span>
+<span class="nc" id="L1282">                        batchSize));</span>
+            }
+        }
+
+<span class="nc" id="L1286">        consumerProps.putAll(topicProps);</span>
+
+<span class="nc" id="L1288">        return consumerProps;</span>
+    }
+
+    /**
+     * Get the configs for the {@link KafkaConsumer restore-consumer}.
+     * Properties using the prefix {@link #RESTORE_CONSUMER_PREFIX} will be used in favor over
+     * the properties prefixed with {@link #CONSUMER_PREFIX} and the non-prefixed versions
+     * (read the override precedence ordering in {@link #RESTORE_CONSUMER_PREFIX}
+     * except in the case of {@link ConsumerConfig#BOOTSTRAP_SERVERS_CONFIG} where we always use the non-prefixed
+     * version as we only support reading/writing from/to the same Kafka Cluster.
+     * If not specified by {@link #RESTORE_CONSUMER_PREFIX}, restore consumer will share the general consumer configs
+     * prefixed by {@link #CONSUMER_PREFIX}.
+     *
+     * @param clientId clientId
+     * @return Map of the restore consumer configuration.
+     */
+    @SuppressWarnings(&quot;WeakerAccess&quot;)
+    public Map&lt;String, Object&gt; getRestoreConsumerConfigs(final String clientId) {
+<span class="nc" id="L1306">        final Map&lt;String, Object&gt; baseConsumerProps = getCommonConsumerConfigs();</span>
+
+        // Get restore consumer override configs
+<span class="nc" id="L1309">        final Map&lt;String, Object&gt; restoreConsumerProps = originalsWithPrefix(RESTORE_CONSUMER_PREFIX);</span>
+<span class="nc bnc" id="L1310" title="All 2 branches missed.">        for (final Map.Entry&lt;String, Object&gt; entry: restoreConsumerProps.entrySet()) {</span>
+<span class="nc" id="L1311">            baseConsumerProps.put(entry.getKey(), entry.getValue());</span>
+<span class="nc" id="L1312">        }</span>
+
+        // no need to set group id for a restore consumer
+<span class="nc" id="L1315">        baseConsumerProps.remove(ConsumerConfig.GROUP_ID_CONFIG);</span>
+        // no need to set instance id for a restore consumer
+<span class="nc" id="L1317">        baseConsumerProps.remove(ConsumerConfig.GROUP_INSTANCE_ID_CONFIG);</span>
+
+        // add client id with stream client id prefix
+<span class="nc" id="L1320">        baseConsumerProps.put(CommonClientConfigs.CLIENT_ID_CONFIG, clientId);</span>
+<span class="nc" id="L1321">        baseConsumerProps.put(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, &quot;none&quot;);</span>
+
+<span class="nc" id="L1323">        return baseConsumerProps;</span>
+    }
+
+    /**
+     * Get the configs for the {@link KafkaConsumer global consumer}.
+     * Properties using the prefix {@link #GLOBAL_CONSUMER_PREFIX} will be used in favor over
+     * the properties prefixed with {@link #CONSUMER_PREFIX} and the non-prefixed versions
+     * (read the override precedence ordering in {@link #GLOBAL_CONSUMER_PREFIX}
+     * except in the case of {@link ConsumerConfig#BOOTSTRAP_SERVERS_CONFIG} where we always use the non-prefixed
+     * version as we only support reading/writing from/to the same Kafka Cluster.
+     * If not specified by {@link #GLOBAL_CONSUMER_PREFIX}, global consumer will share the general consumer configs
+     * prefixed by {@link #CONSUMER_PREFIX}.
+     *
+     * @param clientId clientId
+     * @return Map of the global consumer configuration.
+     */
+    @SuppressWarnings(&quot;WeakerAccess&quot;)
+    public Map&lt;String, Object&gt; getGlobalConsumerConfigs(final String clientId) {
+<span class="nc" id="L1341">        final Map&lt;String, Object&gt; baseConsumerProps = getCommonConsumerConfigs();</span>
+
+        // Get global consumer override configs
+<span class="nc" id="L1344">        final Map&lt;String, Object&gt; globalConsumerProps = originalsWithPrefix(GLOBAL_CONSUMER_PREFIX);</span>
+<span class="nc bnc" id="L1345" title="All 2 branches missed.">        for (final Map.Entry&lt;String, Object&gt; entry: globalConsumerProps.entrySet()) {</span>
+<span class="nc" id="L1346">            baseConsumerProps.put(entry.getKey(), entry.getValue());</span>
+<span class="nc" id="L1347">        }</span>
+
+        // no need to set group id for a global consumer
+<span class="nc" id="L1350">        baseConsumerProps.remove(ConsumerConfig.GROUP_ID_CONFIG);</span>
+        // no need to set instance id for a restore consumer
+<span class="nc" id="L1352">        baseConsumerProps.remove(ConsumerConfig.GROUP_INSTANCE_ID_CONFIG);</span>
+
+        // add client id with stream client id prefix
+<span class="nc" id="L1355">        baseConsumerProps.put(CommonClientConfigs.CLIENT_ID_CONFIG, clientId + &quot;-global-consumer&quot;);</span>
+<span class="nc" id="L1356">        baseConsumerProps.put(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, &quot;none&quot;);</span>
+
+<span class="nc" id="L1358">        return baseConsumerProps;</span>
+    }
+
+    /**
+     * Get the configs for the {@link KafkaProducer producer}.
+     * Properties using the prefix {@link #PRODUCER_PREFIX} will be used in favor over their non-prefixed versions
+     * except in the case of {@link ProducerConfig#BOOTSTRAP_SERVERS_CONFIG} where we always use the non-prefixed
+     * version as we only support reading/writing from/to the same Kafka Cluster.
+     *
+     * @param clientId clientId
+     * @return Map of the producer configuration.
+     */
+    @SuppressWarnings(&quot;WeakerAccess&quot;)
+    public Map&lt;String, Object&gt; getProducerConfigs(final String clientId) {
+<span class="nc" id="L1372">        final Map&lt;String, Object&gt; clientProvidedProps = getClientPropsWithPrefix(PRODUCER_PREFIX, ProducerConfig.configNames());</span>
+
+<span class="nc" id="L1374">        checkIfUnexpectedUserSpecifiedConsumerConfig(clientProvidedProps, NON_CONFIGURABLE_PRODUCER_EOS_CONFIGS);</span>
+
+        // generate producer configs from original properties and overridden maps
+<span class="nc bnc" id="L1377" title="All 2 branches missed.">        final Map&lt;String, Object&gt; props = new HashMap&lt;&gt;(eosEnabled ? PRODUCER_EOS_OVERRIDES : PRODUCER_DEFAULT_OVERRIDES);</span>
+<span class="nc" id="L1378">        props.putAll(getClientCustomProps());</span>
+<span class="nc" id="L1379">        props.putAll(clientProvidedProps);</span>
+
+        // When using EOS alpha, stream should auto-downgrade the transactional commit protocol to be compatible with older brokers.
+<span class="nc bnc" id="L1382" title="All 2 branches missed.">        if (StreamThread.processingMode(this) == StreamThread.ProcessingMode.EXACTLY_ONCE_ALPHA) {</span>
+<span class="nc" id="L1383">            props.put(&quot;internal.auto.downgrade.txn.commit&quot;, true);</span>
+        }
+
+<span class="nc" id="L1386">        props.put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, originals().get(BOOTSTRAP_SERVERS_CONFIG));</span>
+        // add client id with stream client id prefix
+<span class="nc" id="L1388">        props.put(CommonClientConfigs.CLIENT_ID_CONFIG, clientId);</span>
+
+<span class="nc" id="L1390">        return props;</span>
+    }
+
+    /**
+     * Get the configs for the {@link Admin admin client}.
+     * @param clientId clientId
+     * @return Map of the admin client configuration.
+     */
+    @SuppressWarnings(&quot;WeakerAccess&quot;)
+    public Map&lt;String, Object&gt; getAdminConfigs(final String clientId) {
+<span class="nc" id="L1400">        final Map&lt;String, Object&gt; clientProvidedProps = getClientPropsWithPrefix(ADMIN_CLIENT_PREFIX, AdminClientConfig.configNames());</span>
+
+<span class="nc" id="L1402">        final Map&lt;String, Object&gt; props = new HashMap&lt;&gt;();</span>
+<span class="nc" id="L1403">        props.putAll(getClientCustomProps());</span>
+<span class="nc" id="L1404">        props.putAll(clientProvidedProps);</span>
+
+        // add client id with stream client id prefix
+<span class="nc" id="L1407">        props.put(CommonClientConfigs.CLIENT_ID_CONFIG, clientId);</span>
+
+<span class="nc" id="L1409">        return props;</span>
+    }
+
+    private Map&lt;String, Object&gt; getClientPropsWithPrefix(final String prefix,
+                                                         final Set&lt;String&gt; configNames) {
+<span class="nc" id="L1414">        final Map&lt;String, Object&gt; props = clientProps(configNames, originals());</span>
+<span class="nc" id="L1415">        props.putAll(originalsWithPrefix(prefix));</span>
+<span class="nc" id="L1416">        return props;</span>
+    }
+
+    /**
+     * Get a map of custom configs by removing from the originals all the Streams, Consumer, Producer, and AdminClient configs.
+     * Prefixed properties are also removed because they are already added by {@link #getClientPropsWithPrefix(String, Set)}.
+     * This allows to set a custom property for a specific client alone if specified using a prefix, or for all
+     * when no prefix is used.
+     *
+     * @return a map with the custom properties
+     */
+    private Map&lt;String, Object&gt; getClientCustomProps() {
+<span class="nc" id="L1428">        final Map&lt;String, Object&gt; props = originals();</span>
+<span class="nc" id="L1429">        props.keySet().removeAll(CONFIG.names());</span>
+<span class="nc" id="L1430">        props.keySet().removeAll(ConsumerConfig.configNames());</span>
+<span class="nc" id="L1431">        props.keySet().removeAll(ProducerConfig.configNames());</span>
+<span class="nc" id="L1432">        props.keySet().removeAll(AdminClientConfig.configNames());</span>
+<span class="nc" id="L1433">        props.keySet().removeAll(originalsWithPrefix(CONSUMER_PREFIX, false).keySet());</span>
+<span class="nc" id="L1434">        props.keySet().removeAll(originalsWithPrefix(PRODUCER_PREFIX, false).keySet());</span>
+<span class="nc" id="L1435">        props.keySet().removeAll(originalsWithPrefix(ADMIN_CLIENT_PREFIX, false).keySet());</span>
+<span class="nc" id="L1436">        return props;</span>
+    }
+
+    /**
+     * Return an {@link Serde#configure(Map, boolean) configured} instance of {@link #DEFAULT_KEY_SERDE_CLASS_CONFIG key Serde
+     * class}.
+     *
+     * @return an configured instance of key Serde class
+     */
+    @SuppressWarnings(&quot;WeakerAccess&quot;)
+    public Serde defaultKeySerde() {
+<span class="nc" id="L1447">        final Object keySerdeConfigSetting = get(DEFAULT_KEY_SERDE_CLASS_CONFIG);</span>
+<span class="nc bnc" id="L1448" title="All 2 branches missed.">        if (keySerdeConfigSetting ==  null) {</span>
+<span class="nc" id="L1449">            throw new ConfigException(&quot;Please specify a key serde or set one through StreamsConfig#DEFAULT_KEY_SERDE_CLASS_CONFIG&quot;);</span>
+        }
+        try {
+<span class="nc" id="L1452">            final Serde&lt;?&gt; serde = getConfiguredInstance(DEFAULT_KEY_SERDE_CLASS_CONFIG, Serde.class);</span>
+<span class="nc" id="L1453">            serde.configure(originals(), true);</span>
+<span class="nc" id="L1454">            return serde;</span>
+<span class="nc" id="L1455">        } catch (final Exception e) {</span>
+<span class="nc" id="L1456">            throw new StreamsException(</span>
+<span class="nc" id="L1457">                String.format(&quot;Failed to configure key serde %s&quot;, keySerdeConfigSetting), e);</span>
+        }
+    }
+
+    /**
+     * Return an {@link Serde#configure(Map, boolean) configured} instance of {@link #DEFAULT_VALUE_SERDE_CLASS_CONFIG value
+     * Serde class}.
+     *
+     * @return an configured instance of value Serde class
+     */
+    @SuppressWarnings(&quot;WeakerAccess&quot;)
+    public Serde defaultValueSerde() {
+<span class="nc" id="L1469">        final Object valueSerdeConfigSetting = get(DEFAULT_VALUE_SERDE_CLASS_CONFIG);</span>
+<span class="nc bnc" id="L1470" title="All 2 branches missed.">        if (valueSerdeConfigSetting == null) {</span>
+<span class="nc" id="L1471">            throw new ConfigException(&quot;Please specify a value serde or set one through StreamsConfig#DEFAULT_VALUE_SERDE_CLASS_CONFIG&quot;);</span>
+        }
+        try {
+<span class="nc" id="L1474">            final Serde&lt;?&gt; serde = getConfiguredInstance(DEFAULT_VALUE_SERDE_CLASS_CONFIG, Serde.class);</span>
+<span class="nc" id="L1475">            serde.configure(originals(), false);</span>
+<span class="nc" id="L1476">            return serde;</span>
+<span class="nc" id="L1477">        } catch (final Exception e) {</span>
+<span class="nc" id="L1478">            throw new StreamsException(</span>
+<span class="nc" id="L1479">                String.format(&quot;Failed to configure value serde %s&quot;, valueSerdeConfigSetting), e);</span>
+        }
+    }
+
+    @SuppressWarnings(&quot;WeakerAccess&quot;)
+    public TimestampExtractor defaultTimestampExtractor() {
+<span class="nc" id="L1485">        return getConfiguredInstance(DEFAULT_TIMESTAMP_EXTRACTOR_CLASS_CONFIG, TimestampExtractor.class);</span>
+    }
+
+    @SuppressWarnings(&quot;WeakerAccess&quot;)
+    public DeserializationExceptionHandler defaultDeserializationExceptionHandler() {
+<span class="nc" id="L1490">        return getConfiguredInstance(DEFAULT_DESERIALIZATION_EXCEPTION_HANDLER_CLASS_CONFIG, DeserializationExceptionHandler.class);</span>
+    }
+
+    @SuppressWarnings(&quot;WeakerAccess&quot;)
+    public ProductionExceptionHandler defaultProductionExceptionHandler() {
+<span class="nc" id="L1495">        return getConfiguredInstance(DEFAULT_PRODUCTION_EXCEPTION_HANDLER_CLASS_CONFIG, ProductionExceptionHandler.class);</span>
+    }
+
+    /**
+     * Override any client properties in the original configs with overrides
+     *
+     * @param configNames The given set of configuration names.
+     * @param originals   The original configs to be filtered.
+     * @return client config with any overrides
+     */
+    private Map&lt;String, Object&gt; clientProps(final Set&lt;String&gt; configNames,
+                                            final Map&lt;String, Object&gt; originals) {
+        // iterate all client config names, filter out non-client configs from the original
+        // property map and use the overridden values when they are not specified by users
+<span class="nc" id="L1509">        final Map&lt;String, Object&gt; parsed = new HashMap&lt;&gt;();</span>
+<span class="nc bnc" id="L1510" title="All 2 branches missed.">        for (final String configName: configNames) {</span>
+<span class="nc bnc" id="L1511" title="All 2 branches missed.">            if (originals.containsKey(configName)) {</span>
+<span class="nc" id="L1512">                parsed.put(configName, originals.get(configName));</span>
+            }
+<span class="nc" id="L1514">        }</span>
+
+<span class="nc" id="L1516">        return parsed;</span>
+    }
+
+    public static void main(final String[] args) {
+<span class="nc" id="L1520">        System.out.println(CONFIG.toHtml(4, config -&gt; &quot;streamsconfigs_&quot; + config));</span>
+<span class="nc" id="L1521">    }</span>
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

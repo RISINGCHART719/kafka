@@ -1,0 +1,198 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>TimestampedKeyValueStoreBuilder.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">streams</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.streams.state.internals</a> &gt; <span class="el_source">TimestampedKeyValueStoreBuilder.java</span></div><h1>TimestampedKeyValueStoreBuilder.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.streams.state.internals;
+
+import org.apache.kafka.common.serialization.Serde;
+import org.apache.kafka.common.serialization.Serializer;
+import org.apache.kafka.common.utils.Bytes;
+import org.apache.kafka.common.utils.Time;
+import org.apache.kafka.streams.KeyValue;
+import org.apache.kafka.streams.processor.ProcessorContext;
+import org.apache.kafka.streams.processor.StateStore;
+import org.apache.kafka.streams.processor.StateStoreContext;
+import org.apache.kafka.streams.state.KeyValueBytesStoreSupplier;
+import org.apache.kafka.streams.state.KeyValueIterator;
+import org.apache.kafka.streams.state.KeyValueStore;
+import org.apache.kafka.streams.state.TimestampedBytesStore;
+import org.apache.kafka.streams.state.TimestampedKeyValueStore;
+import org.apache.kafka.streams.state.ValueAndTimestamp;
+
+import java.util.List;
+import java.util.Objects;
+
+public class TimestampedKeyValueStoreBuilder&lt;K, V&gt;
+    extends AbstractStoreBuilder&lt;K, ValueAndTimestamp&lt;V&gt;, TimestampedKeyValueStore&lt;K, V&gt;&gt; {
+
+    private final KeyValueBytesStoreSupplier storeSupplier;
+
+    public TimestampedKeyValueStoreBuilder(final KeyValueBytesStoreSupplier storeSupplier,
+                                           final Serde&lt;K&gt; keySerde,
+                                           final Serde&lt;V&gt; valueSerde,
+                                           final Time time) {
+<span class="fc" id="L46">        super(</span>
+<span class="fc" id="L47">            storeSupplier.name(),</span>
+            keySerde,
+<span class="fc bfc" id="L49" title="All 2 branches covered.">            valueSerde == null ? null : new ValueAndTimestampSerde&lt;&gt;(valueSerde),</span>
+            time);
+<span class="fc" id="L51">        Objects.requireNonNull(storeSupplier, &quot;storeSupplier can't be null&quot;);</span>
+<span class="fc" id="L52">        Objects.requireNonNull(storeSupplier.metricsScope(), &quot;storeSupplier's metricsScope can't be null&quot;);</span>
+<span class="fc" id="L53">        this.storeSupplier = storeSupplier;</span>
+<span class="fc" id="L54">    }</span>
+
+    @Override
+    public TimestampedKeyValueStore&lt;K, V&gt; build() {
+<span class="fc" id="L58">        KeyValueStore&lt;Bytes, byte[]&gt; store = storeSupplier.get();</span>
+<span class="fc bfc" id="L59" title="All 2 branches covered.">        if (!(store instanceof TimestampedBytesStore)) {</span>
+<span class="fc bfc" id="L60" title="All 2 branches covered.">            if (store.persistent()) {</span>
+<span class="fc" id="L61">                store = new KeyValueToTimestampedKeyValueByteStoreAdapter(store);</span>
+            } else {
+<span class="fc" id="L63">                store = new InMemoryTimestampedKeyValueStoreMarker(store);</span>
+            }
+        }
+<span class="fc" id="L66">        return new MeteredTimestampedKeyValueStore&lt;&gt;(</span>
+<span class="fc" id="L67">            maybeWrapCaching(maybeWrapLogging(store)),</span>
+<span class="fc" id="L68">            storeSupplier.metricsScope(),</span>
+            time,
+            keySerde,
+            valueSerde);
+    }
+
+    private KeyValueStore&lt;Bytes, byte[]&gt; maybeWrapCaching(final KeyValueStore&lt;Bytes, byte[]&gt; inner) {
+<span class="fc bfc" id="L75" title="All 2 branches covered.">        if (!enableCaching) {</span>
+<span class="fc" id="L76">            return inner;</span>
+        }
+<span class="fc" id="L78">        return new CachingKeyValueStore(inner);</span>
+    }
+
+    private KeyValueStore&lt;Bytes, byte[]&gt; maybeWrapLogging(final KeyValueStore&lt;Bytes, byte[]&gt; inner) {
+<span class="fc bfc" id="L82" title="All 2 branches covered.">        if (!enableLogging) {</span>
+<span class="fc" id="L83">            return inner;</span>
+        }
+<span class="fc" id="L85">        return new ChangeLoggingTimestampedKeyValueBytesStore(inner);</span>
+    }
+
+    private final static class InMemoryTimestampedKeyValueStoreMarker
+        implements KeyValueStore&lt;Bytes, byte[]&gt;, TimestampedBytesStore {
+
+        final KeyValueStore&lt;Bytes, byte[]&gt; wrapped;
+
+<span class="fc" id="L93">        private InMemoryTimestampedKeyValueStoreMarker(final KeyValueStore&lt;Bytes, byte[]&gt; wrapped) {</span>
+<span class="pc bpc" id="L94" title="1 of 2 branches missed.">            if (wrapped.persistent()) {</span>
+<span class="nc" id="L95">                throw new IllegalArgumentException(&quot;Provided store must not be a persistent store, but it is.&quot;);</span>
+            }
+<span class="fc" id="L97">            this.wrapped = wrapped;</span>
+<span class="fc" id="L98">        }</span>
+
+        @Deprecated
+        @Override
+        public void init(final ProcessorContext context,
+                         final StateStore root) {
+<span class="nc" id="L104">            wrapped.init(context, root);</span>
+<span class="nc" id="L105">        }</span>
+
+        @Override
+        public void init(final StateStoreContext context, final StateStore root) {
+<span class="fc" id="L109">            wrapped.init(context, root);</span>
+<span class="fc" id="L110">        }</span>
+
+        @Override
+        public void put(final Bytes key,
+                        final byte[] value) {
+<span class="fc" id="L115">            wrapped.put(key, value);</span>
+<span class="fc" id="L116">        }</span>
+
+        @Override
+        public byte[] putIfAbsent(final Bytes key,
+                                  final byte[] value) {
+<span class="nc" id="L121">            return wrapped.putIfAbsent(key, value);</span>
+        }
+
+        @Override
+        public void putAll(final List&lt;KeyValue&lt;Bytes, byte[]&gt;&gt; entries) {
+<span class="nc" id="L126">            wrapped.putAll(entries);</span>
+<span class="nc" id="L127">        }</span>
+
+        @Override
+        public byte[] delete(final Bytes key) {
+<span class="nc" id="L131">            return wrapped.delete(key);</span>
+        }
+
+        @Override
+        public byte[] get(final Bytes key) {
+<span class="fc" id="L136">            return wrapped.get(key);</span>
+        }
+
+        @Override
+        public KeyValueIterator&lt;Bytes, byte[]&gt; range(final Bytes from,
+                                                     final Bytes to) {
+<span class="nc" id="L142">            return wrapped.range(from, to);</span>
+        }
+
+        @Override
+        public KeyValueIterator&lt;Bytes, byte[]&gt; reverseRange(final Bytes from,
+                                                            final Bytes to) {
+<span class="nc" id="L148">            return wrapped.reverseRange(from, to);</span>
+        }
+
+        @Override
+        public KeyValueIterator&lt;Bytes, byte[]&gt; all() {
+<span class="fc" id="L153">            return wrapped.all();</span>
+        }
+
+        @Override
+        public KeyValueIterator&lt;Bytes, byte[]&gt; reverseAll() {
+<span class="nc" id="L158">            return wrapped.reverseAll();</span>
+        }
+
+        @Override
+        public &lt;PS extends Serializer&lt;P&gt;, P&gt; KeyValueIterator&lt;Bytes, byte[]&gt; prefixScan(final P prefix,
+                                                                                        final PS prefixKeySerializer) {
+<span class="nc" id="L164">            return wrapped.prefixScan(prefix, prefixKeySerializer);</span>
+        }
+
+        @Override
+        public long approximateNumEntries() {
+<span class="nc" id="L169">            return wrapped.approximateNumEntries();</span>
+        }
+
+        @Override
+        public void flush() {
+<span class="fc" id="L174">            wrapped.flush();</span>
+<span class="fc" id="L175">        }</span>
+
+        @Override
+        public void close() {
+<span class="fc" id="L179">            wrapped.close();</span>
+<span class="fc" id="L180">        }</span>
+
+        @Override
+        public boolean isOpen() {
+<span class="fc" id="L184">            return wrapped.isOpen();</span>
+        }
+
+        @Override
+        public String name() {
+<span class="fc" id="L189">            return wrapped.name();</span>
+        }
+
+        @Override
+        public boolean persistent() {
+<span class="fc" id="L194">            return false;</span>
+        }
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

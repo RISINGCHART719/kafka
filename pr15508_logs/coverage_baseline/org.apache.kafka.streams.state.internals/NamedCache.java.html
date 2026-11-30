@@ -1,0 +1,382 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>NamedCache.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">streams</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.streams.state.internals</a> &gt; <span class="el_source">NamedCache.java</span></div><h1>NamedCache.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.streams.state.internals;
+
+import java.util.NavigableMap;
+import java.util.TreeMap;
+import java.util.TreeSet;
+
+import org.apache.kafka.common.metrics.Sensor;
+import org.apache.kafka.common.utils.Bytes;
+import org.apache.kafka.streams.KeyValue;
+import org.apache.kafka.streams.processor.internals.metrics.StreamsMetricsImpl;
+import org.apache.kafka.streams.state.internals.metrics.NamedCacheMetrics;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.util.ArrayList;
+import java.util.Iterator;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
+
+class NamedCache {
+<span class="fc" id="L38">    private static final Logger log = LoggerFactory.getLogger(NamedCache.class);</span>
+    private final String name;
+    private final String storeName;
+    private final String taskName;
+<span class="fc" id="L42">    private final NavigableMap&lt;Bytes, LRUNode&gt; cache = new TreeMap&lt;&gt;();</span>
+<span class="fc" id="L43">    private final Set&lt;Bytes&gt; dirtyKeys = new LinkedHashSet&lt;&gt;();</span>
+    private ThreadCache.DirtyEntryFlushListener listener;
+    private LRUNode tail;
+    private LRUNode head;
+    private long currentSizeBytes;
+
+    private final StreamsMetricsImpl streamsMetrics;
+    private final Sensor hitRatioSensor;
+
+    // internal stats
+<span class="fc" id="L53">    private long numReadHits = 0;</span>
+<span class="fc" id="L54">    private long numReadMisses = 0;</span>
+<span class="fc" id="L55">    private long numOverwrites = 0;</span>
+<span class="fc" id="L56">    private long numFlushes = 0;</span>
+
+<span class="fc" id="L58">    NamedCache(final String name, final StreamsMetricsImpl streamsMetrics) {</span>
+<span class="fc" id="L59">        this.name = name;</span>
+<span class="fc" id="L60">        this.streamsMetrics = streamsMetrics;</span>
+<span class="fc" id="L61">        storeName = ThreadCache.underlyingStoreNamefromCacheName(name);</span>
+<span class="fc" id="L62">        taskName = ThreadCache.taskIDfromCacheName(name);</span>
+<span class="fc" id="L63">        hitRatioSensor = NamedCacheMetrics.hitRatioSensor(</span>
+            streamsMetrics,
+<span class="fc" id="L65">            Thread.currentThread().getName(),</span>
+            taskName,
+            storeName
+        );
+<span class="fc" id="L69">    }</span>
+
+    synchronized final String name() {
+<span class="nc" id="L72">        return name;</span>
+    }
+
+    synchronized long hits() {
+<span class="nc" id="L76">        return numReadHits;</span>
+    }
+
+    synchronized long misses() {
+<span class="nc" id="L80">        return numReadMisses;</span>
+    }
+
+    synchronized long overwrites() {
+<span class="nc" id="L84">        return numOverwrites;</span>
+    }
+
+    synchronized long flushes() {
+<span class="nc" id="L88">        return numFlushes;</span>
+    }
+
+    synchronized LRUCacheEntry get(final Bytes key) {
+<span class="pc bpc" id="L92" title="1 of 2 branches missed.">        if (key == null) {</span>
+<span class="nc" id="L93">            return null;</span>
+        }
+
+<span class="fc" id="L96">        final LRUNode node = getInternal(key);</span>
+<span class="fc bfc" id="L97" title="All 2 branches covered.">        if (node == null) {</span>
+<span class="fc" id="L98">            return null;</span>
+        }
+<span class="fc" id="L100">        updateLRU(node);</span>
+<span class="fc" id="L101">        return node.entry;</span>
+    }
+
+    synchronized void setListener(final ThreadCache.DirtyEntryFlushListener listener) {
+<span class="fc" id="L105">        this.listener = listener;</span>
+<span class="fc" id="L106">    }</span>
+
+    synchronized void flush() {
+<span class="fc" id="L109">        flush(null);</span>
+<span class="fc" id="L110">    }</span>
+
+    private void flush(final LRUNode evicted) {
+<span class="fc" id="L113">        numFlushes++;</span>
+
+<span class="pc bpc" id="L115" title="1 of 2 branches missed.">        if (log.isTraceEnabled()) {</span>
+<span class="nc" id="L116">            log.trace(&quot;Named cache {} stats on flush: #hits={}, #misses={}, #overwrites={}, #flushes={}&quot;,</span>
+<span class="nc" id="L117">                name, hits(), misses(), overwrites(), flushes());</span>
+        }
+
+<span class="pc bpc" id="L120" title="1 of 2 branches missed.">        if (listener == null) {</span>
+<span class="nc" id="L121">            throw new IllegalArgumentException(&quot;No listener for namespace &quot; + name + &quot; registered with cache&quot;);</span>
+        }
+
+<span class="fc bfc" id="L124" title="All 2 branches covered.">        if (dirtyKeys.isEmpty()) {</span>
+<span class="fc" id="L125">            return;</span>
+        }
+
+<span class="fc" id="L128">        final List&lt;ThreadCache.DirtyEntry&gt; entries = new ArrayList&lt;&gt;();</span>
+<span class="fc" id="L129">        final List&lt;Bytes&gt; deleted = new ArrayList&lt;&gt;();</span>
+
+        // evicted already been removed from the cache so add it to the list of
+        // flushed entries and remove from dirtyKeys.
+<span class="fc bfc" id="L133" title="All 2 branches covered.">        if (evicted != null) {</span>
+<span class="fc" id="L134">            entries.add(new ThreadCache.DirtyEntry(evicted.key, evicted.entry.value(), evicted.entry));</span>
+<span class="fc" id="L135">            dirtyKeys.remove(evicted.key);</span>
+        }
+
+<span class="fc bfc" id="L138" title="All 2 branches covered.">        for (final Bytes key : dirtyKeys) {</span>
+<span class="fc" id="L139">            final LRUNode node = getInternal(key);</span>
+<span class="pc bpc" id="L140" title="1 of 2 branches missed.">            if (node == null) {</span>
+<span class="nc" id="L141">                throw new IllegalStateException(&quot;Key = &quot; + key + &quot; found in dirty key set, but entry is null&quot;);</span>
+            }
+<span class="fc" id="L143">            entries.add(new ThreadCache.DirtyEntry(key, node.entry.value(), node.entry));</span>
+<span class="fc" id="L144">            node.entry.markClean();</span>
+<span class="fc bfc" id="L145" title="All 2 branches covered.">            if (node.entry.value() == null) {</span>
+<span class="fc" id="L146">                deleted.add(node.key);</span>
+            }
+<span class="fc" id="L148">        }</span>
+        // clear dirtyKeys before the listener is applied as it may be re-entrant.
+<span class="fc" id="L150">        dirtyKeys.clear();</span>
+<span class="fc" id="L151">        listener.apply(entries);</span>
+<span class="fc bfc" id="L152" title="All 2 branches covered.">        for (final Bytes key : deleted) {</span>
+<span class="fc" id="L153">            delete(key);</span>
+<span class="fc" id="L154">        }</span>
+<span class="fc" id="L155">    }</span>
+
+    synchronized void put(final Bytes key, final LRUCacheEntry value) {
+<span class="pc bpc" id="L158" title="3 of 4 branches missed.">        if (!value.isDirty() &amp;&amp; dirtyKeys.contains(key)) {</span>
+<span class="nc" id="L159">            throw new IllegalStateException(</span>
+<span class="nc" id="L160">                String.format(</span>
+                    &quot;Attempting to put a clean entry for key [%s] into NamedCache [%s] when it already contains a dirty entry for the same key&quot;,
+                    key, name
+                )
+            );
+        }
+<span class="fc" id="L166">        LRUNode node = cache.get(key);</span>
+<span class="fc bfc" id="L167" title="All 2 branches covered.">        if (node != null) {</span>
+<span class="fc" id="L168">            numOverwrites++;</span>
+
+<span class="fc" id="L170">            currentSizeBytes -= node.size();</span>
+<span class="fc" id="L171">            node.update(value);</span>
+<span class="fc" id="L172">            updateLRU(node);</span>
+        } else {
+<span class="fc" id="L174">            node = new LRUNode(key, value);</span>
+            // put element
+<span class="fc" id="L176">            putHead(node);</span>
+<span class="fc" id="L177">            cache.put(key, node);</span>
+        }
+<span class="pc bpc" id="L179" title="1 of 2 branches missed.">        if (value.isDirty()) {</span>
+            // first remove and then add so we can maintain ordering as the arrival order of the records.
+<span class="fc" id="L181">            dirtyKeys.remove(key);</span>
+<span class="fc" id="L182">            dirtyKeys.add(key);</span>
+        }
+<span class="fc" id="L184">        currentSizeBytes += node.size();</span>
+<span class="fc" id="L185">    }</span>
+
+    synchronized long sizeInBytes() {
+<span class="fc" id="L188">        return currentSizeBytes;</span>
+    }
+
+    private LRUNode getInternal(final Bytes key) {
+<span class="fc" id="L192">        final LRUNode node = cache.get(key);</span>
+<span class="fc bfc" id="L193" title="All 2 branches covered.">        if (node == null) {</span>
+<span class="fc" id="L194">            numReadMisses++;</span>
+
+<span class="fc" id="L196">            return null;</span>
+        } else {
+<span class="fc" id="L198">            numReadHits++;</span>
+<span class="fc" id="L199">            hitRatioSensor.record((double) numReadHits / (double) (numReadHits + numReadMisses));</span>
+        }
+<span class="fc" id="L201">        return node;</span>
+    }
+
+    private void updateLRU(final LRUNode node) {
+<span class="fc" id="L205">        remove(node);</span>
+
+<span class="fc" id="L207">        putHead(node);</span>
+<span class="fc" id="L208">    }</span>
+
+    private void remove(final LRUNode node) {
+<span class="fc bfc" id="L211" title="All 2 branches covered.">        if (node.previous != null) {</span>
+<span class="fc" id="L212">            node.previous.next = node.next;</span>
+        } else {
+<span class="fc" id="L214">            head = node.next;</span>
+        }
+<span class="fc bfc" id="L216" title="All 2 branches covered.">        if (node.next != null) {</span>
+<span class="fc" id="L217">            node.next.previous = node.previous;</span>
+        } else {
+<span class="fc" id="L219">            tail = node.previous;</span>
+        }
+<span class="fc" id="L221">    }</span>
+
+    private void putHead(final LRUNode node) {
+<span class="fc" id="L224">        node.next = head;</span>
+<span class="fc" id="L225">        node.previous = null;</span>
+<span class="fc bfc" id="L226" title="All 2 branches covered.">        if (head != null) {</span>
+<span class="fc" id="L227">            head.previous = node;</span>
+        }
+<span class="fc" id="L229">        head = node;</span>
+<span class="fc bfc" id="L230" title="All 2 branches covered.">        if (tail == null) {</span>
+<span class="fc" id="L231">            tail = head;</span>
+        }
+<span class="fc" id="L233">    }</span>
+
+    synchronized void evict() {
+<span class="pc bpc" id="L236" title="1 of 2 branches missed.">        if (tail == null) {</span>
+<span class="nc" id="L237">            return;</span>
+        }
+<span class="fc" id="L239">        final LRUNode eldest = tail;</span>
+<span class="fc" id="L240">        currentSizeBytes -= eldest.size();</span>
+<span class="fc" id="L241">        remove(eldest);</span>
+<span class="fc" id="L242">        cache.remove(eldest.key);</span>
+<span class="pc bpc" id="L243" title="1 of 2 branches missed.">        if (eldest.entry.isDirty()) {</span>
+<span class="fc" id="L244">            flush(eldest);</span>
+        }
+<span class="fc" id="L246">    }</span>
+
+    synchronized LRUCacheEntry putIfAbsent(final Bytes key, final LRUCacheEntry value) {
+<span class="nc" id="L249">        final LRUCacheEntry originalValue = get(key);</span>
+<span class="nc bnc" id="L250" title="All 2 branches missed.">        if (originalValue == null) {</span>
+<span class="nc" id="L251">            put(key, value);</span>
+        }
+<span class="nc" id="L253">        return originalValue;</span>
+    }
+
+    synchronized void putAll(final List&lt;KeyValue&lt;byte[], LRUCacheEntry&gt;&gt; entries) {
+<span class="nc bnc" id="L257" title="All 2 branches missed.">        for (final KeyValue&lt;byte[], LRUCacheEntry&gt; entry : entries) {</span>
+<span class="nc" id="L258">            put(Bytes.wrap(entry.key), entry.value);</span>
+<span class="nc" id="L259">        }</span>
+<span class="nc" id="L260">    }</span>
+
+    synchronized LRUCacheEntry delete(final Bytes key) {
+<span class="fc" id="L263">        final LRUNode node = cache.remove(key);</span>
+
+<span class="pc bpc" id="L265" title="1 of 2 branches missed.">        if (node == null) {</span>
+<span class="nc" id="L266">            return null;</span>
+        }
+
+<span class="fc" id="L269">        remove(node);</span>
+<span class="fc" id="L270">        dirtyKeys.remove(key);</span>
+<span class="fc" id="L271">        currentSizeBytes -= node.size();</span>
+<span class="fc" id="L272">        return node.entry();</span>
+    }
+
+    public long size() {
+<span class="nc" id="L276">        return cache.size();</span>
+    }
+
+    public boolean isEmpty() {
+<span class="fc" id="L280">        return cache.isEmpty();</span>
+    }
+
+    synchronized Iterator&lt;Bytes&gt; keyRange(final Bytes from, final Bytes to, final boolean toInclusive) {
+<span class="nc" id="L284">        return keySetIterator(cache.navigableKeySet().subSet(from, true, to, toInclusive), true);</span>
+    }
+
+    synchronized Iterator&lt;Bytes&gt; reverseKeyRange(final Bytes from, final Bytes to) {
+<span class="fc" id="L288">        return keySetIterator(cache.navigableKeySet().subSet(from, true, to, true), false);</span>
+    }
+
+    private Iterator&lt;Bytes&gt; keySetIterator(final Set&lt;Bytes&gt; keySet, final boolean forward) {
+<span class="pc bpc" id="L292" title="1 of 2 branches missed.">        if (forward) {</span>
+<span class="nc" id="L293">            return new TreeSet&lt;&gt;(keySet).iterator();</span>
+        } else {
+<span class="fc" id="L295">            return new TreeSet&lt;&gt;(keySet).descendingIterator();</span>
+        }
+    }
+
+    synchronized Iterator&lt;Bytes&gt; allKeys() {
+<span class="nc" id="L300">        return keySetIterator(cache.navigableKeySet(), true);</span>
+    }
+
+    synchronized Iterator&lt;Bytes&gt; reverseAllKeys() {
+<span class="nc" id="L304">        return keySetIterator(cache.navigableKeySet(), false);</span>
+    }
+
+    synchronized LRUCacheEntry first() {
+<span class="nc bnc" id="L308" title="All 2 branches missed.">        if (head == null) {</span>
+<span class="nc" id="L309">            return null;</span>
+        }
+<span class="nc" id="L311">        return head.entry;</span>
+    }
+
+    synchronized LRUCacheEntry last() {
+<span class="nc bnc" id="L315" title="All 2 branches missed.">        if (tail == null) {</span>
+<span class="nc" id="L316">            return null;</span>
+        }
+<span class="nc" id="L318">        return tail.entry;</span>
+    }
+
+    synchronized LRUNode head() {
+<span class="nc" id="L322">        return head;</span>
+    }
+
+    synchronized LRUNode tail() {
+<span class="nc" id="L326">        return tail;</span>
+    }
+
+    synchronized void close() {
+<span class="fc" id="L330">        head = tail = null;</span>
+<span class="fc" id="L331">        listener = null;</span>
+<span class="fc" id="L332">        currentSizeBytes = 0;</span>
+<span class="fc" id="L333">        dirtyKeys.clear();</span>
+<span class="fc" id="L334">        cache.clear();</span>
+<span class="fc" id="L335">        streamsMetrics.removeAllCacheLevelSensors(Thread.currentThread().getName(), taskName, storeName);</span>
+<span class="fc" id="L336">    }</span>
+
+    /**
+     * A simple wrapper class to implement a doubly-linked list around MemoryLRUCacheBytesEntry
+     */
+    static class LRUNode {
+        private final Bytes key;
+        private LRUCacheEntry entry;
+        private LRUNode previous;
+        private LRUNode next;
+
+<span class="fc" id="L347">        LRUNode(final Bytes key, final LRUCacheEntry entry) {</span>
+<span class="fc" id="L348">            this.key = key;</span>
+<span class="fc" id="L349">            this.entry = entry;</span>
+<span class="fc" id="L350">        }</span>
+
+        LRUCacheEntry entry() {
+<span class="fc" id="L353">            return entry;</span>
+        }
+
+        Bytes key() {
+<span class="nc" id="L357">            return key;</span>
+        }
+
+        long size() {
+<span class="fc" id="L361">            return key.get().length +</span>
+                8 + // entry
+                8 + // previous
+                8 + // next
+<span class="fc" id="L365">                entry.size();</span>
+        }
+
+        LRUNode next() {
+<span class="nc" id="L369">            return next;</span>
+        }
+
+        LRUNode previous() {
+<span class="nc" id="L373">            return previous;</span>
+        }
+
+        private void update(final LRUCacheEntry entry) {
+<span class="fc" id="L377">            this.entry = entry;</span>
+<span class="fc" id="L378">        }</span>
+    }
+
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

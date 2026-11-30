@@ -1,0 +1,506 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>CachingSessionStore.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">streams</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.streams.state.internals</a> &gt; <span class="el_source">CachingSessionStore.java</span></div><h1>CachingSessionStore.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.streams.state.internals;
+
+import org.apache.kafka.common.utils.Bytes;
+import org.apache.kafka.streams.KeyValue;
+import org.apache.kafka.streams.kstream.Windowed;
+import org.apache.kafka.streams.kstream.internals.SessionWindow;
+import org.apache.kafka.streams.processor.ProcessorContext;
+import org.apache.kafka.streams.processor.StateStore;
+import org.apache.kafka.streams.processor.StateStoreContext;
+import org.apache.kafka.streams.processor.internals.InternalProcessorContext;
+import org.apache.kafka.streams.processor.internals.ProcessorRecordContext;
+import org.apache.kafka.streams.processor.internals.RecordQueue;
+import org.apache.kafka.streams.state.KeyValueIterator;
+import org.apache.kafka.streams.state.SessionStore;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.util.LinkedList;
+import java.util.NoSuchElementException;
+import java.util.Objects;
+
+import static org.apache.kafka.streams.processor.internals.ProcessorContextUtils.asInternalProcessorContext;
+import static org.apache.kafka.streams.state.internals.ExceptionUtils.executeAll;
+import static org.apache.kafka.streams.state.internals.ExceptionUtils.throwSuppressed;
+
+class CachingSessionStore
+    extends WrappedStateStore&lt;SessionStore&lt;Bytes, byte[]&gt;, byte[], byte[]&gt;
+    implements SessionStore&lt;Bytes, byte[]&gt;, CachedStateStore&lt;byte[], byte[]&gt; {
+
+<span class="nc" id="L46">    private static final Logger LOG = LoggerFactory.getLogger(CachingSessionStore.class);</span>
+
+    private final SessionKeySchema keySchema;
+    private final SegmentedCacheFunction cacheFunction;
+
+    private String cacheName;
+    private InternalProcessorContext context;
+    private CacheFlushListener&lt;byte[], byte[]&gt; flushListener;
+    private boolean sendOldValues;
+
+    private long maxObservedTimestamp; // Refers to the window end time (determines segmentId)
+
+    CachingSessionStore(final SessionStore&lt;Bytes, byte[]&gt; bytesStore,
+                        final long segmentInterval) {
+<span class="nc" id="L60">        super(bytesStore);</span>
+<span class="nc" id="L61">        this.keySchema = new SessionKeySchema();</span>
+<span class="nc" id="L62">        this.cacheFunction = new SegmentedCacheFunction(keySchema, segmentInterval);</span>
+<span class="nc" id="L63">        this.maxObservedTimestamp = RecordQueue.UNKNOWN;</span>
+<span class="nc" id="L64">    }</span>
+
+    @Deprecated
+    @Override
+    public void init(final ProcessorContext context, final StateStore root) {
+<span class="nc" id="L69">        initInternal(asInternalProcessorContext(context));</span>
+<span class="nc" id="L70">        super.init(context, root);</span>
+<span class="nc" id="L71">    }</span>
+
+    @Override
+    public void init(final StateStoreContext context, final StateStore root) {
+<span class="nc" id="L75">        initInternal(asInternalProcessorContext(context));</span>
+<span class="nc" id="L76">        super.init(context, root);</span>
+<span class="nc" id="L77">    }</span>
+
+    private void initInternal(final InternalProcessorContext context) {
+<span class="nc" id="L80">        this.context = context;</span>
+
+<span class="nc" id="L82">        cacheName = context.taskId() + &quot;-&quot; + name();</span>
+<span class="nc" id="L83">        context.registerCacheFlushListener(cacheName, entries -&gt; {</span>
+<span class="nc bnc" id="L84" title="All 2 branches missed.">            for (final ThreadCache.DirtyEntry entry : entries) {</span>
+<span class="nc" id="L85">                putAndMaybeForward(entry, context);</span>
+<span class="nc" id="L86">            }</span>
+<span class="nc" id="L87">        });</span>
+<span class="nc" id="L88">    }</span>
+
+    private void putAndMaybeForward(final ThreadCache.DirtyEntry entry, final InternalProcessorContext context) {
+<span class="nc" id="L91">        final Bytes binaryKey = cacheFunction.key(entry.key());</span>
+<span class="nc" id="L92">        final Windowed&lt;Bytes&gt; bytesKey = SessionKeySchema.from(binaryKey);</span>
+<span class="nc bnc" id="L93" title="All 2 branches missed.">        if (flushListener != null) {</span>
+<span class="nc" id="L94">            final byte[] newValueBytes = entry.newValue();</span>
+<span class="nc bnc" id="L95" title="All 4 branches missed.">            final byte[] oldValueBytes = newValueBytes == null || sendOldValues ?</span>
+<span class="nc" id="L96">                wrapped().fetchSession(bytesKey.key(), bytesKey.window().start(), bytesKey.window().end()) : null;</span>
+
+            // this is an optimization: if this key did not exist in underlying store and also not in the cache,
+            // we can skip flushing to downstream as well as writing to underlying store
+<span class="nc bnc" id="L100" title="All 4 branches missed.">            if (newValueBytes != null || oldValueBytes != null) {</span>
+                // we need to get the old values if needed, and then put to store, and then flush
+<span class="nc" id="L102">                wrapped().put(bytesKey, entry.newValue());</span>
+
+<span class="nc" id="L104">                final ProcessorRecordContext current = context.recordContext();</span>
+<span class="nc" id="L105">                context.setRecordContext(entry.entry().context());</span>
+                try {
+<span class="nc" id="L107">                    flushListener.apply(</span>
+<span class="nc" id="L108">                        binaryKey.get(),</span>
+                        newValueBytes,
+<span class="nc bnc" id="L110" title="All 2 branches missed.">                        sendOldValues ? oldValueBytes : null,</span>
+<span class="nc" id="L111">                        entry.entry().context().timestamp());</span>
+                } finally {
+<span class="nc" id="L113">                    context.setRecordContext(current);</span>
+                }
+            }
+<span class="nc" id="L116">        } else {</span>
+<span class="nc" id="L117">            wrapped().put(bytesKey, entry.newValue());</span>
+        }
+<span class="nc" id="L119">    }</span>
+
+    @Override
+    public boolean setFlushListener(final CacheFlushListener&lt;byte[], byte[]&gt; flushListener,
+                                    final boolean sendOldValues) {
+<span class="nc" id="L124">        this.flushListener = flushListener;</span>
+<span class="nc" id="L125">        this.sendOldValues = sendOldValues;</span>
+
+<span class="nc" id="L127">        return true;</span>
+    }
+
+    @Override
+    public void put(final Windowed&lt;Bytes&gt; key, final byte[] value) {
+<span class="nc" id="L132">        validateStoreOpen();</span>
+<span class="nc" id="L133">        final Bytes binaryKey = SessionKeySchema.toBinary(key);</span>
+<span class="nc" id="L134">        final LRUCacheEntry entry =</span>
+            new LRUCacheEntry(
+                value,
+<span class="nc" id="L137">                context.headers(),</span>
+                true,
+<span class="nc" id="L139">                context.offset(),</span>
+<span class="nc" id="L140">                context.timestamp(),</span>
+<span class="nc" id="L141">                context.partition(),</span>
+<span class="nc" id="L142">                context.topic());</span>
+<span class="nc" id="L143">        context.cache().put(cacheName, cacheFunction.cacheKey(binaryKey), entry);</span>
+
+<span class="nc" id="L145">        maxObservedTimestamp = Math.max(keySchema.segmentTimestamp(binaryKey), maxObservedTimestamp);</span>
+<span class="nc" id="L146">    }</span>
+
+    @Override
+    public void remove(final Windowed&lt;Bytes&gt; sessionKey) {
+<span class="nc" id="L150">        validateStoreOpen();</span>
+<span class="nc" id="L151">        put(sessionKey, null);</span>
+<span class="nc" id="L152">    }</span>
+
+    @Override
+    public KeyValueIterator&lt;Windowed&lt;Bytes&gt;, byte[]&gt; findSessions(final Bytes key,
+                                                                  final long earliestSessionEndTime,
+                                                                  final long latestSessionStartTime) {
+<span class="nc" id="L158">        validateStoreOpen();</span>
+
+<span class="nc bnc" id="L160" title="All 2 branches missed.">        final PeekingKeyValueIterator&lt;Bytes, LRUCacheEntry&gt; cacheIterator = wrapped().persistent() ?</span>
+<span class="nc" id="L161">            new CacheIteratorWrapper(key, earliestSessionEndTime, latestSessionStartTime, true) :</span>
+<span class="nc" id="L162">            context.cache().range(cacheName,</span>
+<span class="nc" id="L163">                        cacheFunction.cacheKey(keySchema.lowerRangeFixedSize(key, earliestSessionEndTime)),</span>
+<span class="nc" id="L164">                        cacheFunction.cacheKey(keySchema.upperRangeFixedSize(key, latestSessionStartTime))</span>
+            );
+
+<span class="nc" id="L167">        final KeyValueIterator&lt;Windowed&lt;Bytes&gt;, byte[]&gt; storeIterator = wrapped().findSessions(key,</span>
+                                                                                               earliestSessionEndTime,
+                                                                                               latestSessionStartTime);
+<span class="nc" id="L170">        final HasNextCondition hasNextCondition = keySchema.hasNextCondition(key,</span>
+                                                                             key,
+                                                                             earliestSessionEndTime,
+                                                                             latestSessionStartTime);
+<span class="nc" id="L174">        final PeekingKeyValueIterator&lt;Bytes, LRUCacheEntry&gt; filteredCacheIterator =</span>
+            new FilteredCacheIterator(cacheIterator, hasNextCondition, cacheFunction);
+<span class="nc" id="L176">        return new MergedSortedCacheSessionStoreIterator(filteredCacheIterator, storeIterator, cacheFunction, true);</span>
+    }
+
+    @Override
+    public KeyValueIterator&lt;Windowed&lt;Bytes&gt;, byte[]&gt; backwardFindSessions(final Bytes key,
+                                                                          final long earliestSessionEndTime,
+                                                                          final long latestSessionStartTime) {
+<span class="nc" id="L183">        validateStoreOpen();</span>
+
+<span class="nc bnc" id="L185" title="All 2 branches missed.">        final PeekingKeyValueIterator&lt;Bytes, LRUCacheEntry&gt; cacheIterator = wrapped().persistent() ?</span>
+<span class="nc" id="L186">            new CacheIteratorWrapper(key, earliestSessionEndTime, latestSessionStartTime, false) :</span>
+<span class="nc" id="L187">            context.cache().reverseRange(</span>
+                cacheName,
+<span class="nc" id="L189">                cacheFunction.cacheKey(keySchema.lowerRangeFixedSize(key, earliestSessionEndTime)),</span>
+<span class="nc" id="L190">                cacheFunction.cacheKey(keySchema.upperRangeFixedSize(key, latestSessionStartTime)</span>
+                )
+            );
+
+<span class="nc" id="L194">        final KeyValueIterator&lt;Windowed&lt;Bytes&gt;, byte[]&gt; storeIterator = wrapped().backwardFindSessions(</span>
+            key,
+            earliestSessionEndTime,
+            latestSessionStartTime
+        );
+<span class="nc" id="L199">        final HasNextCondition hasNextCondition = keySchema.hasNextCondition(</span>
+            key,
+            key,
+            earliestSessionEndTime,
+            latestSessionStartTime
+        );
+<span class="nc" id="L205">        final PeekingKeyValueIterator&lt;Bytes, LRUCacheEntry&gt; filteredCacheIterator =</span>
+            new FilteredCacheIterator(cacheIterator, hasNextCondition, cacheFunction);
+<span class="nc" id="L207">        return new MergedSortedCacheSessionStoreIterator(filteredCacheIterator, storeIterator, cacheFunction, false);</span>
+    }
+
+    @Override
+    public KeyValueIterator&lt;Windowed&lt;Bytes&gt;, byte[]&gt; findSessions(final Bytes keyFrom,
+                                                                  final Bytes keyTo,
+                                                                  final long earliestSessionEndTime,
+                                                                  final long latestSessionStartTime) {
+<span class="nc bnc" id="L215" title="All 2 branches missed.">        if (keyFrom.compareTo(keyTo) &gt; 0) {</span>
+<span class="nc" id="L216">            LOG.warn(&quot;Returning empty iterator for fetch with invalid key range: from &gt; to. &quot; +</span>
+                &quot;This may be due to range arguments set in the wrong order, &quot; +
+                &quot;or serdes that don't preserve ordering when lexicographically comparing the serialized bytes. &quot; +
+                &quot;Note that the built-in numerical serdes do not follow this for negative numbers&quot;);
+<span class="nc" id="L220">            return KeyValueIterators.emptyIterator();</span>
+        }
+
+<span class="nc" id="L223">        validateStoreOpen();</span>
+
+<span class="nc" id="L225">        final Bytes cacheKeyFrom = cacheFunction.cacheKey(keySchema.lowerRange(keyFrom, earliestSessionEndTime));</span>
+<span class="nc" id="L226">        final Bytes cacheKeyTo = cacheFunction.cacheKey(keySchema.upperRange(keyTo, latestSessionStartTime));</span>
+<span class="nc" id="L227">        final ThreadCache.MemoryLRUCacheBytesIterator cacheIterator = context.cache().range(cacheName, cacheKeyFrom, cacheKeyTo);</span>
+
+<span class="nc" id="L229">        final KeyValueIterator&lt;Windowed&lt;Bytes&gt;, byte[]&gt; storeIterator = wrapped().findSessions(</span>
+            keyFrom, keyTo, earliestSessionEndTime, latestSessionStartTime
+        );
+<span class="nc" id="L232">        final HasNextCondition hasNextCondition = keySchema.hasNextCondition(keyFrom,</span>
+                                                                             keyTo,
+                                                                             earliestSessionEndTime,
+                                                                             latestSessionStartTime);
+<span class="nc" id="L236">        final PeekingKeyValueIterator&lt;Bytes, LRUCacheEntry&gt; filteredCacheIterator =</span>
+            new FilteredCacheIterator(cacheIterator, hasNextCondition, cacheFunction);
+<span class="nc" id="L238">        return new MergedSortedCacheSessionStoreIterator(filteredCacheIterator, storeIterator, cacheFunction, true);</span>
+    }
+
+    @Override
+    public KeyValueIterator&lt;Windowed&lt;Bytes&gt;, byte[]&gt; backwardFindSessions(final Bytes keyFrom,
+                                                                          final Bytes keyTo,
+                                                                          final long earliestSessionEndTime,
+                                                                          final long latestSessionStartTime) {
+<span class="nc bnc" id="L246" title="All 2 branches missed.">        if (keyFrom.compareTo(keyTo) &gt; 0) {</span>
+<span class="nc" id="L247">            LOG.warn(&quot;Returning empty iterator for fetch with invalid key range: from &gt; to. &quot; +</span>
+                         &quot;This may be due to range arguments set in the wrong order, &quot; +
+                         &quot;or serdes that don't preserve ordering when lexicographically comparing the serialized bytes. &quot; +
+                         &quot;Note that the built-in numerical serdes do not follow this for negative numbers&quot;);
+<span class="nc" id="L251">            return KeyValueIterators.emptyIterator();</span>
+        }
+
+<span class="nc" id="L254">        validateStoreOpen();</span>
+
+<span class="nc" id="L256">        final Bytes cacheKeyFrom = cacheFunction.cacheKey(keySchema.lowerRange(keyFrom, earliestSessionEndTime));</span>
+<span class="nc" id="L257">        final Bytes cacheKeyTo = cacheFunction.cacheKey(keySchema.upperRange(keyTo, latestSessionStartTime));</span>
+<span class="nc" id="L258">        final ThreadCache.MemoryLRUCacheBytesIterator cacheIterator = context.cache().reverseRange(cacheName, cacheKeyFrom, cacheKeyTo);</span>
+
+<span class="nc" id="L260">        final KeyValueIterator&lt;Windowed&lt;Bytes&gt;, byte[]&gt; storeIterator =</span>
+<span class="nc" id="L261">            wrapped().backwardFindSessions(keyFrom, keyTo, earliestSessionEndTime, latestSessionStartTime);</span>
+<span class="nc" id="L262">        final HasNextCondition hasNextCondition = keySchema.hasNextCondition(</span>
+            keyFrom,
+            keyTo,
+            earliestSessionEndTime,
+            latestSessionStartTime
+        );
+<span class="nc" id="L268">        final PeekingKeyValueIterator&lt;Bytes, LRUCacheEntry&gt; filteredCacheIterator =</span>
+            new FilteredCacheIterator(cacheIterator, hasNextCondition, cacheFunction);
+<span class="nc" id="L270">        return new MergedSortedCacheSessionStoreIterator(filteredCacheIterator, storeIterator, cacheFunction, false);</span>
+    }
+
+    @Override
+    public byte[] fetchSession(final Bytes key, final long earliestSessionEndTime, final long latestSessionStartTime) {
+<span class="nc" id="L275">        Objects.requireNonNull(key, &quot;key cannot be null&quot;);</span>
+<span class="nc" id="L276">        validateStoreOpen();</span>
+<span class="nc bnc" id="L277" title="All 2 branches missed.">        if (context.cache() == null) {</span>
+<span class="nc" id="L278">            return wrapped().fetchSession(key, earliestSessionEndTime, latestSessionStartTime);</span>
+        } else {
+<span class="nc" id="L280">            final Bytes bytesKey = SessionKeySchema.toBinary(key, earliestSessionEndTime,</span>
+                latestSessionStartTime);
+<span class="nc" id="L282">            final Bytes cacheKey = cacheFunction.cacheKey(bytesKey);</span>
+<span class="nc" id="L283">            final LRUCacheEntry entry = context.cache().get(cacheName, cacheKey);</span>
+<span class="nc bnc" id="L284" title="All 2 branches missed.">            if (entry == null) {</span>
+<span class="nc" id="L285">                return wrapped().fetchSession(key, earliestSessionEndTime, latestSessionStartTime);</span>
+            } else {
+<span class="nc" id="L287">                return entry.value();</span>
+            }
+        }
+    }
+
+    @Override
+    public KeyValueIterator&lt;Windowed&lt;Bytes&gt;, byte[]&gt; fetch(final Bytes key) {
+<span class="nc" id="L294">        Objects.requireNonNull(key, &quot;key cannot be null&quot;);</span>
+<span class="nc" id="L295">        return findSessions(key, 0, Long.MAX_VALUE);</span>
+    }
+
+    @Override
+    public KeyValueIterator&lt;Windowed&lt;Bytes&gt;, byte[]&gt; backwardFetch(final Bytes key) {
+<span class="nc" id="L300">        Objects.requireNonNull(key, &quot;key cannot be null&quot;);</span>
+<span class="nc" id="L301">        return backwardFindSessions(key, 0, Long.MAX_VALUE);</span>
+    }
+
+    @Override
+    public KeyValueIterator&lt;Windowed&lt;Bytes&gt;, byte[]&gt; fetch(final Bytes keyFrom,
+                                                           final Bytes keyTo) {
+<span class="nc" id="L307">        Objects.requireNonNull(keyFrom, &quot;keyFrom cannot be null&quot;);</span>
+<span class="nc" id="L308">        Objects.requireNonNull(keyTo, &quot;keyTo cannot be null&quot;);</span>
+<span class="nc" id="L309">        return findSessions(keyFrom, keyTo, 0, Long.MAX_VALUE);</span>
+    }
+
+    @Override
+    public KeyValueIterator&lt;Windowed&lt;Bytes&gt;, byte[]&gt; backwardFetch(final Bytes keyFrom,
+                                                                   final Bytes keyTo) {
+<span class="nc" id="L315">        Objects.requireNonNull(keyFrom, &quot;keyFrom cannot be null&quot;);</span>
+<span class="nc" id="L316">        Objects.requireNonNull(keyTo, &quot;keyTo cannot be null&quot;);</span>
+<span class="nc" id="L317">        return backwardFindSessions(keyFrom, keyTo, 0, Long.MAX_VALUE);</span>
+    }
+
+    public void flush() {
+<span class="nc" id="L321">        context.cache().flush(cacheName);</span>
+<span class="nc" id="L322">        wrapped().flush();</span>
+<span class="nc" id="L323">    }</span>
+
+    @Override
+    public void flushCache() {
+<span class="nc" id="L327">        context.cache().flush(cacheName);</span>
+<span class="nc" id="L328">    }</span>
+
+    public void close() {
+<span class="nc" id="L331">        final LinkedList&lt;RuntimeException&gt; suppressed = executeAll(</span>
+<span class="nc" id="L332">            () -&gt; context.cache().flush(cacheName),</span>
+<span class="nc" id="L333">            () -&gt; context.cache().close(cacheName),</span>
+<span class="nc" id="L334">            wrapped()::close</span>
+        );
+<span class="nc bnc" id="L336" title="All 2 branches missed.">        if (!suppressed.isEmpty()) {</span>
+<span class="nc" id="L337">            throwSuppressed(&quot;Caught an exception while closing caching session store for store &quot; + name(),</span>
+                            suppressed);
+        }
+<span class="nc" id="L340">    }</span>
+
+    private class CacheIteratorWrapper implements PeekingKeyValueIterator&lt;Bytes, LRUCacheEntry&gt; {
+
+        private final long segmentInterval;
+
+        private final Bytes keyFrom;
+        private final Bytes keyTo;
+        private final long latestSessionStartTime;
+        private final boolean forward;
+
+        private long lastSegmentId;
+
+        private long currentSegmentId;
+        private Bytes cacheKeyFrom;
+        private Bytes cacheKeyTo;
+
+        private ThreadCache.MemoryLRUCacheBytesIterator current;
+
+        private CacheIteratorWrapper(final Bytes key,
+                                     final long earliestSessionEndTime,
+                                     final long latestSessionStartTime,
+                                     final boolean forward) {
+<span class="nc" id="L363">            this(key, key, earliestSessionEndTime, latestSessionStartTime, forward);</span>
+<span class="nc" id="L364">        }</span>
+
+        private CacheIteratorWrapper(final Bytes keyFrom,
+                                     final Bytes keyTo,
+                                     final long earliestSessionEndTime,
+                                     final long latestSessionStartTime,
+<span class="nc" id="L370">                                     final boolean forward) {</span>
+<span class="nc" id="L371">            this.keyFrom = keyFrom;</span>
+<span class="nc" id="L372">            this.keyTo = keyTo;</span>
+<span class="nc" id="L373">            this.latestSessionStartTime = latestSessionStartTime;</span>
+<span class="nc" id="L374">            this.segmentInterval = cacheFunction.getSegmentInterval();</span>
+<span class="nc" id="L375">            this.forward = forward;</span>
+
+
+<span class="nc bnc" id="L378" title="All 2 branches missed.">            if (forward) {</span>
+<span class="nc" id="L379">                this.currentSegmentId = cacheFunction.segmentId(earliestSessionEndTime);</span>
+<span class="nc" id="L380">                this.lastSegmentId = cacheFunction.segmentId(maxObservedTimestamp);</span>
+
+<span class="nc" id="L382">                setCacheKeyRange(earliestSessionEndTime, currentSegmentLastTime());</span>
+<span class="nc" id="L383">                this.current = context.cache().range(cacheName, cacheKeyFrom, cacheKeyTo);</span>
+            } else {
+<span class="nc" id="L385">                this.lastSegmentId = cacheFunction.segmentId(earliestSessionEndTime);</span>
+<span class="nc" id="L386">                this.currentSegmentId = cacheFunction.segmentId(maxObservedTimestamp);</span>
+
+<span class="nc" id="L388">                setCacheKeyRange(currentSegmentBeginTime(), Math.min(latestSessionStartTime, maxObservedTimestamp));</span>
+<span class="nc" id="L389">                this.current = context.cache().reverseRange(cacheName, cacheKeyFrom, cacheKeyTo);</span>
+            }
+<span class="nc" id="L391">        }</span>
+
+        @Override
+        public boolean hasNext() {
+<span class="nc bnc" id="L395" title="All 2 branches missed.">            if (current == null) {</span>
+<span class="nc" id="L396">                return false;</span>
+            }
+
+<span class="nc bnc" id="L399" title="All 2 branches missed.">            if (current.hasNext()) {</span>
+<span class="nc" id="L400">                return true;</span>
+            }
+
+<span class="nc bnc" id="L403" title="All 2 branches missed.">            while (!current.hasNext()) {</span>
+<span class="nc" id="L404">                getNextSegmentIterator();</span>
+<span class="nc bnc" id="L405" title="All 2 branches missed.">                if (current == null) {</span>
+<span class="nc" id="L406">                    return false;</span>
+                }
+            }
+<span class="nc" id="L409">            return true;</span>
+        }
+
+        @Override
+        public Bytes peekNextKey() {
+<span class="nc bnc" id="L414" title="All 2 branches missed.">            if (!hasNext()) {</span>
+<span class="nc" id="L415">                throw new NoSuchElementException();</span>
+            }
+<span class="nc" id="L417">            return current.peekNextKey();</span>
+        }
+
+        @Override
+        public KeyValue&lt;Bytes, LRUCacheEntry&gt; peekNext() {
+<span class="nc bnc" id="L422" title="All 2 branches missed.">            if (!hasNext()) {</span>
+<span class="nc" id="L423">                throw new NoSuchElementException();</span>
+            }
+<span class="nc" id="L425">            return current.peekNext();</span>
+        }
+
+        @Override
+        public KeyValue&lt;Bytes, LRUCacheEntry&gt; next() {
+<span class="nc bnc" id="L430" title="All 2 branches missed.">            if (!hasNext()) {</span>
+<span class="nc" id="L431">                throw new NoSuchElementException();</span>
+            }
+<span class="nc" id="L433">            return current.next();</span>
+        }
+
+        @Override
+        public void close() {
+<span class="nc" id="L438">            current.close();</span>
+<span class="nc" id="L439">        }</span>
+
+        private long currentSegmentBeginTime() {
+<span class="nc" id="L442">            return currentSegmentId * segmentInterval;</span>
+        }
+
+        private long currentSegmentLastTime() {
+<span class="nc" id="L446">            return currentSegmentBeginTime() + segmentInterval - 1;</span>
+        }
+
+        private void getNextSegmentIterator() {
+<span class="nc bnc" id="L450" title="All 2 branches missed.">            if (forward) {</span>
+<span class="nc" id="L451">                ++currentSegmentId;</span>
+<span class="nc" id="L452">                lastSegmentId = cacheFunction.segmentId(maxObservedTimestamp);</span>
+
+<span class="nc bnc" id="L454" title="All 2 branches missed.">                if (currentSegmentId &gt; lastSegmentId) {</span>
+<span class="nc" id="L455">                    current = null;</span>
+<span class="nc" id="L456">                    return;</span>
+                }
+
+<span class="nc" id="L459">                setCacheKeyRange(currentSegmentBeginTime(), currentSegmentLastTime());</span>
+
+<span class="nc" id="L461">                current.close();</span>
+
+<span class="nc" id="L463">                current = context.cache().range(cacheName, cacheKeyFrom, cacheKeyTo);</span>
+            } else {
+<span class="nc" id="L465">                --currentSegmentId;</span>
+
+<span class="nc bnc" id="L467" title="All 2 branches missed.">                if (currentSegmentId &lt; lastSegmentId) {</span>
+<span class="nc" id="L468">                    current = null;</span>
+<span class="nc" id="L469">                    return;</span>
+                }
+
+<span class="nc" id="L472">                setCacheKeyRange(currentSegmentBeginTime(), currentSegmentLastTime());</span>
+
+<span class="nc" id="L474">                current.close();</span>
+
+<span class="nc" id="L476">                current = context.cache().reverseRange(cacheName, cacheKeyFrom, cacheKeyTo);</span>
+            }
+
+<span class="nc" id="L479">        }</span>
+
+        private void setCacheKeyRange(final long lowerRangeEndTime, final long upperRangeEndTime) {
+<span class="nc bnc" id="L482" title="All 2 branches missed.">            if (cacheFunction.segmentId(lowerRangeEndTime) != cacheFunction.segmentId(upperRangeEndTime)) {</span>
+<span class="nc" id="L483">                throw new IllegalStateException(&quot;Error iterating over segments: segment interval has changed&quot;);</span>
+            }
+
+<span class="nc bnc" id="L486" title="All 2 branches missed.">            if (keyFrom.equals(keyTo)) {</span>
+<span class="nc" id="L487">                cacheKeyFrom = cacheFunction.cacheKey(segmentLowerRangeFixedSize(keyFrom, lowerRangeEndTime));</span>
+<span class="nc" id="L488">                cacheKeyTo = cacheFunction.cacheKey(segmentUpperRangeFixedSize(keyTo, upperRangeEndTime));</span>
+            } else {
+<span class="nc" id="L490">                cacheKeyFrom = cacheFunction.cacheKey(keySchema.lowerRange(keyFrom, lowerRangeEndTime), currentSegmentId);</span>
+<span class="nc" id="L491">                cacheKeyTo = cacheFunction.cacheKey(keySchema.upperRange(keyTo, latestSessionStartTime), currentSegmentId);</span>
+            }
+<span class="nc" id="L493">        }</span>
+
+        private Bytes segmentLowerRangeFixedSize(final Bytes key, final long segmentBeginTime) {
+<span class="nc" id="L496">            final Windowed&lt;Bytes&gt; sessionKey = new Windowed&lt;&gt;(key, new SessionWindow(0, Math.max(0, segmentBeginTime)));</span>
+<span class="nc" id="L497">            return SessionKeySchema.toBinary(sessionKey);</span>
+        }
+
+        private Bytes segmentUpperRangeFixedSize(final Bytes key, final long segmentEndTime) {
+<span class="nc" id="L501">            final Windowed&lt;Bytes&gt; sessionKey = new Windowed&lt;&gt;(key, new SessionWindow(Math.min(latestSessionStartTime, segmentEndTime), segmentEndTime));</span>
+<span class="nc" id="L502">            return SessionKeySchema.toBinary(sessionKey);</span>
+        }
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

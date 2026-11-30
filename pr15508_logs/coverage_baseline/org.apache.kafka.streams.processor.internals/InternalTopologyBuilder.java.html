@@ -1,0 +1,2060 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>InternalTopologyBuilder.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">streams</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.streams.processor.internals</a> &gt; <span class="el_source">InternalTopologyBuilder.java</span></div><h1>InternalTopologyBuilder.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.streams.processor.internals;
+
+import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.serialization.Deserializer;
+import org.apache.kafka.common.serialization.Serializer;
+import org.apache.kafka.streams.StreamsConfig;
+import org.apache.kafka.streams.Topology;
+import org.apache.kafka.streams.errors.TopologyException;
+import org.apache.kafka.streams.internals.ApiUtils;
+import org.apache.kafka.streams.processor.StateStore;
+import org.apache.kafka.streams.processor.StreamPartitioner;
+import org.apache.kafka.streams.processor.TimestampExtractor;
+import org.apache.kafka.streams.processor.TopicNameExtractor;
+import org.apache.kafka.streams.processor.api.ProcessorSupplier;
+import org.apache.kafka.streams.processor.internals.TopologyMetadata.Subtopology;
+import org.apache.kafka.streams.state.StoreBuilder;
+import org.apache.kafka.streams.state.internals.SessionStoreBuilder;
+import org.apache.kafka.streams.state.internals.TimestampedWindowStoreBuilder;
+import org.apache.kafka.streams.state.internals.WindowStoreBuilder;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.io.Serializable;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+
+public class InternalTopologyBuilder {
+
+<span class="fc" id="L61">    private static final Logger log = LoggerFactory.getLogger(InternalTopologyBuilder.class);</span>
+<span class="fc" id="L62">    private static final Pattern EMPTY_ZERO_LENGTH_PATTERN = Pattern.compile(&quot;&quot;);</span>
+<span class="fc" id="L63">    private static final String[] NO_PREDECESSORS = {};</span>
+
+    // node factories in a topological order
+<span class="pc" id="L66">    private final Map&lt;String, NodeFactory&lt;?, ?, ?, ?&gt;&gt; nodeFactories = new LinkedHashMap&lt;&gt;();</span>
+
+<span class="pc" id="L68">    private final Map&lt;String, StateStoreFactory&lt;?&gt;&gt; stateFactories = new HashMap&lt;&gt;();</span>
+
+<span class="pc" id="L70">    private final Map&lt;String, StoreBuilder&lt;?&gt;&gt; globalStateBuilders = new LinkedHashMap&lt;&gt;();</span>
+
+    // built global state stores
+<span class="pc" id="L73">    private final Map&lt;String, StateStore&gt; globalStateStores = new LinkedHashMap&lt;&gt;();</span>
+
+    // all topics subscribed from source processors (without application-id prefix for internal topics)
+<span class="pc" id="L76">    private final Set&lt;String&gt; sourceTopicNames = new HashSet&lt;&gt;();</span>
+
+    // all internal topics with their corresponding properties auto-created by the topology builder and used in source / sink processors
+<span class="pc" id="L79">    private final Map&lt;String, InternalTopicProperties&gt; internalTopicNamesWithProperties = new HashMap&lt;&gt;();</span>
+
+    // groups of source processors that need to be copartitioned
+<span class="pc" id="L82">    private final List&lt;Set&lt;String&gt;&gt; copartitionSourceGroups = new ArrayList&lt;&gt;();</span>
+
+    // map from source processor names to subscribed topics (without application-id prefix for internal topics)
+<span class="pc" id="L85">    private final Map&lt;String, List&lt;String&gt;&gt; nodeToSourceTopics = new HashMap&lt;&gt;();</span>
+
+    // map from source processor names to regex subscription patterns
+<span class="pc" id="L88">    private final Map&lt;String, Pattern&gt; nodeToSourcePatterns = new LinkedHashMap&lt;&gt;();</span>
+
+    // map from sink processor names to sink topic (without application-id prefix for internal topics)
+<span class="pc" id="L91">    private final Map&lt;String, String&gt; nodeToSinkTopic = new HashMap&lt;&gt;();</span>
+
+    // map from state store names to all the topics subscribed from source processors that
+    // are connected to these state stores
+<span class="pc" id="L95">    private final Map&lt;String, Set&lt;String&gt;&gt; stateStoreNameToSourceTopics = new HashMap&lt;&gt;();</span>
+
+    // map from state store names to all the regex subscribed topics from source processors that
+    // are connected to these state stores
+<span class="pc" id="L99">    private final Map&lt;String, Set&lt;Pattern&gt;&gt; stateStoreNameToSourceRegex = new HashMap&lt;&gt;();</span>
+
+    // map from state store names to this state store's corresponding changelog topic if possible
+<span class="pc" id="L102">    private final Map&lt;String, String&gt; storeToChangelogTopic = new HashMap&lt;&gt;();</span>
+
+    // map from changelog topic name to its corresponding state store.
+<span class="pc" id="L105">    private final Map&lt;String, String&gt; changelogTopicToStore = new HashMap&lt;&gt;();</span>
+
+    // all global topics
+<span class="pc" id="L108">    private final Set&lt;String&gt; globalTopics = new HashSet&lt;&gt;();</span>
+
+<span class="pc" id="L110">    private final Set&lt;String&gt; earliestResetTopics = new HashSet&lt;&gt;();</span>
+
+<span class="pc" id="L112">    private final Set&lt;String&gt; latestResetTopics = new HashSet&lt;&gt;();</span>
+
+<span class="pc" id="L114">    private final Set&lt;Pattern&gt; earliestResetPatterns = new HashSet&lt;&gt;();</span>
+
+<span class="pc" id="L116">    private final Set&lt;Pattern&gt; latestResetPatterns = new HashSet&lt;&gt;();</span>
+
+<span class="pc" id="L118">    private final QuickUnion&lt;String&gt; nodeGrouper = new QuickUnion&lt;&gt;();</span>
+
+    // Used to capture subscribed topics via Patterns discovered during the partition assignment process.
+<span class="pc" id="L121">    private final Set&lt;String&gt; subscriptionUpdates = new HashSet&lt;&gt;();</span>
+
+<span class="pc" id="L123">    private String applicationId = null;</span>
+
+<span class="pc" id="L125">    private Pattern sourceTopicPattern = null;</span>
+
+<span class="pc" id="L127">    private List&lt;String&gt; sourceTopicCollection = null;</span>
+
+<span class="pc" id="L129">    private Map&lt;Integer, Set&lt;String&gt;&gt; nodeGroups = null;</span>
+
+<span class="pc" id="L131">    private StreamsConfig config = null;</span>
+
+    // The name of the topology this builder belongs to, or null if none
+    private final String namedTopology;
+
+<span class="fc" id="L136">    public InternalTopologyBuilder() {</span>
+<span class="fc" id="L137">        this.namedTopology = null;</span>
+<span class="fc" id="L138">    }</span>
+
+<span class="nc" id="L140">    public InternalTopologyBuilder(final String namedTopology) {</span>
+<span class="nc" id="L141">        this.namedTopology = namedTopology;</span>
+<span class="nc" id="L142">    }</span>
+
+    public static class StateStoreFactory&lt;S extends StateStore&gt; {
+        private final StoreBuilder&lt;S&gt; builder;
+<span class="fc" id="L146">        private final Set&lt;String&gt; users = new HashSet&lt;&gt;();</span>
+
+<span class="fc" id="L148">        private StateStoreFactory(final StoreBuilder&lt;S&gt; builder) {</span>
+<span class="fc" id="L149">            this.builder = builder;</span>
+<span class="fc" id="L150">        }</span>
+
+        public S build() {
+<span class="fc" id="L153">            return builder.build();</span>
+        }
+
+        long retentionPeriod() {
+<span class="fc bfc" id="L157" title="All 2 branches covered.">            if (builder instanceof WindowStoreBuilder) {</span>
+<span class="fc" id="L158">                return ((WindowStoreBuilder&lt;?, ?&gt;) builder).retentionPeriod();</span>
+<span class="pc bpc" id="L159" title="1 of 2 branches missed.">            } else if (builder instanceof TimestampedWindowStoreBuilder) {</span>
+<span class="fc" id="L160">                return ((TimestampedWindowStoreBuilder&lt;?, ?&gt;) builder).retentionPeriod();</span>
+<span class="nc bnc" id="L161" title="All 2 branches missed.">            } else if (builder instanceof SessionStoreBuilder) {</span>
+<span class="nc" id="L162">                return ((SessionStoreBuilder&lt;?, ?&gt;) builder).retentionPeriod();</span>
+            } else {
+<span class="nc" id="L164">                throw new IllegalStateException(&quot;retentionPeriod is not supported when not a window store&quot;);</span>
+            }
+        }
+
+        private Set&lt;String&gt; users() {
+<span class="fc" id="L169">            return users;</span>
+        }
+
+        public boolean loggingEnabled() {
+<span class="fc" id="L173">            return builder.loggingEnabled();</span>
+        }
+
+        private String name() {
+<span class="fc" id="L177">            return builder.name();</span>
+        }
+
+        private boolean isWindowStore() {
+<span class="pc bpc" id="L181" title="1 of 6 branches missed.">            return builder instanceof WindowStoreBuilder</span>
+                || builder instanceof TimestampedWindowStoreBuilder
+                || builder instanceof SessionStoreBuilder;
+        }
+
+        // Apparently Java strips the generics from this method because we're using the raw type for builder,
+        // even though this method doesn't use builder's (missing) type parameter. Our usage seems obviously
+        // correct, though, hence the suppression.
+        private Map&lt;String, String&gt; logConfig() {
+<span class="fc" id="L190">            return builder.logConfig();</span>
+        }
+    }
+
+    private static abstract class NodeFactory&lt;KIn, VIn, KOut, VOut&gt; {
+        final String name;
+        final String[] predecessors;
+
+        NodeFactory(final String name,
+<span class="fc" id="L199">                    final String[] predecessors) {</span>
+<span class="fc" id="L200">            this.name = name;</span>
+<span class="fc" id="L201">            this.predecessors = predecessors;</span>
+<span class="fc" id="L202">        }</span>
+
+        public abstract ProcessorNode&lt;KIn, VIn, KOut, VOut&gt; build();
+
+        abstract AbstractNode describe();
+    }
+
+    private static class ProcessorNodeFactory&lt;KIn, VIn, KOut, VOut&gt; extends NodeFactory&lt;KIn, VIn, KOut, VOut&gt; {
+        private final ProcessorSupplier&lt;KIn, VIn, KOut, VOut&gt; supplier;
+<span class="pc" id="L211">        private final Set&lt;String&gt; stateStoreNames = new HashSet&lt;&gt;();</span>
+
+        ProcessorNodeFactory(final String name,
+                             final String[] predecessors,
+                             final ProcessorSupplier&lt;KIn, VIn, KOut, VOut&gt; supplier) {
+<span class="fc" id="L216">            super(name, predecessors.clone());</span>
+<span class="fc" id="L217">            this.supplier = supplier;</span>
+<span class="fc" id="L218">        }</span>
+
+        @SuppressWarnings(&quot;deprecation&quot;) // Old PAPI compatibility.
+        ProcessorNodeFactory(final String name,
+                             final String[] predecessors,
+                             final org.apache.kafka.streams.processor.ProcessorSupplier&lt;KIn, VIn&gt; supplier) {
+<span class="nc" id="L224">            super(name, predecessors.clone());</span>
+<span class="nc" id="L225">            this.supplier = () -&gt; ProcessorAdapter.adapt(supplier.get());</span>
+<span class="nc" id="L226">        }</span>
+
+        public void addStateStore(final String stateStoreName) {
+<span class="fc" id="L229">            stateStoreNames.add(stateStoreName);</span>
+<span class="fc" id="L230">        }</span>
+
+        @Override
+        public ProcessorNode&lt;KIn, VIn, KOut, VOut&gt; build() {
+<span class="fc" id="L234">            return new ProcessorNode&lt;&gt;(name, supplier.get(), stateStoreNames);</span>
+        }
+
+        @Override
+        Processor describe() {
+<span class="fc" id="L239">            return new Processor(name, new HashSet&lt;&gt;(stateStoreNames));</span>
+        }
+    }
+
+    // Map from topics to their matched regex patterns, this is to ensure one topic is passed through on source node
+    // even if it can be matched by multiple regex patterns. Only used by SourceNodeFactory
+<span class="pc" id="L245">    private final Map&lt;String, Pattern&gt; topicToPatterns = new HashMap&lt;&gt;();</span>
+
+    private class SourceNodeFactory&lt;KIn, VIn&gt; extends NodeFactory&lt;KIn, VIn, KIn, VIn&gt; {
+        private final List&lt;String&gt; topics;
+        private final Pattern pattern;
+        private final Deserializer&lt;KIn&gt; keyDeserializer;
+        private final Deserializer&lt;VIn&gt; valDeserializer;
+        private final TimestampExtractor timestampExtractor;
+
+        private SourceNodeFactory(final String name,
+                                  final String[] topics,
+                                  final Pattern pattern,
+                                  final TimestampExtractor timestampExtractor,
+                                  final Deserializer&lt;KIn&gt; keyDeserializer,
+<span class="fc" id="L259">                                  final Deserializer&lt;VIn&gt; valDeserializer) {</span>
+<span class="fc" id="L260">            super(name, NO_PREDECESSORS);</span>
+<span class="pc bpc" id="L261" title="1 of 2 branches missed.">            this.topics = topics != null ? Arrays.asList(topics) : new ArrayList&lt;&gt;();</span>
+<span class="fc" id="L262">            this.pattern = pattern;</span>
+<span class="fc" id="L263">            this.keyDeserializer = keyDeserializer;</span>
+<span class="fc" id="L264">            this.valDeserializer = valDeserializer;</span>
+<span class="fc" id="L265">            this.timestampExtractor = timestampExtractor;</span>
+<span class="fc" id="L266">        }</span>
+
+        List&lt;String&gt; getTopics(final Collection&lt;String&gt; subscribedTopics) {
+            // if it is subscribed via patterns, it is possible that the topic metadata has not been updated
+            // yet and hence the map from source node to topics is stale, in this case we put the pattern as a place holder;
+            // this should only happen for debugging since during runtime this function should always be called after the metadata has updated.
+<span class="nc bnc" id="L272" title="All 2 branches missed.">            if (subscribedTopics.isEmpty()) {</span>
+<span class="nc" id="L273">                return Collections.singletonList(String.valueOf(pattern));</span>
+            }
+
+<span class="nc" id="L276">            final List&lt;String&gt; matchedTopics = new ArrayList&lt;&gt;();</span>
+<span class="nc bnc" id="L277" title="All 2 branches missed.">            for (final String update : subscribedTopics) {</span>
+<span class="nc bnc" id="L278" title="All 2 branches missed.">                if (pattern == topicToPatterns.get(update)) {</span>
+<span class="nc" id="L279">                    matchedTopics.add(update);</span>
+<span class="nc bnc" id="L280" title="All 4 branches missed.">                } else if (topicToPatterns.containsKey(update) &amp;&amp; isMatch(update)) {</span>
+                    // the same topic cannot be matched to more than one pattern
+                    // TODO: we should lift this requirement in the future
+<span class="nc" id="L283">                    throw new TopologyException(&quot;Topic &quot; + update +</span>
+<span class="nc" id="L284">                        &quot; is already matched for another regex pattern &quot; + topicToPatterns.get(update) +</span>
+                        &quot; and hence cannot be matched to this regex pattern &quot; + pattern + &quot; any more.&quot;);
+<span class="nc bnc" id="L286" title="All 2 branches missed.">                } else if (isMatch(update)) {</span>
+<span class="nc" id="L287">                    topicToPatterns.put(update, pattern);</span>
+<span class="nc" id="L288">                    matchedTopics.add(update);</span>
+                }
+<span class="nc" id="L290">            }</span>
+<span class="nc" id="L291">            return matchedTopics;</span>
+        }
+
+        @Override
+        public ProcessorNode&lt;KIn, VIn, KIn, VIn&gt; build() {
+<span class="fc" id="L296">            return new SourceNode&lt;&gt;(name, timestampExtractor, keyDeserializer, valDeserializer);</span>
+        }
+
+        private boolean isMatch(final String topic) {
+<span class="nc" id="L300">            return pattern.matcher(topic).matches();</span>
+        }
+
+        @Override
+        Source describe() {
+<span class="pc bpc" id="L305" title="1 of 2 branches missed.">            return new Source(name, topics.size() == 0 ? null : new HashSet&lt;&gt;(topics), pattern);</span>
+        }
+    }
+
+    private class SinkNodeFactory&lt;KIn, VIn&gt; extends NodeFactory&lt;KIn, VIn, Void, Void&gt; {
+        private final Serializer&lt;KIn&gt; keySerializer;
+        private final Serializer&lt;VIn&gt; valSerializer;
+        private final StreamPartitioner&lt;? super KIn, ? super VIn&gt; partitioner;
+        private final TopicNameExtractor&lt;KIn, VIn&gt; topicExtractor;
+
+        private SinkNodeFactory(final String name,
+                                final String[] predecessors,
+                                final TopicNameExtractor&lt;KIn, VIn&gt; topicExtractor,
+                                final Serializer&lt;KIn&gt; keySerializer,
+                                final Serializer&lt;VIn&gt; valSerializer,
+<span class="fc" id="L320">                                final StreamPartitioner&lt;? super KIn, ? super VIn&gt; partitioner) {</span>
+<span class="fc" id="L321">            super(name, predecessors.clone());</span>
+<span class="fc" id="L322">            this.topicExtractor = topicExtractor;</span>
+<span class="fc" id="L323">            this.keySerializer = keySerializer;</span>
+<span class="fc" id="L324">            this.valSerializer = valSerializer;</span>
+<span class="fc" id="L325">            this.partitioner = partitioner;</span>
+<span class="fc" id="L326">        }</span>
+
+        @Override
+        public ProcessorNode&lt;KIn, VIn, Void, Void&gt; build() {
+<span class="pc bpc" id="L330" title="1 of 2 branches missed.">            if (topicExtractor instanceof StaticTopicNameExtractor) {</span>
+<span class="fc" id="L331">                final String topic = ((StaticTopicNameExtractor&lt;KIn, VIn&gt;) topicExtractor).topicName;</span>
+<span class="pc bpc" id="L332" title="1 of 2 branches missed.">                if (internalTopicNamesWithProperties.containsKey(topic)) {</span>
+                    // prefix the internal topic name with the application id
+<span class="nc" id="L334">                    return new SinkNode&lt;&gt;(name, new StaticTopicNameExtractor&lt;&gt;(decorateTopic(topic)), keySerializer, valSerializer, partitioner);</span>
+                } else {
+<span class="fc" id="L336">                    return new SinkNode&lt;&gt;(name, topicExtractor, keySerializer, valSerializer, partitioner);</span>
+                }
+            } else {
+<span class="nc" id="L339">                return new SinkNode&lt;&gt;(name, topicExtractor, keySerializer, valSerializer, partitioner);</span>
+            }
+        }
+
+        @Override
+        Sink&lt;KIn, VIn&gt; describe() {
+<span class="fc" id="L345">            return new Sink&lt;&gt;(name, topicExtractor);</span>
+        }
+    }
+
+    // public for testing only
+    public synchronized final InternalTopologyBuilder setApplicationId(final String applicationId) {
+<span class="fc" id="L351">        Objects.requireNonNull(applicationId, &quot;applicationId can't be null&quot;);</span>
+<span class="fc" id="L352">        this.applicationId = applicationId;</span>
+
+<span class="fc" id="L354">        return this;</span>
+    }
+
+    public synchronized final InternalTopologyBuilder setStreamsConfig(final StreamsConfig config) {
+<span class="fc" id="L358">        Objects.requireNonNull(config, &quot;config can't be null&quot;);</span>
+<span class="fc" id="L359">        this.config = config;</span>
+
+<span class="fc" id="L361">        return this;</span>
+    }
+
+    public synchronized final StreamsConfig getStreamsConfig() {
+<span class="nc" id="L365">        return config;</span>
+    }
+
+    public synchronized final InternalTopologyBuilder rewriteTopology(final StreamsConfig config) {
+<span class="fc" id="L369">        Objects.requireNonNull(config, &quot;config can't be null&quot;);</span>
+
+        // set application id
+<span class="fc" id="L372">        setApplicationId(config.getString(StreamsConfig.APPLICATION_ID_CONFIG));</span>
+
+        // maybe strip out caching layers
+<span class="fc bfc" id="L375" title="All 2 branches covered.">        if (config.getLong(StreamsConfig.CACHE_MAX_BYTES_BUFFERING_CONFIG) == 0L) {</span>
+<span class="fc bfc" id="L376" title="All 2 branches covered.">            for (final StateStoreFactory&lt;?&gt; storeFactory : stateFactories.values()) {</span>
+<span class="fc" id="L377">                storeFactory.builder.withCachingDisabled();</span>
+<span class="fc" id="L378">            }</span>
+
+<span class="fc bfc" id="L380" title="All 2 branches covered.">            for (final StoreBuilder&lt;?&gt; storeBuilder : globalStateBuilders.values()) {</span>
+<span class="fc" id="L381">                storeBuilder.withCachingDisabled();</span>
+<span class="fc" id="L382">            }</span>
+        }
+
+        // build global state stores
+<span class="fc bfc" id="L386" title="All 2 branches covered.">        for (final StoreBuilder&lt;?&gt; storeBuilder : globalStateBuilders.values()) {</span>
+<span class="fc" id="L387">            globalStateStores.put(storeBuilder.name(), storeBuilder.build());</span>
+<span class="fc" id="L388">        }</span>
+
+        // set streams config
+<span class="fc" id="L391">        setStreamsConfig(config);</span>
+
+<span class="fc" id="L393">        return this;</span>
+    }
+
+    public final void addSource(final Topology.AutoOffsetReset offsetReset,
+                                final String name,
+                                final TimestampExtractor timestampExtractor,
+                                final Deserializer&lt;?&gt; keyDeserializer,
+                                final Deserializer&lt;?&gt; valDeserializer,
+                                final String... topics) {
+<span class="pc bpc" id="L402" title="1 of 2 branches missed.">        if (topics.length == 0) {</span>
+<span class="nc" id="L403">            throw new TopologyException(&quot;You must provide at least one topic&quot;);</span>
+        }
+<span class="fc" id="L405">        Objects.requireNonNull(name, &quot;name must not be null&quot;);</span>
+<span class="pc bpc" id="L406" title="1 of 2 branches missed.">        if (nodeFactories.containsKey(name)) {</span>
+<span class="nc" id="L407">            throw new TopologyException(&quot;Processor &quot; + name + &quot; is already added.&quot;);</span>
+        }
+
+<span class="fc bfc" id="L410" title="All 2 branches covered.">        for (final String topic : topics) {</span>
+<span class="fc" id="L411">            Objects.requireNonNull(topic, &quot;topic names cannot be null&quot;);</span>
+<span class="fc" id="L412">            validateTopicNotAlreadyRegistered(topic);</span>
+<span class="fc" id="L413">            maybeAddToResetList(earliestResetTopics, latestResetTopics, offsetReset, topic);</span>
+<span class="fc" id="L414">            sourceTopicNames.add(topic);</span>
+        }
+
+<span class="fc" id="L417">        nodeFactories.put(name, new SourceNodeFactory&lt;&gt;(name, topics, null, timestampExtractor, keyDeserializer, valDeserializer));</span>
+<span class="fc" id="L418">        nodeToSourceTopics.put(name, Arrays.asList(topics));</span>
+<span class="fc" id="L419">        nodeGrouper.add(name);</span>
+<span class="fc" id="L420">        nodeGroups = null;</span>
+<span class="fc" id="L421">    }</span>
+
+    public final void addSource(final Topology.AutoOffsetReset offsetReset,
+                                final String name,
+                                final TimestampExtractor timestampExtractor,
+                                final Deserializer&lt;?&gt; keyDeserializer,
+                                final Deserializer&lt;?&gt; valDeserializer,
+                                final Pattern topicPattern) {
+<span class="nc" id="L429">        Objects.requireNonNull(topicPattern, &quot;topicPattern can't be null&quot;);</span>
+<span class="nc" id="L430">        Objects.requireNonNull(name, &quot;name can't be null&quot;);</span>
+
+<span class="nc bnc" id="L432" title="All 2 branches missed.">        if (nodeFactories.containsKey(name)) {</span>
+<span class="nc" id="L433">            throw new TopologyException(&quot;Processor &quot; + name + &quot; is already added.&quot;);</span>
+        }
+
+<span class="nc bnc" id="L436" title="All 2 branches missed.">        for (final String sourceTopicName : sourceTopicNames) {</span>
+<span class="nc bnc" id="L437" title="All 2 branches missed.">            if (topicPattern.matcher(sourceTopicName).matches()) {</span>
+<span class="nc" id="L438">                throw new TopologyException(&quot;Pattern &quot; + topicPattern + &quot; will match a topic that has already been registered by another source.&quot;);</span>
+            }
+<span class="nc" id="L440">        }</span>
+
+<span class="nc" id="L442">        maybeAddToResetList(earliestResetPatterns, latestResetPatterns, offsetReset, topicPattern);</span>
+
+<span class="nc" id="L444">        nodeFactories.put(name, new SourceNodeFactory&lt;&gt;(name, null, topicPattern, timestampExtractor, keyDeserializer, valDeserializer));</span>
+<span class="nc" id="L445">        nodeToSourcePatterns.put(name, topicPattern);</span>
+<span class="nc" id="L446">        nodeGrouper.add(name);</span>
+<span class="nc" id="L447">        nodeGroups = null;</span>
+<span class="nc" id="L448">    }</span>
+
+    public final &lt;K, V&gt; void addSink(final String name,
+                                     final String topic,
+                                     final Serializer&lt;K&gt; keySerializer,
+                                     final Serializer&lt;V&gt; valSerializer,
+                                     final StreamPartitioner&lt;? super K, ? super V&gt; partitioner,
+                                     final String... predecessorNames) {
+<span class="fc" id="L456">        Objects.requireNonNull(name, &quot;name must not be null&quot;);</span>
+<span class="fc" id="L457">        Objects.requireNonNull(topic, &quot;topic must not be null&quot;);</span>
+<span class="fc" id="L458">        Objects.requireNonNull(predecessorNames, &quot;predecessor names must not be null&quot;);</span>
+<span class="pc bpc" id="L459" title="1 of 2 branches missed.">        if (predecessorNames.length == 0) {</span>
+<span class="nc" id="L460">            throw new TopologyException(&quot;Sink &quot; + name + &quot; must have at least one parent&quot;);</span>
+        }
+
+<span class="fc" id="L463">        addSink(name, new StaticTopicNameExtractor&lt;&gt;(topic), keySerializer, valSerializer, partitioner, predecessorNames);</span>
+<span class="fc" id="L464">        nodeToSinkTopic.put(name, topic);</span>
+<span class="fc" id="L465">        nodeGroups = null;</span>
+<span class="fc" id="L466">    }</span>
+
+    public final &lt;K, V&gt; void addSink(final String name,
+                                     final TopicNameExtractor&lt;K, V&gt; topicExtractor,
+                                     final Serializer&lt;K&gt; keySerializer,
+                                     final Serializer&lt;V&gt; valSerializer,
+                                     final StreamPartitioner&lt;? super K, ? super V&gt; partitioner,
+                                     final String... predecessorNames) {
+<span class="fc" id="L474">        Objects.requireNonNull(name, &quot;name must not be null&quot;);</span>
+<span class="fc" id="L475">        Objects.requireNonNull(topicExtractor, &quot;topic extractor must not be null&quot;);</span>
+<span class="fc" id="L476">        Objects.requireNonNull(predecessorNames, &quot;predecessor names must not be null&quot;);</span>
+<span class="pc bpc" id="L477" title="1 of 2 branches missed.">        if (nodeFactories.containsKey(name)) {</span>
+<span class="nc" id="L478">            throw new TopologyException(&quot;Processor &quot; + name + &quot; is already added.&quot;);</span>
+        }
+<span class="pc bpc" id="L480" title="1 of 2 branches missed.">        if (predecessorNames.length == 0) {</span>
+<span class="nc" id="L481">            throw new TopologyException(&quot;Sink &quot; + name + &quot; must have at least one parent&quot;);</span>
+        }
+
+<span class="fc bfc" id="L484" title="All 2 branches covered.">        for (final String predecessor : predecessorNames) {</span>
+<span class="fc" id="L485">            Objects.requireNonNull(predecessor, &quot;predecessor name can't be null&quot;);</span>
+<span class="pc bpc" id="L486" title="1 of 2 branches missed.">            if (predecessor.equals(name)) {</span>
+<span class="nc" id="L487">                throw new TopologyException(&quot;Processor &quot; + name + &quot; cannot be a predecessor of itself.&quot;);</span>
+            }
+<span class="pc bpc" id="L489" title="1 of 2 branches missed.">            if (!nodeFactories.containsKey(predecessor)) {</span>
+<span class="nc" id="L490">                throw new TopologyException(&quot;Predecessor processor &quot; + predecessor + &quot; is not added yet.&quot;);</span>
+            }
+<span class="pc bpc" id="L492" title="1 of 2 branches missed.">            if (nodeToSinkTopic.containsKey(predecessor)) {</span>
+<span class="nc" id="L493">                throw new TopologyException(&quot;Sink &quot; + predecessor + &quot; cannot be used a parent.&quot;);</span>
+            }
+        }
+
+<span class="fc" id="L497">        nodeFactories.put(name, new SinkNodeFactory&lt;&gt;(name, predecessorNames, topicExtractor, keySerializer, valSerializer, partitioner));</span>
+<span class="fc" id="L498">        nodeGrouper.add(name);</span>
+<span class="fc" id="L499">        nodeGrouper.unite(name, predecessorNames);</span>
+<span class="fc" id="L500">        nodeGroups = null;</span>
+<span class="fc" id="L501">    }</span>
+
+    public final &lt;KIn, VIn, KOut, VOut&gt; void addProcessor(final String name,
+                                                          final ProcessorSupplier&lt;KIn, VIn, KOut, VOut&gt; supplier,
+                                                          final String... predecessorNames) {
+<span class="fc" id="L506">        Objects.requireNonNull(name, &quot;name must not be null&quot;);</span>
+<span class="fc" id="L507">        Objects.requireNonNull(supplier, &quot;supplier must not be null&quot;);</span>
+<span class="fc" id="L508">        Objects.requireNonNull(predecessorNames, &quot;predecessor names must not be null&quot;);</span>
+<span class="fc" id="L509">        ApiUtils.checkSupplier(supplier);</span>
+<span class="fc bfc" id="L510" title="All 2 branches covered.">        if (nodeFactories.containsKey(name)) {</span>
+<span class="fc" id="L511">            throw new TopologyException(&quot;Processor &quot; + name + &quot; is already added.&quot;);</span>
+        }
+<span class="pc bpc" id="L513" title="1 of 2 branches missed.">        if (predecessorNames.length == 0) {</span>
+<span class="nc" id="L514">            throw new TopologyException(&quot;Processor &quot; + name + &quot; must have at least one parent&quot;);</span>
+        }
+
+<span class="fc bfc" id="L517" title="All 2 branches covered.">        for (final String predecessor : predecessorNames) {</span>
+<span class="fc" id="L518">            Objects.requireNonNull(predecessor, &quot;predecessor name must not be null&quot;);</span>
+<span class="pc bpc" id="L519" title="1 of 2 branches missed.">            if (predecessor.equals(name)) {</span>
+<span class="nc" id="L520">                throw new TopologyException(&quot;Processor &quot; + name + &quot; cannot be a predecessor of itself.&quot;);</span>
+            }
+<span class="pc bpc" id="L522" title="1 of 2 branches missed.">            if (!nodeFactories.containsKey(predecessor)) {</span>
+<span class="nc" id="L523">                throw new TopologyException(&quot;Predecessor processor &quot; + predecessor + &quot; is not added yet for &quot; + name);</span>
+            }
+        }
+
+<span class="fc" id="L527">        nodeFactories.put(name, new ProcessorNodeFactory&lt;&gt;(name, predecessorNames, supplier));</span>
+<span class="fc" id="L528">        nodeGrouper.add(name);</span>
+<span class="fc" id="L529">        nodeGrouper.unite(name, predecessorNames);</span>
+<span class="fc" id="L530">        nodeGroups = null;</span>
+<span class="fc" id="L531">    }</span>
+
+    public final void addStateStore(final StoreBuilder&lt;?&gt; storeBuilder,
+                                    final String... processorNames) {
+<span class="fc" id="L535">        addStateStore(storeBuilder, false, processorNames);</span>
+<span class="fc" id="L536">    }</span>
+
+    public final void addStateStore(final StoreBuilder&lt;?&gt; storeBuilder,
+                                    final boolean allowOverride,
+                                    final String... processorNames) {
+<span class="fc" id="L541">        Objects.requireNonNull(storeBuilder, &quot;storeBuilder can't be null&quot;);</span>
+<span class="fc" id="L542">        final StateStoreFactory&lt;?&gt; stateFactory = stateFactories.get(storeBuilder.name());</span>
+<span class="pc bpc" id="L543" title="4 of 6 branches missed.">        if (!allowOverride &amp;&amp; stateFactory != null &amp;&amp; !stateFactory.builder.equals(storeBuilder)) {</span>
+<span class="nc" id="L544">            throw new TopologyException(&quot;A different StateStore has already been added with the name &quot; + storeBuilder.name());</span>
+        }
+<span class="pc bpc" id="L546" title="1 of 2 branches missed.">        if (globalStateBuilders.containsKey(storeBuilder.name())) {</span>
+<span class="nc" id="L547">            throw new TopologyException(&quot;A different GlobalStateStore has already been added with the name &quot; + storeBuilder.name());</span>
+        }
+
+<span class="fc" id="L550">        stateFactories.put(storeBuilder.name(), new StateStoreFactory&lt;&gt;(storeBuilder));</span>
+
+<span class="pc bpc" id="L552" title="1 of 2 branches missed.">        if (processorNames != null) {</span>
+<span class="fc bfc" id="L553" title="All 2 branches covered.">            for (final String processorName : processorNames) {</span>
+<span class="fc" id="L554">                Objects.requireNonNull(processorName, &quot;processor name must not be null&quot;);</span>
+<span class="fc" id="L555">                connectProcessorAndStateStore(processorName, storeBuilder.name());</span>
+            }
+        }
+<span class="fc" id="L558">        nodeGroups = null;</span>
+<span class="fc" id="L559">    }</span>
+
+    public final &lt;KIn, VIn&gt; void addGlobalStore(final StoreBuilder&lt;?&gt; storeBuilder,
+                                                final String sourceName,
+                                                final TimestampExtractor timestampExtractor,
+                                                final Deserializer&lt;KIn&gt; keyDeserializer,
+                                                final Deserializer&lt;VIn&gt; valueDeserializer,
+                                                final String topic,
+                                                final String processorName,
+                                                final ProcessorSupplier&lt;KIn, VIn, Void, Void&gt; stateUpdateSupplier) {
+<span class="fc" id="L569">        Objects.requireNonNull(storeBuilder, &quot;store builder must not be null&quot;);</span>
+<span class="fc" id="L570">        ApiUtils.checkSupplier(stateUpdateSupplier);</span>
+<span class="fc" id="L571">        validateGlobalStoreArguments(sourceName,</span>
+                                     topic,
+                                     processorName,
+                                     stateUpdateSupplier,
+<span class="fc" id="L575">                                     storeBuilder.name(),</span>
+<span class="fc" id="L576">                                     storeBuilder.loggingEnabled());</span>
+<span class="fc" id="L577">        validateTopicNotAlreadyRegistered(topic);</span>
+
+<span class="fc" id="L579">        final String[] topics = {topic};</span>
+<span class="fc" id="L580">        final String[] predecessors = {sourceName};</span>
+
+<span class="fc" id="L582">        final ProcessorNodeFactory&lt;KIn, VIn, Void, Void&gt; nodeFactory = new ProcessorNodeFactory&lt;&gt;(</span>
+            processorName,
+            predecessors,
+            stateUpdateSupplier
+        );
+
+<span class="fc" id="L588">        globalTopics.add(topic);</span>
+<span class="fc" id="L589">        nodeFactories.put(sourceName, new SourceNodeFactory&lt;&gt;(</span>
+            sourceName,
+            topics,
+            null,
+            timestampExtractor,
+            keyDeserializer,
+            valueDeserializer)
+        );
+<span class="fc" id="L597">        nodeToSourceTopics.put(sourceName, Arrays.asList(topics));</span>
+<span class="fc" id="L598">        nodeGrouper.add(sourceName);</span>
+<span class="fc" id="L599">        nodeFactory.addStateStore(storeBuilder.name());</span>
+<span class="fc" id="L600">        nodeFactories.put(processorName, nodeFactory);</span>
+<span class="fc" id="L601">        nodeGrouper.add(processorName);</span>
+<span class="fc" id="L602">        nodeGrouper.unite(processorName, predecessors);</span>
+<span class="fc" id="L603">        globalStateBuilders.put(storeBuilder.name(), storeBuilder);</span>
+<span class="fc" id="L604">        connectSourceStoreAndTopic(storeBuilder.name(), topic);</span>
+<span class="fc" id="L605">        nodeGroups = null;</span>
+<span class="fc" id="L606">    }</span>
+
+    private void validateTopicNotAlreadyRegistered(final String topic) {
+<span class="pc bpc" id="L609" title="2 of 4 branches missed.">        if (sourceTopicNames.contains(topic) || globalTopics.contains(topic)) {</span>
+<span class="nc" id="L610">            throw new TopologyException(&quot;Topic &quot; + topic + &quot; has already been registered by another source.&quot;);</span>
+        }
+
+<span class="pc bpc" id="L613" title="1 of 2 branches missed.">        for (final Pattern pattern : nodeToSourcePatterns.values()) {</span>
+<span class="nc bnc" id="L614" title="All 2 branches missed.">            if (pattern.matcher(topic).matches()) {</span>
+<span class="nc" id="L615">                throw new TopologyException(&quot;Topic &quot; + topic + &quot; matches a Pattern already registered by another source.&quot;);</span>
+            }
+<span class="nc" id="L617">        }</span>
+<span class="fc" id="L618">    }</span>
+
+    public final void connectProcessorAndStateStores(final String processorName,
+                                                     final String... stateStoreNames) {
+<span class="fc" id="L622">        Objects.requireNonNull(processorName, &quot;processorName can't be null&quot;);</span>
+<span class="fc" id="L623">        Objects.requireNonNull(stateStoreNames, &quot;state store list must not be null&quot;);</span>
+<span class="pc bpc" id="L624" title="1 of 2 branches missed.">        if (stateStoreNames.length == 0) {</span>
+<span class="nc" id="L625">            throw new TopologyException(&quot;Must provide at least one state store name.&quot;);</span>
+        }
+<span class="fc bfc" id="L627" title="All 2 branches covered.">        for (final String stateStoreName : stateStoreNames) {</span>
+<span class="fc" id="L628">            Objects.requireNonNull(stateStoreName, &quot;state store name must not be null&quot;);</span>
+<span class="fc" id="L629">            connectProcessorAndStateStore(processorName, stateStoreName);</span>
+        }
+<span class="fc" id="L631">        nodeGroups = null;</span>
+<span class="fc" id="L632">    }</span>
+
+    public Map&lt;String, String&gt; getChangelogTopicToStore() {
+<span class="nc" id="L635">        return changelogTopicToStore;</span>
+    }
+
+    public void connectSourceStoreAndTopic(final String sourceStoreName,
+                                           final String topic) {
+<span class="pc bpc" id="L640" title="1 of 2 branches missed.">        if (storeToChangelogTopic.containsKey(sourceStoreName)) {</span>
+<span class="nc" id="L641">            throw new TopologyException(&quot;Source store &quot; + sourceStoreName + &quot; is already added.&quot;);</span>
+        }
+<span class="fc" id="L643">        storeToChangelogTopic.put(sourceStoreName, topic);</span>
+<span class="fc" id="L644">        changelogTopicToStore.put(topic, sourceStoreName);</span>
+<span class="fc" id="L645">    }</span>
+
+    public final void addInternalTopic(final String topicName,
+                                       final InternalTopicProperties internalTopicProperties) {
+<span class="fc" id="L649">        Objects.requireNonNull(topicName, &quot;topicName can't be null&quot;);</span>
+<span class="fc" id="L650">        Objects.requireNonNull(internalTopicProperties, &quot;internalTopicProperties can't be null&quot;);</span>
+
+<span class="fc" id="L652">        internalTopicNamesWithProperties.put(topicName, internalTopicProperties);</span>
+<span class="fc" id="L653">    }</span>
+
+    public final void copartitionSources(final Collection&lt;String&gt; sourceNodes) {
+<span class="fc" id="L656">        copartitionSourceGroups.add(new HashSet&lt;&gt;(sourceNodes));</span>
+<span class="fc" id="L657">    }</span>
+
+    public final void maybeUpdateCopartitionSourceGroups(final String replacedNodeName,
+                                                         final String optimizedNodeName) {
+<span class="fc bfc" id="L661" title="All 2 branches covered.">        for (final Set&lt;String&gt; copartitionSourceGroup : copartitionSourceGroups) {</span>
+<span class="fc bfc" id="L662" title="All 2 branches covered.">            if (copartitionSourceGroup.contains(replacedNodeName)) {</span>
+<span class="fc" id="L663">                copartitionSourceGroup.remove(replacedNodeName);</span>
+<span class="fc" id="L664">                copartitionSourceGroup.add(optimizedNodeName);</span>
+            }
+<span class="fc" id="L666">        }</span>
+<span class="fc" id="L667">    }</span>
+
+    public void validateCopartition() {
+        // allCopartitionedSourceTopics take the list of co-partitioned nodes and
+        // replaces each processor name with the corresponding source topic name
+<span class="fc" id="L672">        final List&lt;Set&lt;String&gt;&gt; allCopartitionedSourceTopics =</span>
+                copartitionSourceGroups
+<span class="fc" id="L674">                        .stream()</span>
+<span class="fc" id="L675">                        .map(sourceGroup -&gt; sourceGroup</span>
+<span class="fc" id="L676">                                .stream()</span>
+<span class="fc" id="L677">                                .flatMap(sourceNodeName -&gt; nodeToSourceTopics.getOrDefault(sourceNodeName,</span>
+<span class="fc" id="L678">                                        Collections.emptyList()).stream())</span>
+<span class="fc" id="L679">                                .collect(Collectors.toSet())</span>
+<span class="fc" id="L680">                        ).collect(Collectors.toList());</span>
+<span class="fc bfc" id="L681" title="All 2 branches covered.">        for (final Set&lt;String&gt; copartition : allCopartitionedSourceTopics) {</span>
+<span class="fc" id="L682">            final Map&lt;String, Integer&gt; numberOfPartitionsPerTopic = new HashMap&lt;&gt;();</span>
+<span class="fc" id="L683">            copartition.forEach(topic -&gt; {</span>
+<span class="fc" id="L684">                final InternalTopicProperties prop = internalTopicNamesWithProperties.get(topic);</span>
+<span class="pc bpc" id="L685" title="1 of 4 branches missed.">                if (prop != null &amp;&amp; prop.getNumberOfPartitions().isPresent()) {</span>
+<span class="nc" id="L686">                    numberOfPartitionsPerTopic.put(topic, prop.getNumberOfPartitions().get());</span>
+                }
+<span class="fc" id="L688">            });</span>
+<span class="pc bpc" id="L689" title="3 of 4 branches missed.">            if (!numberOfPartitionsPerTopic.isEmpty() &amp;&amp; copartition.equals(numberOfPartitionsPerTopic.keySet())) {</span>
+<span class="nc" id="L690">                final Collection&lt;Integer&gt; partitionNumbers = numberOfPartitionsPerTopic.values();</span>
+<span class="nc" id="L691">                final Integer first = partitionNumbers.iterator().next();</span>
+<span class="nc bnc" id="L692" title="All 2 branches missed.">                for (final Integer partitionNumber : partitionNumbers) {</span>
+<span class="nc bnc" id="L693" title="All 2 branches missed.">                    if (!partitionNumber.equals(first)) {</span>
+<span class="nc" id="L694">                        final String msg = String.format(&quot;Following topics do not have the same number of &quot; +</span>
+                                &quot;partitions: [%s]&quot;, new TreeMap&lt;&gt;(numberOfPartitionsPerTopic));
+<span class="nc" id="L696">                        throw new TopologyException(msg);</span>
+
+                    }
+<span class="nc" id="L699">                }</span>
+            }
+<span class="fc" id="L701">        }</span>
+<span class="fc" id="L702">    }</span>
+
+    private void validateGlobalStoreArguments(final String sourceName,
+                                              final String topic,
+                                              final String processorName,
+                                              final ProcessorSupplier&lt;?, ?, Void, Void&gt; stateUpdateSupplier,
+                                              final String storeName,
+                                              final boolean loggingEnabled) {
+<span class="fc" id="L710">        Objects.requireNonNull(sourceName, &quot;sourceName must not be null&quot;);</span>
+<span class="fc" id="L711">        Objects.requireNonNull(topic, &quot;topic must not be null&quot;);</span>
+<span class="fc" id="L712">        Objects.requireNonNull(stateUpdateSupplier, &quot;supplier must not be null&quot;);</span>
+<span class="fc" id="L713">        Objects.requireNonNull(processorName, &quot;processorName must not be null&quot;);</span>
+<span class="pc bpc" id="L714" title="1 of 2 branches missed.">        if (nodeFactories.containsKey(sourceName)) {</span>
+<span class="nc" id="L715">            throw new TopologyException(&quot;Processor &quot; + sourceName + &quot; is already added.&quot;);</span>
+        }
+<span class="pc bpc" id="L717" title="1 of 2 branches missed.">        if (nodeFactories.containsKey(processorName)) {</span>
+<span class="nc" id="L718">            throw new TopologyException(&quot;Processor &quot; + processorName + &quot; is already added.&quot;);</span>
+        }
+<span class="pc bpc" id="L720" title="1 of 2 branches missed.">        if (stateFactories.containsKey(storeName)) {</span>
+<span class="nc" id="L721">            throw new TopologyException(&quot;A different StateStore has already been added with the name &quot; + storeName);</span>
+        }
+<span class="pc bpc" id="L723" title="1 of 2 branches missed.">        if (globalStateBuilders.containsKey(storeName)) {</span>
+<span class="nc" id="L724">            throw new TopologyException(&quot;A different GlobalStateStore has already been added with the name &quot; + storeName);</span>
+        }
+<span class="pc bpc" id="L726" title="1 of 2 branches missed.">        if (loggingEnabled) {</span>
+<span class="nc" id="L727">            throw new TopologyException(&quot;StateStore &quot; + storeName + &quot; for global table must not have logging enabled.&quot;);</span>
+        }
+<span class="pc bpc" id="L729" title="1 of 2 branches missed.">        if (sourceName.equals(processorName)) {</span>
+<span class="nc" id="L730">            throw new TopologyException(&quot;sourceName and processorName must be different.&quot;);</span>
+        }
+<span class="fc" id="L732">    }</span>
+
+    private void connectProcessorAndStateStore(final String processorName,
+                                               final String stateStoreName) {
+<span class="pc bpc" id="L736" title="1 of 2 branches missed.">        if (globalStateBuilders.containsKey(stateStoreName)) {</span>
+<span class="nc" id="L737">            throw new TopologyException(&quot;Global StateStore &quot; + stateStoreName +</span>
+                    &quot; can be used by a Processor without being specified; it should not be explicitly passed.&quot;);
+        }
+<span class="pc bpc" id="L740" title="1 of 2 branches missed.">        if (!stateFactories.containsKey(stateStoreName)) {</span>
+<span class="nc" id="L741">            throw new TopologyException(&quot;StateStore &quot; + stateStoreName + &quot; is not added yet.&quot;);</span>
+        }
+<span class="pc bpc" id="L743" title="1 of 2 branches missed.">        if (!nodeFactories.containsKey(processorName)) {</span>
+<span class="nc" id="L744">            throw new TopologyException(&quot;Processor &quot; + processorName + &quot; is not added yet.&quot;);</span>
+        }
+
+<span class="fc" id="L747">        final StateStoreFactory&lt;?&gt; stateStoreFactory = stateFactories.get(stateStoreName);</span>
+<span class="fc" id="L748">        final Iterator&lt;String&gt; iter = stateStoreFactory.users().iterator();</span>
+<span class="fc bfc" id="L749" title="All 2 branches covered.">        if (iter.hasNext()) {</span>
+<span class="fc" id="L750">            final String user = iter.next();</span>
+<span class="fc" id="L751">            nodeGrouper.unite(user, processorName);</span>
+        }
+<span class="fc" id="L753">        stateStoreFactory.users().add(processorName);</span>
+
+<span class="fc" id="L755">        final NodeFactory&lt;?, ?, ?, ?&gt; nodeFactory = nodeFactories.get(processorName);</span>
+<span class="pc bpc" id="L756" title="1 of 2 branches missed.">        if (nodeFactory instanceof ProcessorNodeFactory) {</span>
+<span class="fc" id="L757">            final ProcessorNodeFactory&lt;?, ?, ?, ?&gt; processorNodeFactory = (ProcessorNodeFactory&lt;?, ?, ?, ?&gt;) nodeFactory;</span>
+<span class="fc" id="L758">            processorNodeFactory.addStateStore(stateStoreName);</span>
+<span class="fc" id="L759">            connectStateStoreNameToSourceTopicsOrPattern(stateStoreName, processorNodeFactory);</span>
+<span class="fc" id="L760">        } else {</span>
+<span class="nc" id="L761">            throw new TopologyException(&quot;cannot connect a state store &quot; + stateStoreName + &quot; to a source node or a sink node.&quot;);</span>
+        }
+<span class="fc" id="L763">    }</span>
+
+    private Set&lt;SourceNodeFactory&lt;?, ?&gt;&gt; findSourcesForProcessorPredecessors(final String[] predecessors) {
+<span class="fc" id="L766">        final Set&lt;SourceNodeFactory&lt;?, ?&gt;&gt; sourceNodes = new HashSet&lt;&gt;();</span>
+<span class="fc bfc" id="L767" title="All 2 branches covered.">        for (final String predecessor : predecessors) {</span>
+<span class="fc" id="L768">            final NodeFactory&lt;?, ?, ?, ?&gt; nodeFactory = nodeFactories.get(predecessor);</span>
+<span class="fc bfc" id="L769" title="All 2 branches covered.">            if (nodeFactory instanceof SourceNodeFactory) {</span>
+<span class="fc" id="L770">                sourceNodes.add((SourceNodeFactory&lt;?, ?&gt;) nodeFactory);</span>
+<span class="pc bpc" id="L771" title="1 of 2 branches missed.">            } else if (nodeFactory instanceof ProcessorNodeFactory) {</span>
+<span class="fc" id="L772">                sourceNodes.addAll(findSourcesForProcessorPredecessors(((ProcessorNodeFactory&lt;?, ?, ?, ?&gt;) nodeFactory).predecessors));</span>
+            }
+        }
+<span class="fc" id="L775">        return sourceNodes;</span>
+    }
+
+    private &lt;KIn, VIn, KOut, VOut&gt; void connectStateStoreNameToSourceTopicsOrPattern(final String stateStoreName,
+                                                                                     final ProcessorNodeFactory&lt;KIn, VIn, KOut, VOut&gt; processorNodeFactory) {
+        // we should never update the mapping from state store names to source topics if the store name already exists
+        // in the map; this scenario is possible, for example, that a state store underlying a source KTable is
+        // connecting to a join operator whose source topic is not the original KTable's source topic but an internal repartition topic.
+
+<span class="fc bfc" id="L784" title="All 2 branches covered.">        if (stateStoreNameToSourceTopics.containsKey(stateStoreName)</span>
+<span class="pc bpc" id="L785" title="1 of 2 branches missed.">            || stateStoreNameToSourceRegex.containsKey(stateStoreName)) {</span>
+<span class="fc" id="L786">            return;</span>
+        }
+
+<span class="fc" id="L789">        final Set&lt;String&gt; sourceTopics = new HashSet&lt;&gt;();</span>
+<span class="fc" id="L790">        final Set&lt;Pattern&gt; sourcePatterns = new HashSet&lt;&gt;();</span>
+<span class="fc" id="L791">        final Set&lt;SourceNodeFactory&lt;?, ?&gt;&gt; sourceNodesForPredecessor =</span>
+<span class="fc" id="L792">            findSourcesForProcessorPredecessors(processorNodeFactory.predecessors);</span>
+
+<span class="fc bfc" id="L794" title="All 2 branches covered.">        for (final SourceNodeFactory&lt;?, ?&gt; sourceNodeFactory : sourceNodesForPredecessor) {</span>
+<span class="pc bpc" id="L795" title="1 of 2 branches missed.">            if (sourceNodeFactory.pattern != null) {</span>
+<span class="nc" id="L796">                sourcePatterns.add(sourceNodeFactory.pattern);</span>
+            } else {
+<span class="fc" id="L798">                sourceTopics.addAll(sourceNodeFactory.topics);</span>
+            }
+<span class="fc" id="L800">        }</span>
+
+<span class="pc bpc" id="L802" title="1 of 2 branches missed.">        if (!sourceTopics.isEmpty()) {</span>
+<span class="fc" id="L803">            stateStoreNameToSourceTopics.put(</span>
+                stateStoreName,
+<span class="fc" id="L805">                Collections.unmodifiableSet(sourceTopics)</span>
+            );
+        }
+
+<span class="pc bpc" id="L809" title="1 of 2 branches missed.">        if (!sourcePatterns.isEmpty()) {</span>
+<span class="nc" id="L810">            stateStoreNameToSourceRegex.put(</span>
+                stateStoreName,
+<span class="nc" id="L812">                Collections.unmodifiableSet(sourcePatterns)</span>
+            );
+        }
+
+<span class="fc" id="L816">    }</span>
+
+    private &lt;T&gt; void maybeAddToResetList(final Collection&lt;T&gt; earliestResets,
+                                         final Collection&lt;T&gt; latestResets,
+                                         final Topology.AutoOffsetReset offsetReset,
+                                         final T item) {
+<span class="pc bpc" id="L822" title="1 of 2 branches missed.">        if (offsetReset != null) {</span>
+<span class="nc bnc" id="L823" title="All 3 branches missed.">            switch (offsetReset) {</span>
+                case EARLIEST:
+<span class="nc" id="L825">                    earliestResets.add(item);</span>
+<span class="nc" id="L826">                    break;</span>
+                case LATEST:
+<span class="nc" id="L828">                    latestResets.add(item);</span>
+<span class="nc" id="L829">                    break;</span>
+                default:
+<span class="nc" id="L831">                    throw new TopologyException(String.format(&quot;Unrecognized reset format %s&quot;, offsetReset));</span>
+            }
+        }
+<span class="fc" id="L834">    }</span>
+
+    public synchronized Map&lt;Integer, Set&lt;String&gt;&gt; nodeGroups() {
+<span class="fc bfc" id="L837" title="All 2 branches covered.">        if (nodeGroups == null) {</span>
+<span class="fc" id="L838">            nodeGroups = makeNodeGroups();</span>
+        }
+<span class="fc" id="L840">        return nodeGroups;</span>
+    }
+
+    // Order node groups by their position in the actual topology, ie upstream subtopologies come before downstream
+    private Map&lt;Integer, Set&lt;String&gt;&gt; makeNodeGroups() {
+<span class="fc" id="L845">        final Map&lt;Integer, Set&lt;String&gt;&gt; nodeGroups = new LinkedHashMap&lt;&gt;();</span>
+<span class="fc" id="L846">        final Map&lt;String, Set&lt;String&gt;&gt; rootToNodeGroup = new HashMap&lt;&gt;();</span>
+
+<span class="fc" id="L848">        int nodeGroupId = 0;</span>
+
+        // Traverse in topological order
+<span class="fc bfc" id="L851" title="All 2 branches covered.">        for (final String nodeName : nodeFactories.keySet()) {</span>
+<span class="fc" id="L852">            nodeGroupId = putNodeGroupName(nodeName, nodeGroupId, nodeGroups, rootToNodeGroup);</span>
+<span class="fc" id="L853">        }</span>
+
+<span class="fc" id="L855">        return nodeGroups;</span>
+    }
+
+    private int putNodeGroupName(final String nodeName,
+                                 final int nodeGroupId,
+                                 final Map&lt;Integer, Set&lt;String&gt;&gt; nodeGroups,
+                                 final Map&lt;String, Set&lt;String&gt;&gt; rootToNodeGroup) {
+<span class="fc" id="L862">        int newNodeGroupId = nodeGroupId;</span>
+<span class="fc" id="L863">        final String root = nodeGrouper.root(nodeName);</span>
+<span class="fc" id="L864">        Set&lt;String&gt; nodeGroup = rootToNodeGroup.get(root);</span>
+<span class="fc bfc" id="L865" title="All 2 branches covered.">        if (nodeGroup == null) {</span>
+<span class="fc" id="L866">            nodeGroup = new HashSet&lt;&gt;();</span>
+<span class="fc" id="L867">            rootToNodeGroup.put(root, nodeGroup);</span>
+<span class="fc" id="L868">            nodeGroups.put(newNodeGroupId++, nodeGroup);</span>
+        }
+<span class="fc" id="L870">        nodeGroup.add(nodeName);</span>
+<span class="fc" id="L871">        return newNodeGroupId;</span>
+    }
+
+    /**
+     * @return the full topology minus any global state
+     */
+    public synchronized ProcessorTopology buildTopology() {
+<span class="fc" id="L878">        final Set&lt;String&gt; nodeGroup = new HashSet&lt;&gt;();</span>
+<span class="fc bfc" id="L879" title="All 2 branches covered.">        for (final Set&lt;String&gt; value : nodeGroups().values()) {</span>
+<span class="fc" id="L880">            nodeGroup.addAll(value);</span>
+<span class="fc" id="L881">        }</span>
+<span class="fc" id="L882">        nodeGroup.removeAll(globalNodeGroups());</span>
+
+<span class="fc" id="L884">        initializeSubscription();</span>
+<span class="fc" id="L885">        return build(nodeGroup);</span>
+    }
+
+    /**
+     * @param topicGroupId group of topics corresponding to a single subtopology
+     * @return subset of the full topology
+     */
+    public synchronized ProcessorTopology buildSubtopology(final int topicGroupId) {
+<span class="fc" id="L893">        final Set&lt;String&gt; nodeGroup = nodeGroups().get(topicGroupId);</span>
+<span class="fc" id="L894">        return build(nodeGroup);</span>
+    }
+
+    /**
+     * Builds the topology for any global state stores
+     * @return ProcessorTopology of global state
+     */
+    public synchronized ProcessorTopology buildGlobalStateTopology() {
+<span class="fc" id="L902">        Objects.requireNonNull(applicationId, &quot;topology has not completed optimization&quot;);</span>
+
+<span class="fc" id="L904">        final Set&lt;String&gt; globalGroups = globalNodeGroups();</span>
+<span class="fc bfc" id="L905" title="All 2 branches covered.">        if (globalGroups.isEmpty()) {</span>
+<span class="fc" id="L906">            return null;</span>
+        }
+<span class="fc" id="L908">        return build(globalGroups);</span>
+    }
+
+    private Set&lt;String&gt; globalNodeGroups() {
+<span class="fc" id="L912">        final Set&lt;String&gt; globalGroups = new HashSet&lt;&gt;();</span>
+<span class="fc bfc" id="L913" title="All 2 branches covered.">        for (final Map.Entry&lt;Integer, Set&lt;String&gt;&gt; nodeGroup : nodeGroups().entrySet()) {</span>
+<span class="fc" id="L914">            final Set&lt;String&gt; nodes = nodeGroup.getValue();</span>
+<span class="fc bfc" id="L915" title="All 2 branches covered.">            for (final String node : nodes) {</span>
+<span class="fc bfc" id="L916" title="All 2 branches covered.">                if (isGlobalSource(node)) {</span>
+<span class="fc" id="L917">                    globalGroups.addAll(nodes);</span>
+                }
+<span class="fc" id="L919">            }</span>
+<span class="fc" id="L920">        }</span>
+<span class="fc" id="L921">        return globalGroups;</span>
+    }
+
+    @SuppressWarnings(&quot;unchecked&quot;)
+    private ProcessorTopology build(final Set&lt;String&gt; nodeGroup) {
+<span class="fc" id="L926">        Objects.requireNonNull(applicationId, &quot;topology has not completed optimization&quot;);</span>
+
+<span class="fc" id="L928">        final Map&lt;String, ProcessorNode&lt;?, ?, ?, ?&gt;&gt; processorMap = new LinkedHashMap&lt;&gt;();</span>
+<span class="fc" id="L929">        final Map&lt;String, SourceNode&lt;?, ?&gt;&gt; topicSourceMap = new HashMap&lt;&gt;();</span>
+<span class="fc" id="L930">        final Map&lt;String, SinkNode&lt;?, ?&gt;&gt; topicSinkMap = new HashMap&lt;&gt;();</span>
+<span class="fc" id="L931">        final Map&lt;String, StateStore&gt; stateStoreMap = new LinkedHashMap&lt;&gt;();</span>
+<span class="fc" id="L932">        final Set&lt;String&gt; repartitionTopics = new HashSet&lt;&gt;();</span>
+
+        // create processor nodes in a topological order (&quot;nodeFactories&quot; is already topologically sorted)
+        // also make sure the state store map values following the insertion ordering
+<span class="fc bfc" id="L936" title="All 2 branches covered.">        for (final NodeFactory&lt;?, ?, ?, ?&gt; factory : nodeFactories.values()) {</span>
+<span class="pc bpc" id="L937" title="1 of 4 branches missed.">            if (nodeGroup == null || nodeGroup.contains(factory.name)) {</span>
+<span class="fc" id="L938">                final ProcessorNode&lt;?, ?, ?, ?&gt; node = factory.build();</span>
+<span class="fc" id="L939">                processorMap.put(node.name(), node);</span>
+
+<span class="fc bfc" id="L941" title="All 2 branches covered.">                if (factory instanceof ProcessorNodeFactory) {</span>
+<span class="fc" id="L942">                    buildProcessorNode(processorMap,</span>
+                                       stateStoreMap,
+                                       (ProcessorNodeFactory&lt;?, ?, ?, ?&gt;) factory,
+                                       (ProcessorNode&lt;Object, Object, Object, Object&gt;) node);
+
+<span class="fc bfc" id="L947" title="All 2 branches covered.">                } else if (factory instanceof SourceNodeFactory) {</span>
+<span class="fc" id="L948">                    buildSourceNode(topicSourceMap,</span>
+                                    repartitionTopics,
+                                    (SourceNodeFactory&lt;?, ?&gt;) factory,
+                                    (SourceNode&lt;?, ?&gt;) node);
+
+<span class="pc bpc" id="L953" title="1 of 2 branches missed.">                } else if (factory instanceof SinkNodeFactory) {</span>
+<span class="fc" id="L954">                    buildSinkNode(processorMap,</span>
+                                  topicSinkMap,
+                                  repartitionTopics,
+                                  (SinkNodeFactory&lt;?, ?&gt;) factory,
+                                  (SinkNode&lt;?, ?&gt;) node);
+                } else {
+<span class="nc" id="L960">                    throw new TopologyException(&quot;Unknown definition class: &quot; + factory.getClass().getName());</span>
+                }
+            }
+<span class="fc" id="L963">        }</span>
+
+<span class="fc" id="L965">        return new ProcessorTopology(new ArrayList&lt;&gt;(processorMap.values()),</span>
+                                     topicSourceMap,
+                                     topicSinkMap,
+<span class="fc" id="L968">                                     new ArrayList&lt;&gt;(stateStoreMap.values()),</span>
+<span class="fc" id="L969">                                     new ArrayList&lt;&gt;(globalStateStores.values()),</span>
+                                     storeToChangelogTopic,
+                                     repartitionTopics);
+    }
+
+    private void buildSinkNode(final Map&lt;String, ProcessorNode&lt;?, ?, ?, ?&gt;&gt; processorMap,
+                               final Map&lt;String, SinkNode&lt;?, ?&gt;&gt; topicSinkMap,
+                               final Set&lt;String&gt; repartitionTopics,
+                               final SinkNodeFactory&lt;?, ?&gt; sinkNodeFactory,
+                               final SinkNode&lt;?, ?&gt; node) {
+<span class="fc" id="L979">        @SuppressWarnings(&quot;unchecked&quot;) final ProcessorNode&lt;Object, Object, ?, ?&gt; sinkNode =</span>
+            (ProcessorNode&lt;Object, Object, ?, ?&gt;) node;
+
+<span class="fc bfc" id="L982" title="All 2 branches covered.">        for (final String predecessorName : sinkNodeFactory.predecessors) {</span>
+<span class="fc" id="L983">            final ProcessorNode&lt;Object, Object, Object, Object&gt; processor = getProcessor(processorMap, predecessorName);</span>
+<span class="fc" id="L984">            processor.addChild(sinkNode);</span>
+<span class="pc bpc" id="L985" title="1 of 2 branches missed.">            if (sinkNodeFactory.topicExtractor instanceof StaticTopicNameExtractor) {</span>
+<span class="fc" id="L986">                final String topic = ((StaticTopicNameExtractor&lt;?, ?&gt;) sinkNodeFactory.topicExtractor).topicName;</span>
+
+<span class="pc bpc" id="L988" title="1 of 2 branches missed.">                if (internalTopicNamesWithProperties.containsKey(topic)) {</span>
+                    // prefix the internal topic name with the application id
+<span class="nc" id="L990">                    final String decoratedTopic = decorateTopic(topic);</span>
+<span class="nc" id="L991">                    topicSinkMap.put(decoratedTopic, node);</span>
+<span class="nc" id="L992">                    repartitionTopics.add(decoratedTopic);</span>
+<span class="nc" id="L993">                } else {</span>
+<span class="fc" id="L994">                    topicSinkMap.put(topic, node);</span>
+                }
+
+            }
+        }
+<span class="fc" id="L999">    }</span>
+
+    @SuppressWarnings(&quot;unchecked&quot;)
+    private static &lt;KIn, VIn, KOut, VOut&gt; ProcessorNode&lt;KIn, VIn, KOut, VOut&gt; getProcessor(
+        final Map&lt;String, ProcessorNode&lt;?, ?, ?, ?&gt;&gt; processorMap,
+        final String predecessor) {
+
+<span class="fc" id="L1006">        return (ProcessorNode&lt;KIn, VIn, KOut, VOut&gt;) processorMap.get(predecessor);</span>
+    }
+
+    private void buildSourceNode(final Map&lt;String, SourceNode&lt;?, ?&gt;&gt; topicSourceMap,
+                                 final Set&lt;String&gt; repartitionTopics,
+                                 final SourceNodeFactory&lt;?, ?&gt; sourceNodeFactory,
+                                 final SourceNode&lt;?, ?&gt; node) {
+
+<span class="pc bpc" id="L1014" title="1 of 2 branches missed.">        final List&lt;String&gt; topics = (sourceNodeFactory.pattern != null) ?</span>
+<span class="nc" id="L1015">            sourceNodeFactory.getTopics(subscriptionUpdates()) :</span>
+<span class="fc" id="L1016">            sourceNodeFactory.topics;</span>
+
+<span class="fc bfc" id="L1018" title="All 2 branches covered.">        for (final String topic : topics) {</span>
+<span class="pc bpc" id="L1019" title="1 of 2 branches missed.">            if (internalTopicNamesWithProperties.containsKey(topic)) {</span>
+                // prefix the internal topic name with the application id
+<span class="nc" id="L1021">                final String decoratedTopic = decorateTopic(topic);</span>
+<span class="nc" id="L1022">                topicSourceMap.put(decoratedTopic, node);</span>
+<span class="nc" id="L1023">                repartitionTopics.add(decoratedTopic);</span>
+<span class="nc" id="L1024">            } else {</span>
+<span class="fc" id="L1025">                topicSourceMap.put(topic, node);</span>
+            }
+<span class="fc" id="L1027">        }</span>
+<span class="fc" id="L1028">    }</span>
+
+    private void buildProcessorNode(final Map&lt;String, ProcessorNode&lt;?, ?, ?, ?&gt;&gt; processorMap,
+                                    final Map&lt;String, StateStore&gt; stateStoreMap,
+                                    final ProcessorNodeFactory&lt;?, ?, ?, ?&gt; factory,
+                                    final ProcessorNode&lt;Object, Object, Object, Object&gt; node) {
+
+<span class="fc bfc" id="L1035" title="All 2 branches covered.">        for (final String predecessor : factory.predecessors) {</span>
+<span class="fc" id="L1036">            final ProcessorNode&lt;Object, Object, Object, Object&gt; predecessorNode = getProcessor(processorMap, predecessor);</span>
+<span class="fc" id="L1037">            predecessorNode.addChild(node);</span>
+        }
+<span class="fc bfc" id="L1039" title="All 2 branches covered.">        for (final String stateStoreName : factory.stateStoreNames) {</span>
+<span class="fc bfc" id="L1040" title="All 2 branches covered.">            if (!stateStoreMap.containsKey(stateStoreName)) {</span>
+<span class="fc bfc" id="L1041" title="All 2 branches covered.">                if (stateFactories.containsKey(stateStoreName)) {</span>
+<span class="fc" id="L1042">                    final StateStoreFactory&lt;?&gt; stateStoreFactory = stateFactories.get(stateStoreName);</span>
+
+                    // remember the changelog topic if this state store is change-logging enabled
+<span class="fc bfc" id="L1045" title="All 4 branches covered.">                    if (stateStoreFactory.loggingEnabled() &amp;&amp; !storeToChangelogTopic.containsKey(stateStoreName)) {</span>
+<span class="fc" id="L1046">                        final String changelogTopic = ProcessorStateManager.storeChangelogTopic(applicationId, stateStoreName);</span>
+<span class="fc" id="L1047">                        storeToChangelogTopic.put(stateStoreName, changelogTopic);</span>
+<span class="fc" id="L1048">                        changelogTopicToStore.put(changelogTopic, stateStoreName);</span>
+                    }
+<span class="fc" id="L1050">                    stateStoreMap.put(stateStoreName, stateStoreFactory.build());</span>
+<span class="fc" id="L1051">                } else {</span>
+<span class="fc" id="L1052">                    stateStoreMap.put(stateStoreName, globalStateStores.get(stateStoreName));</span>
+                }
+            }
+<span class="fc" id="L1055">        }</span>
+<span class="fc" id="L1056">    }</span>
+
+    /**
+     * Get any global {@link StateStore}s that are part of the
+     * topology
+     * @return map containing all global {@link StateStore}s
+     */
+    public Map&lt;String, StateStore&gt; globalStateStores() {
+<span class="fc" id="L1064">        Objects.requireNonNull(applicationId, &quot;topology has not completed optimization&quot;);</span>
+
+<span class="fc" id="L1066">        return Collections.unmodifiableMap(globalStateStores);</span>
+    }
+
+    public Set&lt;String&gt; allStateStoreName() {
+<span class="nc" id="L1070">        Objects.requireNonNull(applicationId, &quot;topology has not completed optimization&quot;);</span>
+
+<span class="nc" id="L1072">        final Set&lt;String&gt; allNames = new HashSet&lt;&gt;(stateFactories.keySet());</span>
+<span class="nc" id="L1073">        allNames.addAll(globalStateStores.keySet());</span>
+<span class="nc" id="L1074">        return Collections.unmodifiableSet(allNames);</span>
+    }
+
+    /**
+     * Returns the map of topic groups keyed by the group id.
+     * A topic group is a group of topics in the same task.
+     *
+     * @return groups of topic names
+     */
+    public synchronized Map&lt;Subtopology, TopicsInfo&gt; topicGroups() {
+<span class="fc" id="L1084">        final Map&lt;Subtopology, TopicsInfo&gt; topicGroups = new LinkedHashMap&lt;&gt;();</span>
+
+<span class="pc bpc" id="L1086" title="1 of 2 branches missed.">        if (nodeGroups == null) {</span>
+<span class="nc" id="L1087">            nodeGroups = makeNodeGroups();</span>
+        }
+
+<span class="fc bfc" id="L1090" title="All 2 branches covered.">        for (final Map.Entry&lt;Integer, Set&lt;String&gt;&gt; entry : nodeGroups.entrySet()) {</span>
+<span class="fc" id="L1091">            final Set&lt;String&gt; sinkTopics = new HashSet&lt;&gt;();</span>
+<span class="fc" id="L1092">            final Set&lt;String&gt; sourceTopics = new HashSet&lt;&gt;();</span>
+<span class="fc" id="L1093">            final Map&lt;String, InternalTopicConfig&gt; repartitionTopics = new HashMap&lt;&gt;();</span>
+<span class="fc" id="L1094">            final Map&lt;String, InternalTopicConfig&gt; stateChangelogTopics = new HashMap&lt;&gt;();</span>
+<span class="fc bfc" id="L1095" title="All 2 branches covered.">            for (final String node : entry.getValue()) {</span>
+                // if the node is a source node, add to the source topics
+<span class="fc" id="L1097">                final List&lt;String&gt; topics = nodeToSourceTopics.get(node);</span>
+<span class="fc bfc" id="L1098" title="All 2 branches covered.">                if (topics != null) {</span>
+                    // if some of the topics are internal, add them to the internal topics
+<span class="fc bfc" id="L1100" title="All 2 branches covered.">                    for (final String topic : topics) {</span>
+                        // skip global topic as they don't need partition assignment
+<span class="fc bfc" id="L1102" title="All 2 branches covered.">                        if (globalTopics.contains(topic)) {</span>
+<span class="fc" id="L1103">                            continue;</span>
+                        }
+<span class="pc bpc" id="L1105" title="1 of 2 branches missed.">                        if (internalTopicNamesWithProperties.containsKey(topic)) {</span>
+                            // prefix the internal topic name with the application id
+<span class="nc" id="L1107">                            final String internalTopic = decorateTopic(topic);</span>
+
+<span class="nc" id="L1109">                            final RepartitionTopicConfig repartitionTopicConfig = buildRepartitionTopicConfig(</span>
+                                internalTopic,
+<span class="nc" id="L1111">                                internalTopicNamesWithProperties.get(topic).getNumberOfPartitions()</span>
+                            );
+
+<span class="nc" id="L1114">                            repartitionTopics.put(repartitionTopicConfig.name(), repartitionTopicConfig);</span>
+<span class="nc" id="L1115">                            sourceTopics.add(repartitionTopicConfig.name());</span>
+<span class="nc" id="L1116">                        } else {</span>
+<span class="fc" id="L1117">                            sourceTopics.add(topic);</span>
+                        }
+<span class="fc" id="L1119">                    }</span>
+                }
+
+                // if the node is a sink node, add to the sink topics
+<span class="fc" id="L1123">                final String topic = nodeToSinkTopic.get(node);</span>
+<span class="fc bfc" id="L1124" title="All 2 branches covered.">                if (topic != null) {</span>
+<span class="pc bpc" id="L1125" title="1 of 2 branches missed.">                    if (internalTopicNamesWithProperties.containsKey(topic)) {</span>
+                        // prefix the change log topic name with the application id
+<span class="nc" id="L1127">                        sinkTopics.add(decorateTopic(topic));</span>
+                    } else {
+<span class="fc" id="L1129">                        sinkTopics.add(topic);</span>
+                    }
+                }
+
+                // if the node is connected to a state store whose changelog topics are not predefined,
+                // add to the changelog topics
+<span class="fc bfc" id="L1135" title="All 2 branches covered.">                for (final StateStoreFactory&lt;?&gt; stateFactory : stateFactories.values()) {</span>
+<span class="pc bpc" id="L1136" title="1 of 4 branches missed.">                    if (stateFactory.users().contains(node) &amp;&amp; storeToChangelogTopic.containsKey(stateFactory.name())) {</span>
+<span class="fc" id="L1137">                        final String topicName = storeToChangelogTopic.get(stateFactory.name());</span>
+<span class="pc bpc" id="L1138" title="1 of 2 branches missed.">                        if (!stateChangelogTopics.containsKey(topicName)) {</span>
+<span class="fc" id="L1139">                            final InternalTopicConfig internalTopicConfig =</span>
+<span class="fc" id="L1140">                                createChangelogTopicConfig(stateFactory, topicName);</span>
+<span class="fc" id="L1141">                            stateChangelogTopics.put(topicName, internalTopicConfig);</span>
+                        }
+                    }
+<span class="fc" id="L1144">                }</span>
+<span class="fc" id="L1145">            }</span>
+<span class="fc bfc" id="L1146" title="All 2 branches covered.">            if (!sourceTopics.isEmpty()) {</span>
+<span class="fc" id="L1147">                topicGroups.put(new Subtopology(entry.getKey(), namedTopology), new TopicsInfo(</span>
+<span class="fc" id="L1148">                        Collections.unmodifiableSet(sinkTopics),</span>
+<span class="fc" id="L1149">                        Collections.unmodifiableSet(sourceTopics),</span>
+<span class="fc" id="L1150">                        Collections.unmodifiableMap(repartitionTopics),</span>
+<span class="fc" id="L1151">                        Collections.unmodifiableMap(stateChangelogTopics)));</span>
+            }
+<span class="fc" id="L1153">        }</span>
+
+<span class="fc" id="L1155">        return Collections.unmodifiableMap(topicGroups);</span>
+    }
+
+    public Map&lt;String, List&lt;String&gt;&gt; nodeToSourceTopics() {
+<span class="nc" id="L1159">        return Collections.unmodifiableMap(nodeToSourceTopics);</span>
+    }
+
+    private RepartitionTopicConfig buildRepartitionTopicConfig(final String internalTopic,
+                                                               final Optional&lt;Integer&gt; numberOfPartitions) {
+<span class="nc" id="L1164">        return numberOfPartitions</span>
+<span class="nc" id="L1165">            .map(partitions -&gt; new RepartitionTopicConfig(internalTopic,</span>
+<span class="nc" id="L1166">                                                          Collections.emptyMap(),</span>
+<span class="nc" id="L1167">                                                          partitions,</span>
+                                                          true))
+<span class="nc" id="L1169">            .orElse(new RepartitionTopicConfig(internalTopic, Collections.emptyMap()));</span>
+    }
+
+    private void setRegexMatchedTopicsToSourceNodes() {
+<span class="nc bnc" id="L1173" title="All 2 branches missed.">        if (hasSubscriptionUpdates()) {</span>
+<span class="nc bnc" id="L1174" title="All 2 branches missed.">            for (final String nodeName : nodeToSourcePatterns.keySet()) {</span>
+<span class="nc" id="L1175">                final SourceNodeFactory&lt;?, ?&gt; sourceNode = (SourceNodeFactory&lt;?, ?&gt;) nodeFactories.get(nodeName);</span>
+<span class="nc" id="L1176">                final List&lt;String&gt; sourceTopics = sourceNode.getTopics(subscriptionUpdates);</span>
+                //need to update nodeToSourceTopics and sourceTopicNames with topics matched from given regex
+<span class="nc" id="L1178">                nodeToSourceTopics.put(nodeName, sourceTopics);</span>
+<span class="nc" id="L1179">                sourceTopicNames.addAll(sourceTopics);</span>
+<span class="nc" id="L1180">            }</span>
+<span class="nc" id="L1181">            log.debug(&quot;Updated nodeToSourceTopics: {}&quot;, nodeToSourceTopics);</span>
+        }
+<span class="nc" id="L1183">    }</span>
+
+    private void setRegexMatchedTopicToStateStore() {
+<span class="nc bnc" id="L1186" title="All 2 branches missed.">        if (hasSubscriptionUpdates()) {</span>
+<span class="nc bnc" id="L1187" title="All 2 branches missed.">            for (final Map.Entry&lt;String, Set&lt;Pattern&gt;&gt; storePattern : stateStoreNameToSourceRegex.entrySet()) {</span>
+<span class="nc" id="L1188">                final Set&lt;String&gt; updatedTopicsForStateStore = new HashSet&lt;&gt;();</span>
+<span class="nc bnc" id="L1189" title="All 2 branches missed.">                for (final String subscriptionUpdateTopic : subscriptionUpdates()) {</span>
+<span class="nc bnc" id="L1190" title="All 2 branches missed.">                    for (final Pattern pattern : storePattern.getValue()) {</span>
+<span class="nc bnc" id="L1191" title="All 2 branches missed.">                        if (pattern.matcher(subscriptionUpdateTopic).matches()) {</span>
+<span class="nc" id="L1192">                            updatedTopicsForStateStore.add(subscriptionUpdateTopic);</span>
+                        }
+<span class="nc" id="L1194">                    }</span>
+<span class="nc" id="L1195">                }</span>
+<span class="nc bnc" id="L1196" title="All 2 branches missed.">                if (!updatedTopicsForStateStore.isEmpty()) {</span>
+<span class="nc" id="L1197">                    final Collection&lt;String&gt; storeTopics = stateStoreNameToSourceTopics.get(storePattern.getKey());</span>
+<span class="nc bnc" id="L1198" title="All 2 branches missed.">                    if (storeTopics != null) {</span>
+<span class="nc" id="L1199">                        updatedTopicsForStateStore.addAll(storeTopics);</span>
+                    }
+<span class="nc" id="L1201">                    stateStoreNameToSourceTopics.put(</span>
+<span class="nc" id="L1202">                        storePattern.getKey(),</span>
+<span class="nc" id="L1203">                        Collections.unmodifiableSet(updatedTopicsForStateStore));</span>
+                }
+<span class="nc" id="L1205">            }</span>
+        }
+<span class="nc" id="L1207">    }</span>
+
+    private &lt;S extends StateStore&gt; InternalTopicConfig createChangelogTopicConfig(final StateStoreFactory&lt;S&gt; factory,
+                                                                                  final String name) {
+<span class="fc bfc" id="L1211" title="All 2 branches covered.">        if (factory.isWindowStore()) {</span>
+<span class="fc" id="L1212">            final WindowedChangelogTopicConfig config = new WindowedChangelogTopicConfig(name, factory.logConfig());</span>
+<span class="fc" id="L1213">            config.setRetentionMs(factory.retentionPeriod());</span>
+<span class="fc" id="L1214">            return config;</span>
+        } else {
+<span class="fc" id="L1216">            return new UnwindowedChangelogTopicConfig(name, factory.logConfig());</span>
+        }
+    }
+
+    public synchronized Pattern earliestResetTopicsPattern() {
+<span class="fc" id="L1221">        return resetTopicsPattern(earliestResetTopics, earliestResetPatterns);</span>
+    }
+
+    public synchronized Pattern latestResetTopicsPattern() {
+<span class="fc" id="L1225">        return resetTopicsPattern(latestResetTopics, latestResetPatterns);</span>
+    }
+
+    private Pattern resetTopicsPattern(final Set&lt;String&gt; resetTopics,
+                                       final Set&lt;Pattern&gt; resetPatterns) {
+<span class="fc" id="L1230">        final List&lt;String&gt; topics = maybeDecorateInternalSourceTopics(resetTopics);</span>
+
+<span class="fc" id="L1232">        return buildPattern(topics, resetPatterns);</span>
+    }
+
+    private static Pattern buildPattern(final Collection&lt;String&gt; sourceTopics,
+                                        final Collection&lt;Pattern&gt; sourcePatterns) {
+<span class="fc" id="L1237">        final StringBuilder builder = new StringBuilder();</span>
+
+<span class="pc bpc" id="L1239" title="1 of 2 branches missed.">        for (final String topic : sourceTopics) {</span>
+<span class="nc" id="L1240">            builder.append(topic).append(&quot;|&quot;);</span>
+<span class="nc" id="L1241">        }</span>
+
+<span class="pc bpc" id="L1243" title="1 of 2 branches missed.">        for (final Pattern sourcePattern : sourcePatterns) {</span>
+<span class="nc" id="L1244">            builder.append(sourcePattern.pattern()).append(&quot;|&quot;);</span>
+<span class="nc" id="L1245">        }</span>
+
+<span class="pc bpc" id="L1247" title="1 of 2 branches missed.">        if (builder.length() &gt; 0) {</span>
+<span class="nc" id="L1248">            builder.setLength(builder.length() - 1);</span>
+<span class="nc" id="L1249">            return Pattern.compile(builder.toString());</span>
+        }
+
+<span class="fc" id="L1252">        return EMPTY_ZERO_LENGTH_PATTERN;</span>
+    }
+
+    public Map&lt;String, List&lt;String&gt;&gt; stateStoreNameToSourceTopics() {
+<span class="nc" id="L1256">        final Map&lt;String, List&lt;String&gt;&gt; results = new HashMap&lt;&gt;();</span>
+<span class="nc bnc" id="L1257" title="All 2 branches missed.">        for (final Map.Entry&lt;String, Set&lt;String&gt;&gt; entry : stateStoreNameToSourceTopics.entrySet()) {</span>
+<span class="nc" id="L1258">            results.put(entry.getKey(), maybeDecorateInternalSourceTopics(entry.getValue()));</span>
+<span class="nc" id="L1259">        }</span>
+<span class="nc" id="L1260">        return results;</span>
+    }
+
+    public Collection&lt;String&gt; sourceTopicsForStore(final String storeName) {
+<span class="nc" id="L1264">        return maybeDecorateInternalSourceTopics(stateStoreNameToSourceTopics.get(storeName));</span>
+    }
+
+    public synchronized Collection&lt;Set&lt;String&gt;&gt; copartitionGroups() {
+        // compute transitive closures of copartitionGroups to relieve registering code to know all members
+        // of a copartitionGroup at the same time
+<span class="fc" id="L1270">        final List&lt;Set&lt;String&gt;&gt; copartitionSourceTopics =</span>
+            copartitionSourceGroups
+<span class="fc" id="L1272">                .stream()</span>
+<span class="fc" id="L1273">                .map(sourceGroup -&gt;</span>
+                         sourceGroup
+<span class="fc" id="L1275">                             .stream()</span>
+<span class="fc" id="L1276">                             .flatMap(node -&gt; maybeDecorateInternalSourceTopics(nodeToSourceTopics.get(node)).stream())</span>
+<span class="fc" id="L1277">                             .collect(Collectors.toSet())</span>
+<span class="fc" id="L1278">                ).collect(Collectors.toList());</span>
+
+<span class="fc" id="L1280">        final Map&lt;String, Set&lt;String&gt;&gt; topicsToCopartitionGroup = new LinkedHashMap&lt;&gt;();</span>
+<span class="fc bfc" id="L1281" title="All 2 branches covered.">        for (final Set&lt;String&gt; topics : copartitionSourceTopics) {</span>
+<span class="pc bpc" id="L1282" title="1 of 2 branches missed.">            if (topics != null) {</span>
+<span class="fc" id="L1283">                Set&lt;String&gt; coparititonGroup = null;</span>
+<span class="fc bfc" id="L1284" title="All 2 branches covered.">                for (final String topic : topics) {</span>
+<span class="fc" id="L1285">                    coparititonGroup = topicsToCopartitionGroup.get(topic);</span>
+<span class="pc bpc" id="L1286" title="1 of 2 branches missed.">                    if (coparititonGroup != null) {</span>
+<span class="nc" id="L1287">                        break;</span>
+                    }
+<span class="fc" id="L1289">                }</span>
+<span class="pc bpc" id="L1290" title="1 of 2 branches missed.">                if (coparititonGroup == null) {</span>
+<span class="fc" id="L1291">                    coparititonGroup = new HashSet&lt;&gt;();</span>
+                }
+<span class="fc" id="L1293">                coparititonGroup.addAll(maybeDecorateInternalSourceTopics(topics));</span>
+<span class="fc bfc" id="L1294" title="All 2 branches covered.">                for (final String topic : topics) {</span>
+<span class="fc" id="L1295">                    topicsToCopartitionGroup.put(topic, coparititonGroup);</span>
+<span class="fc" id="L1296">                }</span>
+            }
+<span class="fc" id="L1298">        }</span>
+<span class="fc" id="L1299">        final Set&lt;Set&lt;String&gt;&gt; uniqueCopartitionGroups = new HashSet&lt;&gt;(topicsToCopartitionGroup.values());</span>
+<span class="fc" id="L1300">        return Collections.unmodifiableList(new ArrayList&lt;&gt;(uniqueCopartitionGroups));</span>
+    }
+
+    private List&lt;String&gt; maybeDecorateInternalSourceTopics(final Collection&lt;String&gt; sourceTopics) {
+<span class="pc bpc" id="L1304" title="1 of 2 branches missed.">        if (sourceTopics == null) {</span>
+<span class="nc" id="L1305">            return Collections.emptyList();</span>
+        }
+<span class="fc" id="L1307">        final List&lt;String&gt; decoratedTopics = new ArrayList&lt;&gt;();</span>
+<span class="fc bfc" id="L1308" title="All 2 branches covered.">        for (final String topic : sourceTopics) {</span>
+<span class="pc bpc" id="L1309" title="1 of 2 branches missed.">            if (internalTopicNamesWithProperties.containsKey(topic)) {</span>
+<span class="nc" id="L1310">                decoratedTopics.add(decorateTopic(topic));</span>
+            } else {
+<span class="fc" id="L1312">                decoratedTopics.add(topic);</span>
+            }
+<span class="fc" id="L1314">        }</span>
+<span class="fc" id="L1315">        return decoratedTopics;</span>
+    }
+
+    public String decoratePseudoTopic(final String topic) {
+<span class="nc" id="L1319">        return decorateTopic(topic);</span>
+    }
+
+    private String decorateTopic(final String topic) {
+<span class="nc bnc" id="L1323" title="All 2 branches missed.">        if (applicationId == null) {</span>
+<span class="nc" id="L1324">            throw new TopologyException(&quot;there are internal topics and &quot;</span>
+                    + &quot;applicationId hasn't been set. Call &quot;
+                    + &quot;setApplicationId first&quot;);
+        }
+
+<span class="nc" id="L1329">        return applicationId + &quot;-&quot; + topic;</span>
+    }
+
+    void initializeSubscription() {
+<span class="pc bpc" id="L1333" title="1 of 2 branches missed.">        if (usesPatternSubscription()) {</span>
+<span class="nc" id="L1334">            log.debug(&quot;Found pattern subscribed source topics, initializing consumer's subscription pattern.&quot;);</span>
+<span class="nc" id="L1335">            final List&lt;String&gt; allSourceTopics = maybeDecorateInternalSourceTopics(sourceTopicNames);</span>
+<span class="nc" id="L1336">            Collections.sort(allSourceTopics);</span>
+<span class="nc" id="L1337">            sourceTopicPattern = buildPattern(allSourceTopics, nodeToSourcePatterns.values());</span>
+<span class="nc" id="L1338">        } else {</span>
+<span class="fc" id="L1339">            log.debug(&quot;No source topics using pattern subscription found, initializing consumer's subscription collection.&quot;);</span>
+<span class="fc" id="L1340">            sourceTopicCollection = maybeDecorateInternalSourceTopics(sourceTopicNames);</span>
+<span class="fc" id="L1341">            Collections.sort(sourceTopicCollection);</span>
+        }
+<span class="fc" id="L1343">    }</span>
+
+    boolean usesPatternSubscription() {
+<span class="pc bpc" id="L1346" title="1 of 2 branches missed.">        return !nodeToSourcePatterns.isEmpty();</span>
+    }
+
+    synchronized Collection&lt;String&gt; sourceTopicCollection() {
+<span class="fc" id="L1350">        return sourceTopicCollection;</span>
+    }
+
+    synchronized Pattern sourceTopicPattern() {
+<span class="nc" id="L1354">        return sourceTopicPattern;</span>
+    }
+
+    public boolean hasNoNonGlobalTopology() {
+<span class="pc bpc" id="L1358" title="2 of 4 branches missed.">        return !usesPatternSubscription() &amp;&amp; sourceTopicCollection().isEmpty();</span>
+    }
+
+    private boolean isGlobalSource(final String nodeName) {
+<span class="fc" id="L1362">        final NodeFactory&lt;?, ?, ?, ?&gt; nodeFactory = nodeFactories.get(nodeName);</span>
+
+<span class="fc bfc" id="L1364" title="All 2 branches covered.">        if (nodeFactory instanceof SourceNodeFactory) {</span>
+<span class="fc" id="L1365">            final List&lt;String&gt; topics = ((SourceNodeFactory&lt;?, ?&gt;) nodeFactory).topics;</span>
+<span class="pc bpc" id="L1366" title="2 of 6 branches missed.">            return topics != null &amp;&amp; topics.size() == 1 &amp;&amp; globalTopics.contains(topics.get(0));</span>
+        }
+<span class="fc" id="L1368">        return false;</span>
+    }
+
+    public TopologyDescription describe() {
+<span class="fc" id="L1372">        final TopologyDescription description = new TopologyDescription();</span>
+
+<span class="fc bfc" id="L1374" title="All 2 branches covered.">        for (final Map.Entry&lt;Integer, Set&lt;String&gt;&gt; nodeGroup : makeNodeGroups().entrySet()) {</span>
+
+<span class="fc" id="L1376">            final Set&lt;String&gt; allNodesOfGroups = nodeGroup.getValue();</span>
+<span class="fc" id="L1377">            final boolean isNodeGroupOfGlobalStores = nodeGroupContainsGlobalSourceNode(allNodesOfGroups);</span>
+
+<span class="fc bfc" id="L1379" title="All 2 branches covered.">            if (!isNodeGroupOfGlobalStores) {</span>
+<span class="fc" id="L1380">                describeSubtopology(description, nodeGroup.getKey(), allNodesOfGroups);</span>
+            } else {
+<span class="fc" id="L1382">                describeGlobalStore(description, allNodesOfGroups, nodeGroup.getKey());</span>
+            }
+<span class="fc" id="L1384">        }</span>
+
+<span class="fc" id="L1386">        return description;</span>
+    }
+
+    private void describeGlobalStore(final TopologyDescription description,
+                                     final Set&lt;String&gt; nodes,
+                                     final int id) {
+<span class="fc" id="L1392">        final Iterator&lt;String&gt; it = nodes.iterator();</span>
+<span class="pc bpc" id="L1393" title="1 of 2 branches missed.">        while (it.hasNext()) {</span>
+<span class="fc" id="L1394">            final String node = it.next();</span>
+
+<span class="pc bpc" id="L1396" title="1 of 2 branches missed.">            if (isGlobalSource(node)) {</span>
+                // we found a GlobalStore node group; those contain exactly two node: {sourceNode,processorNode}
+<span class="fc" id="L1398">                it.remove(); // remove sourceNode from group</span>
+<span class="fc" id="L1399">                final String processorNode = nodes.iterator().next(); // get remaining processorNode</span>
+
+<span class="fc" id="L1401">                description.addGlobalStore(new GlobalStore(</span>
+                    node,
+                    processorNode,
+<span class="fc" id="L1404">                    ((ProcessorNodeFactory&lt;?, ?, ?, ?&gt;) nodeFactories.get(processorNode)).stateStoreNames.iterator().next(),</span>
+<span class="fc" id="L1405">                    nodeToSourceTopics.get(node).get(0),</span>
+                    id
+                ));
+<span class="fc" id="L1408">                break;</span>
+            }
+<span class="nc" id="L1410">        }</span>
+<span class="fc" id="L1411">    }</span>
+
+    private boolean nodeGroupContainsGlobalSourceNode(final Set&lt;String&gt; allNodesOfGroups) {
+<span class="fc bfc" id="L1414" title="All 2 branches covered.">        for (final String node : allNodesOfGroups) {</span>
+<span class="fc bfc" id="L1415" title="All 2 branches covered.">            if (isGlobalSource(node)) {</span>
+<span class="fc" id="L1416">                return true;</span>
+            }
+<span class="fc" id="L1418">        }</span>
+<span class="fc" id="L1419">        return false;</span>
+    }
+
+    private static class NodeComparator implements Comparator&lt;TopologyDescription.Node&gt;, Serializable {
+
+        @Override
+        public int compare(final TopologyDescription.Node node1,
+                           final TopologyDescription.Node node2) {
+<span class="fc bfc" id="L1427" title="All 2 branches covered.">            if (node1.equals(node2)) {</span>
+<span class="fc" id="L1428">                return 0;</span>
+            }
+<span class="fc" id="L1430">            final int size1 = ((AbstractNode) node1).size;</span>
+<span class="fc" id="L1431">            final int size2 = ((AbstractNode) node2).size;</span>
+
+            // it is possible that two nodes have the same sub-tree size (think two nodes connected via state stores)
+            // in this case default to processor name string
+<span class="fc bfc" id="L1435" title="All 2 branches covered.">            if (size1 != size2) {</span>
+<span class="fc" id="L1436">                return size2 - size1;</span>
+            } else {
+<span class="fc" id="L1438">                return node1.name().compareTo(node2.name());</span>
+            }
+        }
+    }
+
+<span class="fc" id="L1443">    private final static NodeComparator NODE_COMPARATOR = new NodeComparator();</span>
+
+    private static void updateSize(final AbstractNode node,
+                                   final int delta) {
+<span class="fc" id="L1447">        node.size += delta;</span>
+
+<span class="fc bfc" id="L1449" title="All 2 branches covered.">        for (final TopologyDescription.Node predecessor : node.predecessors()) {</span>
+<span class="fc" id="L1450">            updateSize((AbstractNode) predecessor, delta);</span>
+<span class="fc" id="L1451">        }</span>
+<span class="fc" id="L1452">    }</span>
+
+    private void describeSubtopology(final TopologyDescription description,
+                                     final Integer subtopologyId,
+                                     final Set&lt;String&gt; nodeNames) {
+
+<span class="fc" id="L1458">        final Map&lt;String, AbstractNode&gt; nodesByName = new HashMap&lt;&gt;();</span>
+
+        // add all nodes
+<span class="fc bfc" id="L1461" title="All 2 branches covered.">        for (final String nodeName : nodeNames) {</span>
+<span class="fc" id="L1462">            nodesByName.put(nodeName, nodeFactories.get(nodeName).describe());</span>
+<span class="fc" id="L1463">        }</span>
+
+        // connect each node to its predecessors and successors
+<span class="fc bfc" id="L1466" title="All 2 branches covered.">        for (final AbstractNode node : nodesByName.values()) {</span>
+<span class="fc bfc" id="L1467" title="All 2 branches covered.">            for (final String predecessorName : nodeFactories.get(node.name()).predecessors) {</span>
+<span class="fc" id="L1468">                final AbstractNode predecessor = nodesByName.get(predecessorName);</span>
+<span class="fc" id="L1469">                node.addPredecessor(predecessor);</span>
+<span class="fc" id="L1470">                predecessor.addSuccessor(node);</span>
+<span class="fc" id="L1471">                updateSize(predecessor, node.size);</span>
+            }
+<span class="fc" id="L1473">        }</span>
+
+<span class="fc" id="L1475">        description.addSubtopology(new SubtopologyDescription(</span>
+<span class="fc" id="L1476">                subtopologyId,</span>
+<span class="fc" id="L1477">                new HashSet&lt;&gt;(nodesByName.values())));</span>
+<span class="fc" id="L1478">    }</span>
+
+    public final static class GlobalStore implements TopologyDescription.GlobalStore {
+        private final Source source;
+        private final Processor processor;
+        private final int id;
+
+        public GlobalStore(final String sourceName,
+                           final String processorName,
+                           final String storeName,
+                           final String topicName,
+<span class="fc" id="L1489">                           final int id) {</span>
+<span class="fc" id="L1490">            source = new Source(sourceName, Collections.singleton(topicName), null);</span>
+<span class="fc" id="L1491">            processor = new Processor(processorName, Collections.singleton(storeName));</span>
+<span class="fc" id="L1492">            source.successors.add(processor);</span>
+<span class="fc" id="L1493">            processor.predecessors.add(source);</span>
+<span class="fc" id="L1494">            this.id = id;</span>
+<span class="fc" id="L1495">        }</span>
+
+        @Override
+        public int id() {
+<span class="nc" id="L1499">            return id;</span>
+        }
+
+        @Override
+        public TopologyDescription.Source source() {
+<span class="nc" id="L1504">            return source;</span>
+        }
+
+        @Override
+        public TopologyDescription.Processor processor() {
+<span class="nc" id="L1509">            return processor;</span>
+        }
+
+        @Override
+        public String toString() {
+<span class="fc" id="L1514">            return &quot;Sub-topology: &quot; + id + &quot; for global store (will not generate tasks)\n&quot;</span>
+<span class="fc" id="L1515">                    + &quot;    &quot; + source.toString() + &quot;\n&quot;</span>
+<span class="fc" id="L1516">                    + &quot;    &quot; + processor.toString() + &quot;\n&quot;;</span>
+        }
+
+        @Override
+        public boolean equals(final Object o) {
+<span class="pc bpc" id="L1521" title="1 of 2 branches missed.">            if (this == o) {</span>
+<span class="fc" id="L1522">                return true;</span>
+            }
+<span class="nc bnc" id="L1524" title="All 4 branches missed.">            if (o == null || getClass() != o.getClass()) {</span>
+<span class="nc" id="L1525">                return false;</span>
+            }
+
+<span class="nc" id="L1528">            final GlobalStore that = (GlobalStore) o;</span>
+<span class="nc bnc" id="L1529" title="All 2 branches missed.">            return source.equals(that.source)</span>
+<span class="nc bnc" id="L1530" title="All 2 branches missed.">                &amp;&amp; processor.equals(that.processor);</span>
+        }
+
+        @Override
+        public int hashCode() {
+<span class="nc" id="L1535">            return Objects.hash(source, processor);</span>
+        }
+    }
+
+    public abstract static class AbstractNode implements TopologyDescription.Node {
+        final String name;
+<span class="fc" id="L1541">        final Set&lt;TopologyDescription.Node&gt; predecessors = new TreeSet&lt;&gt;(NODE_COMPARATOR);</span>
+<span class="fc" id="L1542">        final Set&lt;TopologyDescription.Node&gt; successors = new TreeSet&lt;&gt;(NODE_COMPARATOR);</span>
+
+        // size of the sub-topology rooted at this node, including the node itself
+        int size;
+
+<span class="fc" id="L1547">        AbstractNode(final String name) {</span>
+<span class="fc" id="L1548">            Objects.requireNonNull(name, &quot;name cannot be null&quot;);</span>
+<span class="fc" id="L1549">            this.name = name;</span>
+<span class="fc" id="L1550">            this.size = 1;</span>
+<span class="fc" id="L1551">        }</span>
+
+        @Override
+        public String name() {
+<span class="fc" id="L1555">            return name;</span>
+        }
+
+        @Override
+        public Set&lt;TopologyDescription.Node&gt; predecessors() {
+<span class="fc" id="L1560">            return Collections.unmodifiableSet(predecessors);</span>
+        }
+
+        @Override
+        public Set&lt;TopologyDescription.Node&gt; successors() {
+<span class="nc" id="L1565">            return Collections.unmodifiableSet(successors);</span>
+        }
+
+        public void addPredecessor(final TopologyDescription.Node predecessor) {
+<span class="fc" id="L1569">            predecessors.add(predecessor);</span>
+<span class="fc" id="L1570">        }</span>
+
+        public void addSuccessor(final TopologyDescription.Node successor) {
+<span class="fc" id="L1573">            successors.add(successor);</span>
+<span class="fc" id="L1574">        }</span>
+    }
+
+    public final static class Source extends AbstractNode implements TopologyDescription.Source {
+        private final Set&lt;String&gt; topics;
+        private final Pattern topicPattern;
+
+        public Source(final String name,
+                      final Set&lt;String&gt; topics,
+                      final Pattern pattern) {
+<span class="fc" id="L1584">            super(name);</span>
+<span class="pc bpc" id="L1585" title="3 of 4 branches missed.">            if (topics == null &amp;&amp; pattern == null) {</span>
+<span class="nc" id="L1586">                throw new IllegalArgumentException(&quot;Either topics or pattern must be not-null, but both are null.&quot;);</span>
+            }
+<span class="pc bpc" id="L1588" title="2 of 4 branches missed.">            if (topics != null &amp;&amp; pattern != null) {</span>
+<span class="nc" id="L1589">                throw new IllegalArgumentException(&quot;Either topics or pattern must be null, but both are not null.&quot;);</span>
+            }
+
+<span class="fc" id="L1592">            this.topics = topics;</span>
+<span class="fc" id="L1593">            this.topicPattern = pattern;</span>
+<span class="fc" id="L1594">        }</span>
+
+        @Override
+        public Set&lt;String&gt; topicSet() {
+<span class="nc" id="L1598">            return topics;</span>
+        }
+
+        @Override
+        public Pattern topicPattern() {
+<span class="nc" id="L1603">            return topicPattern;</span>
+        }
+
+        @Override
+        public void addPredecessor(final TopologyDescription.Node predecessor) {
+<span class="nc" id="L1608">            throw new UnsupportedOperationException(&quot;Sources don't have predecessors.&quot;);</span>
+        }
+
+        @Override
+        public String toString() {
+<span class="pc bpc" id="L1613" title="1 of 2 branches missed.">            final String topicsString = topics == null ? topicPattern.toString() : topics.toString();</span>
+
+<span class="fc" id="L1615">            return &quot;Source: &quot; + name + &quot; (topics: &quot; + topicsString + &quot;)\n      --&gt; &quot; + nodeNames(successors);</span>
+        }
+
+        @Override
+        public boolean equals(final Object o) {
+<span class="fc bfc" id="L1620" title="All 2 branches covered.">            if (this == o) {</span>
+<span class="fc" id="L1621">                return true;</span>
+            }
+<span class="pc bpc" id="L1623" title="1 of 4 branches missed.">            if (o == null || getClass() != o.getClass()) {</span>
+<span class="fc" id="L1624">                return false;</span>
+            }
+
+<span class="fc" id="L1627">            final Source source = (Source) o;</span>
+            // omit successor to avoid infinite loops
+<span class="pc bpc" id="L1629" title="1 of 2 branches missed.">            return name.equals(source.name)</span>
+<span class="nc bnc" id="L1630" title="All 6 branches missed.">                &amp;&amp; Objects.equals(topics, source.topics)</span>
+                &amp;&amp; (topicPattern == null ?
+                        source.topicPattern == null :
+<span class="pc bnc" id="L1633" title="All 2 branches missed.">                        topicPattern.pattern().equals(source.topicPattern.pattern()));</span>
+        }
+
+        @Override
+        public int hashCode() {
+            // omit successor as it might change and alter the hash code
+<span class="fc" id="L1639">            return Objects.hash(name, topics, topicPattern);</span>
+        }
+    }
+
+    public final static class Processor extends AbstractNode implements TopologyDescription.Processor {
+        private final Set&lt;String&gt; stores;
+
+        public Processor(final String name,
+                         final Set&lt;String&gt; stores) {
+<span class="fc" id="L1648">            super(name);</span>
+<span class="fc" id="L1649">            this.stores = stores;</span>
+<span class="fc" id="L1650">        }</span>
+
+        @Override
+        public Set&lt;String&gt; stores() {
+<span class="nc" id="L1654">            return Collections.unmodifiableSet(stores);</span>
+        }
+
+        @Override
+        public String toString() {
+<span class="fc" id="L1659">            return &quot;Processor: &quot; + name + &quot; (stores: &quot; + stores + &quot;)\n      --&gt; &quot;</span>
+<span class="fc" id="L1660">                + nodeNames(successors) + &quot;\n      &lt;-- &quot; + nodeNames(predecessors);</span>
+        }
+
+        @Override
+        public boolean equals(final Object o) {
+<span class="fc bfc" id="L1665" title="All 2 branches covered.">            if (this == o) {</span>
+<span class="fc" id="L1666">                return true;</span>
+            }
+<span class="pc bpc" id="L1668" title="1 of 4 branches missed.">            if (o == null || getClass() != o.getClass()) {</span>
+<span class="fc" id="L1669">                return false;</span>
+            }
+
+<span class="fc" id="L1672">            final Processor processor = (Processor) o;</span>
+            // omit successor to avoid infinite loops
+<span class="pc bpc" id="L1674" title="1 of 2 branches missed.">            return name.equals(processor.name)</span>
+<span class="nc bnc" id="L1675" title="All 2 branches missed.">                &amp;&amp; stores.equals(processor.stores)</span>
+<span class="pc bnc" id="L1676" title="All 2 branches missed.">                &amp;&amp; predecessors.equals(processor.predecessors);</span>
+        }
+
+        @Override
+        public int hashCode() {
+            // omit successor as it might change and alter the hash code
+<span class="fc" id="L1682">            return Objects.hash(name, stores);</span>
+        }
+    }
+
+    public final static class Sink&lt;K, V&gt; extends AbstractNode implements TopologyDescription.Sink {
+        private final TopicNameExtractor&lt;K, V&gt; topicNameExtractor;
+        public Sink(final String name,
+                    final TopicNameExtractor&lt;K, V&gt; topicNameExtractor) {
+<span class="fc" id="L1690">            super(name);</span>
+<span class="fc" id="L1691">            this.topicNameExtractor = topicNameExtractor;</span>
+<span class="fc" id="L1692">        }</span>
+
+        public Sink(final String name,
+                    final String topic) {
+<span class="nc" id="L1696">            super(name);</span>
+<span class="nc" id="L1697">            this.topicNameExtractor = new StaticTopicNameExtractor&lt;&gt;(topic);</span>
+<span class="nc" id="L1698">        }</span>
+
+        @Override
+        public String topic() {
+<span class="pc bpc" id="L1702" title="1 of 2 branches missed.">            if (topicNameExtractor instanceof StaticTopicNameExtractor) {</span>
+<span class="fc" id="L1703">                return ((StaticTopicNameExtractor&lt;K, V&gt;) topicNameExtractor).topicName;</span>
+            } else {
+<span class="nc" id="L1705">                return null;</span>
+            }
+        }
+
+        @Override
+        public TopicNameExtractor&lt;K, V&gt; topicNameExtractor() {
+<span class="nc bnc" id="L1711" title="All 2 branches missed.">            if (topicNameExtractor instanceof StaticTopicNameExtractor) {</span>
+<span class="nc" id="L1712">                return null;</span>
+            } else {
+<span class="nc" id="L1714">                return topicNameExtractor;</span>
+            }
+        }
+
+        @Override
+        public void addSuccessor(final TopologyDescription.Node successor) {
+<span class="nc" id="L1720">            throw new UnsupportedOperationException(&quot;Sinks don't have successors.&quot;);</span>
+        }
+
+        @Override
+        public String toString() {
+<span class="pc bpc" id="L1725" title="1 of 2 branches missed.">            if (topicNameExtractor instanceof StaticTopicNameExtractor) {</span>
+<span class="fc" id="L1726">                return &quot;Sink: &quot; + name + &quot; (topic: &quot; + topic() + &quot;)\n      &lt;-- &quot; + nodeNames(predecessors);</span>
+            }
+<span class="nc" id="L1728">            return &quot;Sink: &quot; + name + &quot; (extractor class: &quot; + topicNameExtractor + &quot;)\n      &lt;-- &quot;</span>
+<span class="nc" id="L1729">                + nodeNames(predecessors);</span>
+        }
+
+        @SuppressWarnings(&quot;unchecked&quot;)
+        @Override
+        public boolean equals(final Object o) {
+<span class="fc bfc" id="L1735" title="All 2 branches covered.">            if (this == o) {</span>
+<span class="fc" id="L1736">                return true;</span>
+            }
+<span class="pc bpc" id="L1738" title="1 of 4 branches missed.">            if (o == null || getClass() != o.getClass()) {</span>
+<span class="fc" id="L1739">                return false;</span>
+            }
+
+<span class="fc" id="L1742">            final Sink&lt;K, V&gt; sink = (Sink&lt;K, V&gt;) o;</span>
+<span class="pc bpc" id="L1743" title="1 of 2 branches missed.">            return name.equals(sink.name)</span>
+<span class="nc bnc" id="L1744" title="All 2 branches missed.">                &amp;&amp; topicNameExtractor.equals(sink.topicNameExtractor)</span>
+<span class="pc bnc" id="L1745" title="All 2 branches missed.">                &amp;&amp; predecessors.equals(sink.predecessors);</span>
+        }
+
+        @Override
+        public int hashCode() {
+            // omit predecessors as it might change and alter the hash code
+<span class="fc" id="L1751">            return Objects.hash(name, topicNameExtractor);</span>
+        }
+    }
+
+    public final static class SubtopologyDescription implements TopologyDescription.Subtopology {
+        private final int id;
+        private final Set&lt;TopologyDescription.Node&gt; nodes;
+
+<span class="fc" id="L1759">        public SubtopologyDescription(final int id, final Set&lt;TopologyDescription.Node&gt; nodes) {</span>
+<span class="fc" id="L1760">            this.id = id;</span>
+<span class="fc" id="L1761">            this.nodes = new TreeSet&lt;&gt;(NODE_COMPARATOR);</span>
+<span class="fc" id="L1762">            this.nodes.addAll(nodes);</span>
+<span class="fc" id="L1763">        }</span>
+
+        @Override
+        public int id() {
+<span class="fc" id="L1767">            return id;</span>
+        }
+
+        @Override
+        public Set&lt;TopologyDescription.Node&gt; nodes() {
+<span class="nc" id="L1772">            return Collections.unmodifiableSet(nodes);</span>
+        }
+
+        // visible for testing
+        Iterator&lt;TopologyDescription.Node&gt; nodesInOrder() {
+<span class="nc" id="L1777">            return nodes.iterator();</span>
+        }
+
+        @Override
+        public String toString() {
+<span class="fc" id="L1782">            return &quot;Sub-topology: &quot; + id + &quot;\n&quot; + nodesAsString() + &quot;\n&quot;;</span>
+        }
+
+        private String nodesAsString() {
+<span class="fc" id="L1786">            final StringBuilder sb = new StringBuilder();</span>
+<span class="fc bfc" id="L1787" title="All 2 branches covered.">            for (final TopologyDescription.Node node : nodes) {</span>
+<span class="fc" id="L1788">                sb.append(&quot;    &quot;);</span>
+<span class="fc" id="L1789">                sb.append(node);</span>
+<span class="fc" id="L1790">                sb.append('\n');</span>
+<span class="fc" id="L1791">            }</span>
+<span class="fc" id="L1792">            return sb.toString();</span>
+        }
+
+        @Override
+        public boolean equals(final Object o) {
+<span class="fc bfc" id="L1797" title="All 2 branches covered.">            if (this == o) {</span>
+<span class="fc" id="L1798">                return true;</span>
+            }
+<span class="pc bpc" id="L1800" title="2 of 4 branches missed.">            if (o == null || getClass() != o.getClass()) {</span>
+<span class="nc" id="L1801">                return false;</span>
+            }
+
+<span class="fc" id="L1804">            final SubtopologyDescription that = (SubtopologyDescription) o;</span>
+<span class="pc bpc" id="L1805" title="1 of 2 branches missed.">            return id == that.id</span>
+<span class="pc bnc" id="L1806" title="All 2 branches missed.">                &amp;&amp; nodes.equals(that.nodes);</span>
+        }
+
+        @Override
+        public int hashCode() {
+<span class="nc" id="L1811">            return Objects.hash(id, nodes);</span>
+        }
+    }
+
+    public static class TopicsInfo {
+        public final Set&lt;String&gt; sinkTopics;
+        public final Set&lt;String&gt; sourceTopics;
+        public final Map&lt;String, InternalTopicConfig&gt; stateChangelogTopics;
+        public final Map&lt;String, InternalTopicConfig&gt; repartitionSourceTopics;
+
+        TopicsInfo(final Set&lt;String&gt; sinkTopics,
+                   final Set&lt;String&gt; sourceTopics,
+                   final Map&lt;String, InternalTopicConfig&gt; repartitionSourceTopics,
+<span class="fc" id="L1824">                   final Map&lt;String, InternalTopicConfig&gt; stateChangelogTopics) {</span>
+<span class="fc" id="L1825">            this.sinkTopics = sinkTopics;</span>
+<span class="fc" id="L1826">            this.sourceTopics = sourceTopics;</span>
+<span class="fc" id="L1827">            this.stateChangelogTopics = stateChangelogTopics;</span>
+<span class="fc" id="L1828">            this.repartitionSourceTopics = repartitionSourceTopics;</span>
+<span class="fc" id="L1829">        }</span>
+
+        /**
+         * Returns the config for any changelogs that must be prepared for this topic group, ie excluding any source
+         * topics that are reused as a changelog
+         */
+        public Set&lt;InternalTopicConfig&gt; nonSourceChangelogTopics() {
+<span class="fc" id="L1836">            final Set&lt;InternalTopicConfig&gt; topicConfigs = new HashSet&lt;&gt;();</span>
+<span class="fc bfc" id="L1837" title="All 2 branches covered.">            for (final Map.Entry&lt;String, InternalTopicConfig&gt; changelogTopicEntry : stateChangelogTopics.entrySet()) {</span>
+<span class="pc bpc" id="L1838" title="1 of 2 branches missed.">                if (!sourceTopics.contains(changelogTopicEntry.getKey())) {</span>
+<span class="fc" id="L1839">                    topicConfigs.add(changelogTopicEntry.getValue());</span>
+                }
+<span class="fc" id="L1841">            }</span>
+<span class="fc" id="L1842">            return topicConfigs;</span>
+        }
+
+        /**
+         * Returns the topic names for any optimized source changelogs
+         */
+        public Set&lt;String&gt; sourceTopicChangelogs() {
+<span class="fc" id="L1849">            return sourceTopics.stream().filter(stateChangelogTopics::containsKey).collect(Collectors.toSet());</span>
+        }
+
+        @Override
+        public boolean equals(final Object o) {
+<span class="nc bnc" id="L1854" title="All 2 branches missed.">            if (o instanceof TopicsInfo) {</span>
+<span class="nc" id="L1855">                final TopicsInfo other = (TopicsInfo) o;</span>
+<span class="nc bnc" id="L1856" title="All 4 branches missed.">                return other.sourceTopics.equals(sourceTopics) &amp;&amp; other.stateChangelogTopics.equals(stateChangelogTopics);</span>
+            } else {
+<span class="nc" id="L1858">                return false;</span>
+            }
+        }
+
+        @Override
+        public int hashCode() {
+<span class="nc" id="L1864">            final long n = ((long) sourceTopics.hashCode() &lt;&lt; 32) | (long) stateChangelogTopics.hashCode();</span>
+<span class="nc" id="L1865">            return (int) (n % 0xFFFFFFFFL);</span>
+        }
+
+        @Override
+        public String toString() {
+<span class="nc" id="L1870">            return &quot;TopicsInfo{&quot; +</span>
+                &quot;sinkTopics=&quot; + sinkTopics +
+                &quot;, sourceTopics=&quot; + sourceTopics +
+                &quot;, repartitionSourceTopics=&quot; + repartitionSourceTopics +
+                &quot;, stateChangelogTopics=&quot; + stateChangelogTopics +
+                '}';
+        }
+    }
+
+    private static class GlobalStoreComparator implements Comparator&lt;TopologyDescription.GlobalStore&gt;, Serializable {
+        @Override
+        public int compare(final TopologyDescription.GlobalStore globalStore1,
+                           final TopologyDescription.GlobalStore globalStore2) {
+<span class="pc bpc" id="L1883" title="1 of 2 branches missed.">            if (globalStore1.equals(globalStore2)) {</span>
+<span class="fc" id="L1884">                return 0;</span>
+            }
+<span class="nc" id="L1886">            return globalStore1.id() - globalStore2.id();</span>
+        }
+    }
+
+<span class="fc" id="L1890">    private final static GlobalStoreComparator GLOBALSTORE_COMPARATOR = new GlobalStoreComparator();</span>
+
+    private static class SubtopologyComparator implements Comparator&lt;TopologyDescription.Subtopology&gt;, Serializable {
+        @Override
+        public int compare(final TopologyDescription.Subtopology subtopology1,
+                           final TopologyDescription.Subtopology subtopology2) {
+<span class="fc bfc" id="L1896" title="All 2 branches covered.">            if (subtopology1.equals(subtopology2)) {</span>
+<span class="fc" id="L1897">                return 0;</span>
+            }
+<span class="fc" id="L1899">            return subtopology1.id() - subtopology2.id();</span>
+        }
+    }
+
+<span class="fc" id="L1903">    private final static SubtopologyComparator SUBTOPOLOGY_COMPARATOR = new SubtopologyComparator();</span>
+
+<span class="fc" id="L1905">    public final static class TopologyDescription implements org.apache.kafka.streams.TopologyDescription {</span>
+<span class="fc" id="L1906">        private final TreeSet&lt;TopologyDescription.Subtopology&gt; subtopologies = new TreeSet&lt;&gt;(SUBTOPOLOGY_COMPARATOR);</span>
+<span class="fc" id="L1907">        private final TreeSet&lt;TopologyDescription.GlobalStore&gt; globalStores = new TreeSet&lt;&gt;(GLOBALSTORE_COMPARATOR);</span>
+
+        public void addSubtopology(final TopologyDescription.Subtopology subtopology) {
+<span class="fc" id="L1910">            subtopologies.add(subtopology);</span>
+<span class="fc" id="L1911">        }</span>
+
+        public void addGlobalStore(final TopologyDescription.GlobalStore globalStore) {
+<span class="fc" id="L1914">            globalStores.add(globalStore);</span>
+<span class="fc" id="L1915">        }</span>
+
+        @Override
+        public Set&lt;TopologyDescription.Subtopology&gt; subtopologies() {
+<span class="nc" id="L1919">            return Collections.unmodifiableSet(subtopologies);</span>
+        }
+
+        @Override
+        public Set&lt;TopologyDescription.GlobalStore&gt; globalStores() {
+<span class="nc" id="L1924">            return Collections.unmodifiableSet(globalStores);</span>
+        }
+
+        @Override
+        public String toString() {
+<span class="fc" id="L1929">            final StringBuilder sb = new StringBuilder();</span>
+<span class="fc" id="L1930">            sb.append(&quot;Topologies:\n &quot;);</span>
+<span class="fc" id="L1931">            final TopologyDescription.Subtopology[] sortedSubtopologies =</span>
+<span class="fc" id="L1932">                subtopologies.descendingSet().toArray(new TopologyDescription.Subtopology[0]);</span>
+<span class="fc" id="L1933">            final TopologyDescription.GlobalStore[] sortedGlobalStores =</span>
+<span class="fc" id="L1934">                globalStores.descendingSet().toArray(new GlobalStore[0]);</span>
+<span class="fc" id="L1935">            int expectedId = 0;</span>
+<span class="fc" id="L1936">            int subtopologiesIndex = sortedSubtopologies.length - 1;</span>
+<span class="fc" id="L1937">            int globalStoresIndex = sortedGlobalStores.length - 1;</span>
+<span class="pc bpc" id="L1938" title="1 of 4 branches missed.">            while (subtopologiesIndex != -1 &amp;&amp; globalStoresIndex != -1) {</span>
+<span class="fc" id="L1939">                sb.append(&quot;  &quot;);</span>
+<span class="fc" id="L1940">                final TopologyDescription.Subtopology subtopology = sortedSubtopologies[subtopologiesIndex];</span>
+<span class="fc" id="L1941">                final TopologyDescription.GlobalStore globalStore = sortedGlobalStores[globalStoresIndex];</span>
+<span class="pc bpc" id="L1942" title="1 of 2 branches missed.">                if (subtopology.id() == expectedId) {</span>
+<span class="nc" id="L1943">                    sb.append(subtopology);</span>
+<span class="nc" id="L1944">                    subtopologiesIndex--;</span>
+                } else {
+<span class="fc" id="L1946">                    sb.append(globalStore);</span>
+<span class="fc" id="L1947">                    globalStoresIndex--;</span>
+                }
+<span class="fc" id="L1949">                expectedId++;</span>
+<span class="fc" id="L1950">            }</span>
+<span class="fc bfc" id="L1951" title="All 2 branches covered.">            while (subtopologiesIndex != -1) {</span>
+<span class="fc" id="L1952">                final TopologyDescription.Subtopology subtopology = sortedSubtopologies[subtopologiesIndex];</span>
+<span class="fc" id="L1953">                sb.append(&quot;  &quot;);</span>
+<span class="fc" id="L1954">                sb.append(subtopology);</span>
+<span class="fc" id="L1955">                subtopologiesIndex--;</span>
+<span class="fc" id="L1956">            }</span>
+<span class="pc bpc" id="L1957" title="1 of 2 branches missed.">            while (globalStoresIndex != -1) {</span>
+<span class="nc" id="L1958">                final TopologyDescription.GlobalStore globalStore = sortedGlobalStores[globalStoresIndex];</span>
+<span class="nc" id="L1959">                sb.append(&quot;  &quot;);</span>
+<span class="nc" id="L1960">                sb.append(globalStore);</span>
+<span class="nc" id="L1961">                globalStoresIndex--;</span>
+<span class="nc" id="L1962">            }</span>
+<span class="fc" id="L1963">            return sb.toString();</span>
+        }
+
+        @Override
+        public boolean equals(final Object o) {
+<span class="nc bnc" id="L1968" title="All 2 branches missed.">            if (this == o) {</span>
+<span class="nc" id="L1969">                return true;</span>
+            }
+<span class="nc bnc" id="L1971" title="All 4 branches missed.">            if (o == null || getClass() != o.getClass()) {</span>
+<span class="nc" id="L1972">                return false;</span>
+            }
+
+<span class="nc" id="L1975">            final TopologyDescription that = (TopologyDescription) o;</span>
+<span class="nc bnc" id="L1976" title="All 2 branches missed.">            return subtopologies.equals(that.subtopologies)</span>
+<span class="nc bnc" id="L1977" title="All 2 branches missed.">                &amp;&amp; globalStores.equals(that.globalStores);</span>
+        }
+
+        @Override
+        public int hashCode() {
+<span class="nc" id="L1982">            return Objects.hash(subtopologies, globalStores);</span>
+        }
+
+    }
+
+    private static String nodeNames(final Set&lt;TopologyDescription.Node&gt; nodes) {
+<span class="fc" id="L1988">        final StringBuilder sb = new StringBuilder();</span>
+<span class="fc bfc" id="L1989" title="All 2 branches covered.">        if (!nodes.isEmpty()) {</span>
+<span class="fc bfc" id="L1990" title="All 2 branches covered.">            for (final TopologyDescription.Node n : nodes) {</span>
+<span class="fc" id="L1991">                sb.append(n.name());</span>
+<span class="fc" id="L1992">                sb.append(&quot;, &quot;);</span>
+<span class="fc" id="L1993">            }</span>
+<span class="fc" id="L1994">            sb.deleteCharAt(sb.length() - 1);</span>
+<span class="fc" id="L1995">            sb.deleteCharAt(sb.length() - 1);</span>
+        } else {
+<span class="fc" id="L1997">            return &quot;none&quot;;</span>
+        }
+<span class="fc" id="L1999">        return sb.toString();</span>
+    }
+
+    private Set&lt;String&gt; subscriptionUpdates() {
+<span class="nc" id="L2003">        return Collections.unmodifiableSet(subscriptionUpdates);</span>
+    }
+
+    private boolean hasSubscriptionUpdates() {
+<span class="nc bnc" id="L2007" title="All 2 branches missed.">        return !subscriptionUpdates.isEmpty();</span>
+    }
+
+    synchronized void addSubscribedTopicsFromAssignment(final List&lt;TopicPartition&gt; partitions, final String logPrefix) {
+<span class="pc bpc" id="L2011" title="1 of 2 branches missed.">        if (usesPatternSubscription()) {</span>
+<span class="nc" id="L2012">            final Set&lt;String&gt; assignedTopics = new HashSet&lt;&gt;();</span>
+<span class="nc bnc" id="L2013" title="All 2 branches missed.">            for (final TopicPartition topicPartition : partitions) {</span>
+<span class="nc" id="L2014">                assignedTopics.add(topicPartition.topic());</span>
+<span class="nc" id="L2015">            }</span>
+
+<span class="nc" id="L2017">            final Collection&lt;String&gt; existingTopics = subscriptionUpdates();</span>
+
+<span class="nc bnc" id="L2019" title="All 2 branches missed.">            if  (!existingTopics.equals(assignedTopics)) {</span>
+<span class="nc" id="L2020">                assignedTopics.addAll(existingTopics);</span>
+<span class="nc" id="L2021">                updateSubscribedTopics(assignedTopics, logPrefix);</span>
+            }
+        }
+<span class="fc" id="L2024">    }</span>
+
+    synchronized void addSubscribedTopicsFromMetadata(final Set&lt;String&gt; topics, final String logPrefix) {
+<span class="pc bpc" id="L2027" title="3 of 4 branches missed.">        if (usesPatternSubscription() &amp;&amp; !subscriptionUpdates().equals(topics)) {</span>
+<span class="nc" id="L2028">            updateSubscribedTopics(topics, logPrefix);</span>
+        }
+<span class="fc" id="L2030">    }</span>
+
+    private void updateSubscribedTopics(final Set&lt;String&gt; topics, final String logPrefix) {
+<span class="nc" id="L2033">        subscriptionUpdates.clear();</span>
+<span class="nc" id="L2034">        subscriptionUpdates.addAll(topics);</span>
+
+<span class="nc" id="L2036">        log.debug(&quot;{}found {} topics possibly matching subscription&quot;, logPrefix, topics.size());</span>
+
+<span class="nc" id="L2038">        setRegexMatchedTopicsToSourceNodes();</span>
+<span class="nc" id="L2039">        setRegexMatchedTopicToStateStore();</span>
+<span class="nc" id="L2040">    }</span>
+
+    public synchronized List&lt;String&gt; fullSourceTopicNames() {
+<span class="nc" id="L2043">        return maybeDecorateInternalSourceTopics(sourceTopicNames);</span>
+    }
+
+    public boolean hasNamedTopologies() {
+        // TODO KAFKA-12648: covered by Pt. 2
+<span class="fc" id="L2048">        return false;</span>
+    }
+
+    // following functions are for test only
+    public synchronized Set&lt;String&gt; sourceTopicNames() {
+<span class="fc" id="L2053">        return sourceTopicNames;</span>
+    }
+
+    public synchronized Map&lt;String, StateStoreFactory&lt;?&gt;&gt; stateStores() {
+<span class="nc" id="L2057">        return stateFactories;</span>
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

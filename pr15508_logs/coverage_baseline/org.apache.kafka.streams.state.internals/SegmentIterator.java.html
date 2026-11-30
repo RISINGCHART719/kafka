@@ -1,0 +1,115 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>SegmentIterator.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">streams</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.streams.state.internals</a> &gt; <span class="el_source">SegmentIterator.java</span></div><h1>SegmentIterator.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.streams.state.internals;
+
+import org.apache.kafka.common.utils.Bytes;
+import org.apache.kafka.streams.KeyValue;
+import org.apache.kafka.streams.errors.InvalidStateStoreException;
+import org.apache.kafka.streams.state.KeyValueIterator;
+
+import java.util.Iterator;
+import java.util.NoSuchElementException;
+
+/**
+ * Iterate over multiple KeyValueSegments
+ */
+class SegmentIterator&lt;S extends Segment&gt; implements KeyValueIterator&lt;Bytes, byte[]&gt; {
+
+    private final Bytes from;
+    private final Bytes to;
+    private final boolean forward;
+    protected final Iterator&lt;S&gt; segments;
+    protected final HasNextCondition hasNextCondition;
+
+    private S currentSegment;
+    KeyValueIterator&lt;Bytes, byte[]&gt; currentIterator;
+
+    SegmentIterator(final Iterator&lt;S&gt; segments,
+                    final HasNextCondition hasNextCondition,
+                    final Bytes from,
+                    final Bytes to,
+<span class="fc" id="L45">                    final boolean forward) {</span>
+<span class="fc" id="L46">        this.segments = segments;</span>
+<span class="fc" id="L47">        this.hasNextCondition = hasNextCondition;</span>
+<span class="fc" id="L48">        this.from = from;</span>
+<span class="fc" id="L49">        this.to = to;</span>
+<span class="fc" id="L50">        this.forward = forward;</span>
+<span class="fc" id="L51">    }</span>
+
+    @Override
+    public void close() {
+<span class="fc bfc" id="L55" title="All 2 branches covered.">        if (currentIterator != null) {</span>
+<span class="fc" id="L56">            currentIterator.close();</span>
+<span class="fc" id="L57">            currentIterator = null;</span>
+        }
+<span class="fc" id="L59">    }</span>
+
+    @Override
+    public Bytes peekNextKey() {
+<span class="pc bpc" id="L63" title="1 of 2 branches missed.">        if (!hasNext()) {</span>
+<span class="nc" id="L64">            throw new NoSuchElementException();</span>
+        }
+<span class="fc" id="L66">        return currentIterator.peekNextKey();</span>
+    }
+
+    @Override
+    public boolean hasNext() {
+<span class="fc" id="L71">        boolean hasNext = false;</span>
+<span class="pc bpc" id="L72" title="1 of 6 branches missed.">        while ((currentIterator == null || !(hasNext = hasNextConditionHasNext()) || !currentSegment.isOpen())</span>
+<span class="fc bfc" id="L73" title="All 2 branches covered.">            &amp;&amp; segments.hasNext()) {</span>
+<span class="fc" id="L74">            close();</span>
+<span class="fc" id="L75">            currentSegment = segments.next();</span>
+            try {
+<span class="pc bpc" id="L77" title="1 of 4 branches missed.">                if (from == null || to == null) {</span>
+<span class="fc bfc" id="L78" title="All 2 branches covered.">                    if (forward) {</span>
+<span class="fc" id="L79">                        currentIterator = currentSegment.all();</span>
+                    } else {
+<span class="fc" id="L81">                        currentIterator = currentSegment.reverseAll();</span>
+                    }
+                } else {
+<span class="fc bfc" id="L84" title="All 2 branches covered.">                    if (forward) {</span>
+<span class="fc" id="L85">                        currentIterator = currentSegment.range(from, to);</span>
+                    } else {
+<span class="fc" id="L87">                        currentIterator = currentSegment.reverseRange(from, to);</span>
+                    }
+                }
+<span class="fc" id="L90">            } catch (final InvalidStateStoreException e) {</span>
+                // segment may have been closed so we ignore it.
+<span class="fc" id="L92">            }</span>
+        }
+<span class="fc bfc" id="L94" title="All 4 branches covered.">        return currentIterator != null &amp;&amp; hasNext;</span>
+    }
+
+    private boolean hasNextConditionHasNext() {
+<span class="fc" id="L98">        boolean hasNext = false;</span>
+        try {
+<span class="fc" id="L100">            hasNext = hasNextCondition.hasNext(currentIterator);</span>
+<span class="fc" id="L101">        } catch (final InvalidStateStoreException e) {</span>
+            //already closed so ignore
+<span class="fc" id="L103">        }</span>
+<span class="fc" id="L104">        return hasNext;</span>
+    }
+
+    @Override
+    public KeyValue&lt;Bytes, byte[]&gt; next() {
+<span class="pc bpc" id="L109" title="1 of 2 branches missed.">        if (!hasNext()) {</span>
+<span class="nc" id="L110">            throw new NoSuchElementException();</span>
+        }
+<span class="fc" id="L112">        return currentIterator.next();</span>
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

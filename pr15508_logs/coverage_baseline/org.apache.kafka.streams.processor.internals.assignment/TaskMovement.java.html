@@ -1,0 +1,239 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>TaskMovement.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">streams</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.streams.processor.internals.assignment</a> &gt; <span class="el_source">TaskMovement.java</span></div><h1>TaskMovement.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.streams.processor.internals.assignment;
+
+import org.apache.kafka.streams.processor.TaskId;
+
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.Map;
+import java.util.PriorityQueue;
+import java.util.Queue;
+import java.util.Set;
+import java.util.SortedSet;
+import java.util.TreeSet;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BiFunction;
+
+import static java.util.Arrays.asList;
+import static java.util.Objects.requireNonNull;
+
+final class TaskMovement {
+    private final TaskId task;
+    private final UUID destination;
+    private final SortedSet&lt;UUID&gt; caughtUpClients;
+
+<span class="nc" id="L41">    private TaskMovement(final TaskId task, final UUID destination, final SortedSet&lt;UUID&gt; caughtUpClients) {</span>
+<span class="nc" id="L42">        this.task = task;</span>
+<span class="nc" id="L43">        this.destination = destination;</span>
+<span class="nc" id="L44">        this.caughtUpClients = caughtUpClients;</span>
+
+<span class="nc bnc" id="L46" title="All 4 branches missed.">        if (caughtUpClients == null || caughtUpClients.isEmpty()) {</span>
+<span class="nc" id="L47">            throw new IllegalStateException(&quot;Should not attempt to move a task if no caught up clients exist&quot;);</span>
+        }
+<span class="nc" id="L49">    }</span>
+
+    private TaskId task() {
+<span class="nc" id="L52">        return task;</span>
+    }
+
+    private int numCaughtUpClients() {
+<span class="nc" id="L56">        return caughtUpClients.size();</span>
+    }
+
+    private static boolean taskIsNotCaughtUpOnClientAndOtherCaughtUpClientsExist(final TaskId task,
+                                                                                 final UUID client,
+                                                                                 final Map&lt;TaskId, SortedSet&lt;UUID&gt;&gt; tasksToCaughtUpClients) {
+<span class="pc bpc" id="L62" title="1 of 2 branches missed.">        return !taskIsCaughtUpOnClientOrNoCaughtUpClientsExist(task, client, tasksToCaughtUpClients);</span>
+    }
+
+    private static boolean taskIsCaughtUpOnClientOrNoCaughtUpClientsExist(final TaskId task,
+                                                                          final UUID client,
+                                                                          final Map&lt;TaskId, SortedSet&lt;UUID&gt;&gt; tasksToCaughtUpClients) {
+<span class="fc" id="L68">        final Set&lt;UUID&gt; caughtUpClients = requireNonNull(tasksToCaughtUpClients.get(task), &quot;uninitialized set&quot;);</span>
+<span class="pc bpc" id="L69" title="2 of 4 branches missed.">        return caughtUpClients.isEmpty() || caughtUpClients.contains(client);</span>
+    }
+
+    static int assignActiveTaskMovements(final Map&lt;TaskId, SortedSet&lt;UUID&gt;&gt; tasksToCaughtUpClients,
+                                         final Map&lt;UUID, ClientState&gt; clientStates,
+                                         final Map&lt;UUID, Set&lt;TaskId&gt;&gt; warmups,
+                                         final AtomicInteger remainingWarmupReplicas) {
+<span class="fc" id="L76">        final BiFunction&lt;UUID, TaskId, Boolean&gt; caughtUpPredicate =</span>
+<span class="nc" id="L77">            (client, task) -&gt; taskIsCaughtUpOnClientOrNoCaughtUpClientsExist(task, client, tasksToCaughtUpClients);</span>
+
+<span class="fc" id="L79">        final ConstrainedPrioritySet caughtUpClientsByTaskLoad = new ConstrainedPrioritySet(</span>
+            caughtUpPredicate,
+<span class="nc" id="L81">            client -&gt; clientStates.get(client).assignedTaskLoad()</span>
+        );
+
+<span class="fc" id="L84">        final Queue&lt;TaskMovement&gt; taskMovements = new PriorityQueue&lt;&gt;(</span>
+<span class="fc" id="L85">            Comparator.comparing(TaskMovement::numCaughtUpClients).thenComparing(TaskMovement::task)</span>
+        );
+
+<span class="fc bfc" id="L88" title="All 2 branches covered.">        for (final Map.Entry&lt;UUID, ClientState&gt; clientStateEntry : clientStates.entrySet()) {</span>
+<span class="fc" id="L89">            final UUID client = clientStateEntry.getKey();</span>
+<span class="fc" id="L90">            final ClientState state = clientStateEntry.getValue();</span>
+<span class="fc bfc" id="L91" title="All 2 branches covered.">            for (final TaskId task : state.activeTasks()) {</span>
+                // if the desired client is not caught up, and there is another client that _is_ caught up, then
+                // we schedule a movement, so we can move the active task to the caught-up client. We'll try to
+                // assign a warm-up to the desired client so that we can move it later on.
+<span class="pc bpc" id="L95" title="1 of 2 branches missed.">                if (taskIsNotCaughtUpOnClientAndOtherCaughtUpClientsExist(task, client, tasksToCaughtUpClients)) {</span>
+<span class="nc" id="L96">                    taskMovements.add(new TaskMovement(task, client, tasksToCaughtUpClients.get(task)));</span>
+                }
+<span class="fc" id="L98">            }</span>
+<span class="fc" id="L99">            caughtUpClientsByTaskLoad.offer(client);</span>
+<span class="fc" id="L100">        }</span>
+
+<span class="fc" id="L102">        final int movementsNeeded = taskMovements.size();</span>
+
+<span class="pc bpc" id="L104" title="1 of 2 branches missed.">        for (final TaskMovement movement : taskMovements) {</span>
+<span class="nc" id="L105">            final UUID standbySourceClient = caughtUpClientsByTaskLoad.poll(</span>
+                movement.task,
+<span class="nc" id="L107">                c -&gt; clientStates.get(c).hasStandbyTask(movement.task)</span>
+            );
+<span class="nc bnc" id="L109" title="All 2 branches missed.">            if (standbySourceClient == null) {</span>
+                // there's not a caught-up standby available to take over the task, so we'll schedule a warmup instead
+<span class="nc" id="L111">                final UUID sourceClient = requireNonNull(</span>
+<span class="nc" id="L112">                    caughtUpClientsByTaskLoad.poll(movement.task),</span>
+                    &quot;Tried to move task to caught-up client but none exist&quot;
+                );
+
+<span class="nc" id="L116">                moveActiveAndTryToWarmUp(</span>
+                    remainingWarmupReplicas,
+                    movement.task,
+<span class="nc" id="L119">                    clientStates.get(sourceClient),</span>
+<span class="nc" id="L120">                    clientStates.get(movement.destination),</span>
+<span class="nc" id="L121">                    warmups.computeIfAbsent(movement.destination, x -&gt; new TreeSet&lt;&gt;())</span>
+                );
+<span class="nc" id="L123">                caughtUpClientsByTaskLoad.offerAll(asList(sourceClient, movement.destination));</span>
+<span class="nc" id="L124">            } else {</span>
+                // we found a candidate to trade standby/active state with our destination, so we don't need a warmup
+<span class="nc" id="L126">                swapStandbyAndActive(</span>
+                    movement.task,
+<span class="nc" id="L128">                    clientStates.get(standbySourceClient),</span>
+<span class="nc" id="L129">                    clientStates.get(movement.destination)</span>
+                );
+<span class="nc" id="L131">                caughtUpClientsByTaskLoad.offerAll(asList(standbySourceClient, movement.destination));</span>
+            }
+<span class="nc" id="L133">        }</span>
+
+<span class="fc" id="L135">        return movementsNeeded;</span>
+    }
+
+    static int assignStandbyTaskMovements(final Map&lt;TaskId, SortedSet&lt;UUID&gt;&gt; tasksToCaughtUpClients,
+                                          final Map&lt;UUID, ClientState&gt; clientStates,
+                                          final AtomicInteger remainingWarmupReplicas,
+                                          final Map&lt;UUID, Set&lt;TaskId&gt;&gt; warmups) {
+<span class="fc" id="L142">        final BiFunction&lt;UUID, TaskId, Boolean&gt; caughtUpPredicate =</span>
+<span class="nc" id="L143">            (client, task) -&gt; taskIsCaughtUpOnClientOrNoCaughtUpClientsExist(task, client, tasksToCaughtUpClients);</span>
+
+<span class="fc" id="L145">        final ConstrainedPrioritySet caughtUpClientsByTaskLoad = new ConstrainedPrioritySet(</span>
+            caughtUpPredicate,
+<span class="nc" id="L147">            client -&gt; clientStates.get(client).assignedTaskLoad()</span>
+        );
+
+<span class="fc" id="L150">        final Queue&lt;TaskMovement&gt; taskMovements = new PriorityQueue&lt;&gt;(</span>
+<span class="fc" id="L151">            Comparator.comparing(TaskMovement::numCaughtUpClients).thenComparing(TaskMovement::task)</span>
+        );
+
+<span class="fc bfc" id="L154" title="All 2 branches covered.">        for (final Map.Entry&lt;UUID, ClientState&gt; clientStateEntry : clientStates.entrySet()) {</span>
+<span class="fc" id="L155">            final UUID destination = clientStateEntry.getKey();</span>
+<span class="fc" id="L156">            final ClientState state = clientStateEntry.getValue();</span>
+<span class="pc bpc" id="L157" title="1 of 2 branches missed.">            for (final TaskId task : state.standbyTasks()) {</span>
+<span class="nc bnc" id="L158" title="All 2 branches missed.">                if (warmups.getOrDefault(destination, Collections.emptySet()).contains(task)) {</span>
+                    // this is a warmup, so we won't move it.
+<span class="nc bnc" id="L160" title="All 2 branches missed.">                } else if (taskIsNotCaughtUpOnClientAndOtherCaughtUpClientsExist(task, destination, tasksToCaughtUpClients)) {</span>
+                    // if the desired client is not caught up, and there is another client that _is_ caught up, then
+                    // we schedule a movement, so we can move the active task to the caught-up client. We'll try to
+                    // assign a warm-up to the desired client so that we can move it later on.
+<span class="nc" id="L164">                    taskMovements.add(new TaskMovement(task, destination, tasksToCaughtUpClients.get(task)));</span>
+                }
+<span class="nc" id="L166">            }</span>
+<span class="fc" id="L167">            caughtUpClientsByTaskLoad.offer(destination);</span>
+<span class="fc" id="L168">        }</span>
+
+<span class="fc" id="L170">        int movementsNeeded = 0;</span>
+
+<span class="pc bpc" id="L172" title="1 of 2 branches missed.">        for (final TaskMovement movement : taskMovements) {</span>
+<span class="nc" id="L173">            final UUID sourceClient = caughtUpClientsByTaskLoad.poll(</span>
+                movement.task,
+<span class="nc bnc" id="L175" title="All 2 branches missed.">                clientId -&gt; !clientStates.get(clientId).hasAssignedTask(movement.task)</span>
+            );
+
+<span class="nc bnc" id="L178" title="All 2 branches missed.">            if (sourceClient == null) {</span>
+                // then there's no caught-up client that doesn't already have a copy of this task, so there's
+                // nowhere to move it.
+            } else {
+<span class="nc" id="L182">                moveStandbyAndTryToWarmUp(</span>
+                    remainingWarmupReplicas,
+                    movement.task,
+<span class="nc" id="L185">                    clientStates.get(sourceClient),</span>
+<span class="nc" id="L186">                    clientStates.get(movement.destination)</span>
+                );
+<span class="nc" id="L188">                caughtUpClientsByTaskLoad.offerAll(asList(sourceClient, movement.destination));</span>
+<span class="nc" id="L189">                movementsNeeded++;</span>
+            }
+<span class="nc" id="L191">        }</span>
+
+<span class="fc" id="L193">        return movementsNeeded;</span>
+    }
+
+    private static void moveActiveAndTryToWarmUp(final AtomicInteger remainingWarmupReplicas,
+                                                 final TaskId task,
+                                                 final ClientState sourceClientState,
+                                                 final ClientState destinationClientState,
+                                                 final Set&lt;TaskId&gt; warmups) {
+<span class="nc" id="L201">        sourceClientState.assignActive(task);</span>
+
+<span class="nc bnc" id="L203" title="All 2 branches missed.">        if (remainingWarmupReplicas.getAndDecrement() &gt; 0) {</span>
+<span class="nc" id="L204">            destinationClientState.unassignActive(task);</span>
+<span class="nc" id="L205">            destinationClientState.assignStandby(task);</span>
+<span class="nc" id="L206">            warmups.add(task);</span>
+        } else {
+            // we have no more standbys or warmups to hand out, so we have to try and move it
+            // to the destination in a follow-on rebalance
+<span class="nc" id="L210">            destinationClientState.unassignActive(task);</span>
+        }
+<span class="nc" id="L212">    }</span>
+
+    private static void moveStandbyAndTryToWarmUp(final AtomicInteger remainingWarmupReplicas,
+                                                  final TaskId task,
+                                                  final ClientState sourceClientState,
+                                                  final ClientState destinationClientState) {
+<span class="nc" id="L218">        sourceClientState.assignStandby(task);</span>
+
+<span class="nc bnc" id="L220" title="All 2 branches missed.">        if (remainingWarmupReplicas.getAndDecrement() &gt; 0) {</span>
+            // Then we can leave it also assigned to the destination as a warmup
+        } else {
+            // we have no more warmups to hand out, so we have to try and move it
+            // to the destination in a follow-on rebalance
+<span class="nc" id="L225">            destinationClientState.unassignStandby(task);</span>
+        }
+<span class="nc" id="L227">    }</span>
+
+    private static void swapStandbyAndActive(final TaskId task,
+                                             final ClientState sourceClientState,
+                                             final ClientState destinationClientState) {
+<span class="nc" id="L232">        sourceClientState.unassignStandby(task);</span>
+<span class="nc" id="L233">        sourceClientState.assignActive(task);</span>
+<span class="nc" id="L234">        destinationClientState.unassignActive(task);</span>
+<span class="nc" id="L235">        destinationClientState.assignStandby(task);</span>
+<span class="nc" id="L236">    }</span>
+
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

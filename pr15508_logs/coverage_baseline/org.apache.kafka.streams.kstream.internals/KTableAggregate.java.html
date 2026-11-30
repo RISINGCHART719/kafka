@@ -1,0 +1,128 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>KTableAggregate.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">streams</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.streams.kstream.internals</a> &gt; <span class="el_source">KTableAggregate.java</span></div><h1>KTableAggregate.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.streams.kstream.internals;
+
+import org.apache.kafka.streams.errors.StreamsException;
+import org.apache.kafka.streams.kstream.Aggregator;
+import org.apache.kafka.streams.kstream.Initializer;
+import org.apache.kafka.streams.state.TimestampedKeyValueStore;
+import org.apache.kafka.streams.state.ValueAndTimestamp;
+
+import static org.apache.kafka.streams.state.ValueAndTimestamp.getValueOrNull;
+
+@SuppressWarnings(&quot;deprecation&quot;) // Old PAPI. Needs to be migrated.
+public class KTableAggregate&lt;K, V, T&gt; implements KTableProcessorSupplier&lt;K, V, T&gt; {
+
+    private final String storeName;
+    private final Initializer&lt;T&gt; initializer;
+    private final Aggregator&lt;? super K, ? super V, T&gt; add;
+    private final Aggregator&lt;? super K, ? super V, T&gt; remove;
+
+<span class="fc" id="L35">    private boolean sendOldValues = false;</span>
+
+    KTableAggregate(final String storeName,
+                    final Initializer&lt;T&gt; initializer,
+                    final Aggregator&lt;? super K, ? super V, T&gt; add,
+<span class="fc" id="L40">                    final Aggregator&lt;? super K, ? super V, T&gt; remove) {</span>
+<span class="fc" id="L41">        this.storeName = storeName;</span>
+<span class="fc" id="L42">        this.initializer = initializer;</span>
+<span class="fc" id="L43">        this.add = add;</span>
+<span class="fc" id="L44">        this.remove = remove;</span>
+<span class="fc" id="L45">    }</span>
+
+    @Override
+    public boolean enableSendingOldValues(final boolean forceMaterialization) {
+        // Aggregates are always materialized:
+<span class="nc" id="L50">        sendOldValues = true;</span>
+<span class="nc" id="L51">        return true;</span>
+    }
+
+    @Override
+    public org.apache.kafka.streams.processor.Processor&lt;K, Change&lt;V&gt;&gt; get() {
+<span class="fc" id="L56">        return new KTableAggregateProcessor();</span>
+    }
+
+<span class="fc" id="L59">    private class KTableAggregateProcessor extends org.apache.kafka.streams.processor.AbstractProcessor&lt;K, Change&lt;V&gt;&gt; {</span>
+        private TimestampedKeyValueStore&lt;K, T&gt; store;
+        private TimestampedTupleForwarder&lt;K, T&gt; tupleForwarder;
+
+        @SuppressWarnings(&quot;unchecked&quot;)
+        @Override
+        public void init(final org.apache.kafka.streams.processor.ProcessorContext context) {
+<span class="nc" id="L66">            super.init(context);</span>
+<span class="nc" id="L67">            store = (TimestampedKeyValueStore&lt;K, T&gt;) context.getStateStore(storeName);</span>
+<span class="nc" id="L68">            tupleForwarder = new TimestampedTupleForwarder&lt;&gt;(</span>
+                store,
+                context,
+                new TimestampedCacheFlushListener&lt;&gt;(context),
+<span class="nc" id="L72">                sendOldValues);</span>
+<span class="nc" id="L73">        }</span>
+
+        /**
+         * @throws StreamsException if key is null
+         */
+        @Override
+        public void process(final K key, final Change&lt;V&gt; value) {
+            // the keys should never be null
+<span class="nc bnc" id="L81" title="All 2 branches missed.">            if (key == null) {</span>
+<span class="nc" id="L82">                throw new StreamsException(&quot;Record key for KTable aggregate operator with state &quot; + storeName + &quot; should not be null.&quot;);</span>
+            }
+
+<span class="nc" id="L85">            final ValueAndTimestamp&lt;T&gt; oldAggAndTimestamp = store.get(key);</span>
+<span class="nc" id="L86">            final T oldAgg = getValueOrNull(oldAggAndTimestamp);</span>
+            final T intermediateAgg;
+<span class="nc" id="L88">            long newTimestamp = context().timestamp();</span>
+
+            // first try to remove the old value
+<span class="nc bnc" id="L91" title="All 4 branches missed.">            if (value.oldValue != null &amp;&amp; oldAgg != null) {</span>
+<span class="nc" id="L92">                intermediateAgg = remove.apply(key, value.oldValue, oldAgg);</span>
+<span class="nc" id="L93">                newTimestamp = Math.max(context().timestamp(), oldAggAndTimestamp.timestamp());</span>
+            } else {
+<span class="nc" id="L95">                intermediateAgg = oldAgg;</span>
+            }
+
+            // then try to add the new value
+            final T newAgg;
+<span class="nc bnc" id="L100" title="All 2 branches missed.">            if (value.newValue != null) {</span>
+                final T initializedAgg;
+<span class="nc bnc" id="L102" title="All 2 branches missed.">                if (intermediateAgg == null) {</span>
+<span class="nc" id="L103">                    initializedAgg = initializer.apply();</span>
+                } else {
+<span class="nc" id="L105">                    initializedAgg = intermediateAgg;</span>
+                }
+
+<span class="nc" id="L108">                newAgg = add.apply(key, value.newValue, initializedAgg);</span>
+<span class="nc bnc" id="L109" title="All 2 branches missed.">                if (oldAggAndTimestamp != null) {</span>
+<span class="nc" id="L110">                    newTimestamp = Math.max(context().timestamp(), oldAggAndTimestamp.timestamp());</span>
+                }
+<span class="nc" id="L112">            } else {</span>
+<span class="nc" id="L113">                newAgg = intermediateAgg;</span>
+            }
+
+            // update the store with the new value
+<span class="nc" id="L117">            store.put(key, ValueAndTimestamp.make(newAgg, newTimestamp));</span>
+<span class="nc bnc" id="L118" title="All 2 branches missed.">            tupleForwarder.maybeForward(key, newAgg, sendOldValues ? oldAgg : null, newTimestamp);</span>
+<span class="nc" id="L119">        }</span>
+
+    }
+
+    @Override
+    public KTableValueGetterSupplier&lt;K, T&gt; view() {
+<span class="nc" id="L125">        return new KTableMaterializedValueGetterSupplier&lt;&gt;(storeName);</span>
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

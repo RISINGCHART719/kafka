@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>MeteredWindowStoreIterator.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">streams</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.streams.state.internals</a> &gt; <span class="el_source">MeteredWindowStoreIterator.java</span></div><h1>MeteredWindowStoreIterator.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.streams.state.internals;
+
+import org.apache.kafka.common.metrics.Sensor;
+import org.apache.kafka.common.utils.Time;
+import org.apache.kafka.streams.KeyValue;
+import org.apache.kafka.streams.StreamsMetrics;
+import org.apache.kafka.streams.state.StateSerdes;
+import org.apache.kafka.streams.state.WindowStoreIterator;
+
+class MeteredWindowStoreIterator&lt;V&gt; implements WindowStoreIterator&lt;V&gt; {
+
+    private final WindowStoreIterator&lt;byte[]&gt; iter;
+    private final Sensor sensor;
+    private final StreamsMetrics metrics;
+    private final StateSerdes&lt;?, V&gt; serdes;
+    private final long startNs;
+    private final Time time;
+
+    MeteredWindowStoreIterator(final WindowStoreIterator&lt;byte[]&gt; iter,
+                               final Sensor sensor,
+                               final StreamsMetrics metrics,
+                               final StateSerdes&lt;?, V&gt; serdes,
+<span class="fc" id="L39">                               final Time time) {</span>
+<span class="fc" id="L40">        this.iter = iter;</span>
+<span class="fc" id="L41">        this.sensor = sensor;</span>
+<span class="fc" id="L42">        this.metrics = metrics;</span>
+<span class="fc" id="L43">        this.serdes = serdes;</span>
+<span class="fc" id="L44">        this.startNs = time.nanoseconds();</span>
+<span class="fc" id="L45">        this.time = time;</span>
+<span class="fc" id="L46">    }</span>
+
+    @Override
+    public boolean hasNext() {
+<span class="fc" id="L50">        return iter.hasNext();</span>
+    }
+
+    @Override
+    public KeyValue&lt;Long, V&gt; next() {
+<span class="fc" id="L55">        final KeyValue&lt;Long, byte[]&gt; next = iter.next();</span>
+<span class="fc" id="L56">        return KeyValue.pair(next.key, serdes.valueFrom(next.value));</span>
+    }
+
+    @Override
+    public void close() {
+        try {
+<span class="fc" id="L62">            iter.close();</span>
+        } finally {
+<span class="fc" id="L64">            sensor.record(time.nanoseconds() - startNs);</span>
+        }
+<span class="fc" id="L66">    }</span>
+
+    @Override
+    public Long peekNextKey() {
+<span class="fc" id="L70">        return iter.peekNextKey();</span>
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

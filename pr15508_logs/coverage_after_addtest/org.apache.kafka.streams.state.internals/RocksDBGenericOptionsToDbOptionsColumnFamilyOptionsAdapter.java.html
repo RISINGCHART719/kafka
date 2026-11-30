@@ -1,0 +1,1684 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>RocksDBGenericOptionsToDbOptionsColumnFamilyOptionsAdapter.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">streams</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.streams.state.internals</a> &gt; <span class="el_source">RocksDBGenericOptionsToDbOptionsColumnFamilyOptionsAdapter.java</span></div><h1>RocksDBGenericOptionsToDbOptionsColumnFamilyOptionsAdapter.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.streams.state.internals;
+
+import org.rocksdb.AbstractCompactionFilter;
+import org.rocksdb.AbstractCompactionFilterFactory;
+import org.rocksdb.AbstractComparator;
+import org.rocksdb.AbstractEventListener;
+import org.rocksdb.AbstractSlice;
+import org.rocksdb.AbstractWalFilter;
+import org.rocksdb.AccessHint;
+import org.rocksdb.BuiltinComparator;
+import org.rocksdb.Cache;
+import org.rocksdb.ColumnFamilyOptions;
+import org.rocksdb.CompactionOptionsFIFO;
+import org.rocksdb.CompactionOptionsUniversal;
+import org.rocksdb.CompactionPriority;
+import org.rocksdb.CompactionStyle;
+import org.rocksdb.CompressionOptions;
+import org.rocksdb.CompressionType;
+import org.rocksdb.ConcurrentTaskLimiter;
+import org.rocksdb.DBOptions;
+import org.rocksdb.DbPath;
+import org.rocksdb.Env;
+import org.rocksdb.InfoLogLevel;
+import org.rocksdb.Logger;
+import org.rocksdb.MemTableConfig;
+import org.rocksdb.MergeOperator;
+import org.rocksdb.Options;
+import org.rocksdb.RateLimiter;
+import org.rocksdb.SstFileManager;
+import org.rocksdb.SstPartitionerFactory;
+import org.rocksdb.Statistics;
+import org.rocksdb.TableFormatConfig;
+import org.rocksdb.WALRecoveryMode;
+import org.rocksdb.WalFilter;
+import org.rocksdb.WriteBufferManager;
+import org.slf4j.LoggerFactory;
+
+import java.util.Collection;
+import java.util.List;
+
+/**
+ * The generic {@link Options} class allows users to set all configs on one object if only default column family
+ * is used. Because we use multiple column families, we need to use {@link DBOptions} and {@link ColumnFamilyOptions}
+ * that cover a part of all options each.
+ *
+ * This class do the translation between generic {@link Options} into {@link DBOptions} and {@link ColumnFamilyOptions}.
+ */
+public class RocksDBGenericOptionsToDbOptionsColumnFamilyOptionsAdapter extends Options {
+    private final DBOptions dbOptions;
+    private final ColumnFamilyOptions columnFamilyOptions;
+
+<span class="nc" id="L68">    private static final org.slf4j.Logger LOG = LoggerFactory.getLogger(RocksDBGenericOptionsToDbOptionsColumnFamilyOptionsAdapter.class);</span>
+
+    RocksDBGenericOptionsToDbOptionsColumnFamilyOptionsAdapter(final DBOptions dbOptions,
+<span class="nc" id="L71">                                                               final ColumnFamilyOptions columnFamilyOptions) {</span>
+<span class="nc" id="L72">        this.dbOptions = dbOptions;</span>
+<span class="nc" id="L73">        this.columnFamilyOptions = columnFamilyOptions;</span>
+<span class="nc" id="L74">    }</span>
+
+    @Override
+    public Options setIncreaseParallelism(final int totalThreads) {
+<span class="nc" id="L78">        dbOptions.setIncreaseParallelism(totalThreads);</span>
+<span class="nc" id="L79">        return this;</span>
+    }
+
+    @Override
+    public Options setCreateIfMissing(final boolean flag) {
+<span class="nc" id="L84">        dbOptions.setCreateIfMissing(flag);</span>
+<span class="nc" id="L85">        return this;</span>
+    }
+
+    @Override
+    public Options setCreateMissingColumnFamilies(final boolean flag) {
+<span class="nc" id="L90">        dbOptions.setCreateMissingColumnFamilies(flag);</span>
+<span class="nc" id="L91">        return this;</span>
+    }
+
+    @Override
+    public Options setEnv(final Env env) {
+<span class="nc" id="L96">        dbOptions.setEnv(env);</span>
+<span class="nc" id="L97">        return this;</span>
+    }
+
+    @Override
+    public Env getEnv() {
+<span class="nc" id="L102">        return dbOptions.getEnv();</span>
+    }
+
+    @Override
+    public Options prepareForBulkLoad() {
+<span class="nc" id="L107">        super.prepareForBulkLoad();</span>
+<span class="nc" id="L108">        return this;</span>
+    }
+
+    @Override
+    public boolean createIfMissing() {
+<span class="nc" id="L113">        return dbOptions.createIfMissing();</span>
+    }
+
+    @Override
+    public boolean createMissingColumnFamilies() {
+<span class="nc" id="L118">        return dbOptions.createMissingColumnFamilies();</span>
+    }
+
+    @Override
+    public Options optimizeForSmallDb() {
+<span class="nc" id="L123">        dbOptions.optimizeForSmallDb();</span>
+<span class="nc" id="L124">        columnFamilyOptions.optimizeForSmallDb();</span>
+<span class="nc" id="L125">        return this;</span>
+    }
+
+    @Override
+    public Options optimizeForPointLookup(final long blockCacheSizeMb) {
+<span class="nc" id="L130">        columnFamilyOptions.optimizeForPointLookup(blockCacheSizeMb);</span>
+<span class="nc" id="L131">        return this;</span>
+    }
+
+    @Override
+    public Options optimizeLevelStyleCompaction() {
+<span class="nc" id="L136">        columnFamilyOptions.optimizeLevelStyleCompaction();</span>
+<span class="nc" id="L137">        return this;</span>
+    }
+
+    @Override
+    public Options optimizeLevelStyleCompaction(final long memtableMemoryBudget) {
+<span class="nc" id="L142">        columnFamilyOptions.optimizeLevelStyleCompaction(memtableMemoryBudget);</span>
+<span class="nc" id="L143">        return this;</span>
+    }
+
+    @Override
+    public Options optimizeUniversalStyleCompaction() {
+<span class="nc" id="L148">        columnFamilyOptions.optimizeUniversalStyleCompaction();</span>
+<span class="nc" id="L149">        return this;</span>
+    }
+
+    @Override
+    public Options optimizeUniversalStyleCompaction(final long memtableMemoryBudget) {
+<span class="nc" id="L154">        columnFamilyOptions.optimizeUniversalStyleCompaction(memtableMemoryBudget);</span>
+<span class="nc" id="L155">        return this;</span>
+    }
+
+    @Override
+    public Options setComparator(final BuiltinComparator builtinComparator) {
+<span class="nc" id="L160">        columnFamilyOptions.setComparator(builtinComparator);</span>
+<span class="nc" id="L161">        return this;</span>
+    }
+
+    @Override
+    public Options setComparator(final AbstractComparator comparator) {
+<span class="nc" id="L166">        columnFamilyOptions.setComparator(comparator);</span>
+<span class="nc" id="L167">        return this;</span>
+    }
+
+    @Override
+    public Options setMergeOperatorName(final String name) {
+<span class="nc" id="L172">        columnFamilyOptions.setMergeOperatorName(name);</span>
+<span class="nc" id="L173">        return this;</span>
+    }
+
+    @Override
+    public Options setMergeOperator(final MergeOperator mergeOperator) {
+<span class="nc" id="L178">        columnFamilyOptions.setMergeOperator(mergeOperator);</span>
+<span class="nc" id="L179">        return this;</span>
+    }
+
+    @Override
+    public Options setWriteBufferSize(final long writeBufferSize) {
+<span class="nc" id="L184">        columnFamilyOptions.setWriteBufferSize(writeBufferSize);</span>
+<span class="nc" id="L185">        return this;</span>
+    }
+
+    @Override
+    public long writeBufferSize()  {
+<span class="nc" id="L190">        return columnFamilyOptions.writeBufferSize();</span>
+    }
+
+    @Override
+    public Options setMaxWriteBufferNumber(final int maxWriteBufferNumber) {
+<span class="nc" id="L195">        columnFamilyOptions.setMaxWriteBufferNumber(maxWriteBufferNumber);</span>
+<span class="nc" id="L196">        return this;</span>
+    }
+
+    @Override
+    public int maxWriteBufferNumber() {
+<span class="nc" id="L201">        return columnFamilyOptions.maxWriteBufferNumber();</span>
+    }
+
+    @Override
+    public boolean errorIfExists() {
+<span class="nc" id="L206">        return dbOptions.errorIfExists();</span>
+    }
+
+    @Override
+    public Options setErrorIfExists(final boolean errorIfExists) {
+<span class="nc" id="L211">        dbOptions.setErrorIfExists(errorIfExists);</span>
+<span class="nc" id="L212">        return this;</span>
+    }
+
+    @Override
+    public boolean paranoidChecks() {
+<span class="nc" id="L217">        final boolean columnFamilyParanoidFileChecks = columnFamilyOptions.paranoidFileChecks();</span>
+<span class="nc" id="L218">        final boolean dbOptionsParanoidChecks = dbOptions.paranoidChecks();</span>
+
+<span class="nc bnc" id="L220" title="All 2 branches missed.">        if (columnFamilyParanoidFileChecks != dbOptionsParanoidChecks) {</span>
+<span class="nc" id="L221">            throw new IllegalStateException(&quot;Config for paranoid checks for RockDB and ColumnFamilies should be the same.&quot;);</span>
+        }
+
+<span class="nc" id="L224">        return dbOptionsParanoidChecks;</span>
+    }
+
+    @Override
+    public Options setParanoidChecks(final boolean paranoidChecks) {
+<span class="nc" id="L229">        columnFamilyOptions.paranoidFileChecks();</span>
+<span class="nc" id="L230">        dbOptions.setParanoidChecks(paranoidChecks);</span>
+<span class="nc" id="L231">        return this;</span>
+    }
+
+    @Override
+    public int maxOpenFiles() {
+<span class="nc" id="L236">        return dbOptions.maxOpenFiles();</span>
+    }
+
+    @Override
+    public Options setMaxFileOpeningThreads(final int maxFileOpeningThreads) {
+<span class="nc" id="L241">        dbOptions.setMaxFileOpeningThreads(maxFileOpeningThreads);</span>
+<span class="nc" id="L242">        return this;</span>
+    }
+
+    @Override
+    public int maxFileOpeningThreads() {
+<span class="nc" id="L247">        return dbOptions.maxFileOpeningThreads();</span>
+    }
+
+    @Override
+    public Options setMaxTotalWalSize(final long maxTotalWalSize) {
+<span class="nc" id="L252">        dbOptions.setMaxTotalWalSize(maxTotalWalSize);</span>
+<span class="nc" id="L253">        return this;</span>
+    }
+
+    @Override
+    public long maxTotalWalSize() {
+<span class="nc" id="L258">        return dbOptions.maxTotalWalSize();</span>
+    }
+
+    @Override
+    public Options setMaxOpenFiles(final int maxOpenFiles) {
+<span class="nc" id="L263">        dbOptions.setMaxOpenFiles(maxOpenFiles);</span>
+<span class="nc" id="L264">        return this;</span>
+    }
+
+    @Override
+    public boolean useFsync() {
+<span class="nc" id="L269">        return dbOptions.useFsync();</span>
+    }
+
+    @Override
+    public Options setUseFsync(final boolean useFsync) {
+<span class="nc" id="L274">        dbOptions.setUseFsync(useFsync);</span>
+<span class="nc" id="L275">        return this;</span>
+    }
+
+    @Override
+    public Options setDbPaths(final Collection&lt;DbPath&gt; dbPaths) {
+<span class="nc" id="L280">        dbOptions.setDbPaths(dbPaths);</span>
+<span class="nc" id="L281">        return this;</span>
+    }
+
+    @Override
+    public List&lt;DbPath&gt; dbPaths() {
+<span class="nc" id="L286">        return dbOptions.dbPaths();</span>
+    }
+
+    @Override
+    public String dbLogDir() {
+<span class="nc" id="L291">        return dbOptions.dbLogDir();</span>
+    }
+
+    @Override
+    public Options setDbLogDir(final String dbLogDir) {
+<span class="nc" id="L296">        dbOptions.setDbLogDir(dbLogDir);</span>
+<span class="nc" id="L297">        return this;</span>
+    }
+
+    @Override
+    public String walDir() {
+<span class="nc" id="L302">        return dbOptions.walDir();</span>
+    }
+
+    @Override
+    public Options setWalDir(final String walDir) {
+<span class="nc" id="L307">        dbOptions.setWalDir(walDir);</span>
+<span class="nc" id="L308">        return this;</span>
+    }
+
+    @Override
+    public long deleteObsoleteFilesPeriodMicros() {
+<span class="nc" id="L313">        return dbOptions.deleteObsoleteFilesPeriodMicros();</span>
+    }
+
+    @Override
+    public Options setDeleteObsoleteFilesPeriodMicros(final long micros) {
+<span class="nc" id="L318">        dbOptions.setDeleteObsoleteFilesPeriodMicros(micros);</span>
+<span class="nc" id="L319">        return this;</span>
+    }
+
+    @Deprecated
+    @Override
+    public int maxBackgroundCompactions() {
+<span class="nc" id="L325">        return dbOptions.maxBackgroundCompactions();</span>
+    }
+
+    @Override
+    public Options setStatistics(final Statistics statistics) {
+<span class="nc" id="L330">        dbOptions.setStatistics(statistics);</span>
+<span class="nc" id="L331">        return this;</span>
+    }
+
+    @Override
+    public Statistics statistics() {
+<span class="nc" id="L336">        return dbOptions.statistics();</span>
+    }
+
+    @Deprecated
+    @Override
+    public void setBaseBackgroundCompactions(final int baseBackgroundCompactions) {
+<span class="nc" id="L342">        dbOptions.setBaseBackgroundCompactions(baseBackgroundCompactions);</span>
+<span class="nc" id="L343">    }</span>
+
+    @Override
+    public int baseBackgroundCompactions() {
+<span class="nc" id="L347">        return dbOptions.baseBackgroundCompactions();</span>
+    }
+
+    @Deprecated
+    @Override
+    public Options setMaxBackgroundCompactions(final int maxBackgroundCompactions) {
+<span class="nc" id="L353">        dbOptions.setMaxBackgroundCompactions(maxBackgroundCompactions);</span>
+<span class="nc" id="L354">        return this;</span>
+    }
+
+    @Override
+    public Options setMaxSubcompactions(final int maxSubcompactions) {
+<span class="nc" id="L359">        dbOptions.setMaxSubcompactions(maxSubcompactions);</span>
+<span class="nc" id="L360">        return this;</span>
+    }
+
+    @Override
+    public int maxSubcompactions() {
+<span class="nc" id="L365">        return dbOptions.maxSubcompactions();</span>
+    }
+
+    @Deprecated
+    @Override
+    public int maxBackgroundFlushes() {
+<span class="nc" id="L371">        return dbOptions.maxBackgroundFlushes();</span>
+    }
+
+    @Deprecated
+    @Override
+    public Options setMaxBackgroundFlushes(final int maxBackgroundFlushes) {
+<span class="nc" id="L377">        dbOptions.setMaxBackgroundFlushes(maxBackgroundFlushes);</span>
+<span class="nc" id="L378">        return this;</span>
+    }
+
+    @Override
+    public int maxBackgroundJobs() {
+<span class="nc" id="L383">        return dbOptions.maxBackgroundJobs();</span>
+    }
+
+    @Override
+    public Options setMaxBackgroundJobs(final int maxBackgroundJobs) {
+<span class="nc" id="L388">        dbOptions.setMaxBackgroundJobs(maxBackgroundJobs);</span>
+<span class="nc" id="L389">        return this;</span>
+    }
+
+    @Override
+    public long maxLogFileSize() {
+<span class="nc" id="L394">        return dbOptions.maxLogFileSize();</span>
+    }
+
+    @Override
+    public Options setMaxLogFileSize(final long maxLogFileSize) {
+<span class="nc" id="L399">        dbOptions.setMaxLogFileSize(maxLogFileSize);</span>
+<span class="nc" id="L400">        return this;</span>
+    }
+
+    @Override
+    public long logFileTimeToRoll() {
+<span class="nc" id="L405">        return dbOptions.logFileTimeToRoll();</span>
+    }
+
+    @Override
+    public Options setLogFileTimeToRoll(final long logFileTimeToRoll) {
+<span class="nc" id="L410">        dbOptions.setLogFileTimeToRoll(logFileTimeToRoll);</span>
+<span class="nc" id="L411">        return this;</span>
+    }
+
+    @Override
+    public long keepLogFileNum() {
+<span class="nc" id="L416">        return dbOptions.keepLogFileNum();</span>
+    }
+
+    @Override
+    public Options setKeepLogFileNum(final long keepLogFileNum) {
+<span class="nc" id="L421">        dbOptions.setKeepLogFileNum(keepLogFileNum);</span>
+<span class="nc" id="L422">        return this;</span>
+    }
+
+    @Override
+    public Options setRecycleLogFileNum(final long recycleLogFileNum) {
+<span class="nc" id="L427">        dbOptions.setRecycleLogFileNum(recycleLogFileNum);</span>
+<span class="nc" id="L428">        return this;</span>
+    }
+
+    @Override
+    public long recycleLogFileNum() {
+<span class="nc" id="L433">        return dbOptions.recycleLogFileNum();</span>
+    }
+
+    @Override
+    public long maxManifestFileSize() {
+<span class="nc" id="L438">        return dbOptions.maxManifestFileSize();</span>
+    }
+
+    @Override
+    public Options setMaxManifestFileSize(final long maxManifestFileSize) {
+<span class="nc" id="L443">        dbOptions.setMaxManifestFileSize(maxManifestFileSize);</span>
+<span class="nc" id="L444">        return this;</span>
+    }
+
+    @Override
+    public Options setMaxTableFilesSizeFIFO(final long maxTableFilesSize) {
+<span class="nc" id="L449">        columnFamilyOptions.setMaxTableFilesSizeFIFO(maxTableFilesSize);</span>
+<span class="nc" id="L450">        return this;</span>
+    }
+
+    @Override
+    public long maxTableFilesSizeFIFO() {
+<span class="nc" id="L455">        return columnFamilyOptions.maxTableFilesSizeFIFO();</span>
+    }
+
+    @Override
+    public int tableCacheNumshardbits() {
+<span class="nc" id="L460">        return dbOptions.tableCacheNumshardbits();</span>
+    }
+
+    @Override
+    public Options setTableCacheNumshardbits(final int tableCacheNumshardbits) {
+<span class="nc" id="L465">        dbOptions.setTableCacheNumshardbits(tableCacheNumshardbits);</span>
+<span class="nc" id="L466">        return this;</span>
+    }
+
+    @Override
+    public long walTtlSeconds() {
+<span class="nc" id="L471">        return dbOptions.walTtlSeconds();</span>
+    }
+
+    @Override
+    public Options setWalTtlSeconds(final long walTtlSeconds) {
+<span class="nc" id="L476">        LOG.warn(&quot;option walTtlSeconds will be ignored: Streams does not expose RocksDB ttl functionality&quot;);</span>
+<span class="nc" id="L477">        dbOptions.setWalTtlSeconds(walTtlSeconds);</span>
+<span class="nc" id="L478">        return this;</span>
+    }
+
+    @Override
+    public long walSizeLimitMB() {
+<span class="nc" id="L483">        return dbOptions.walSizeLimitMB();</span>
+    }
+
+    @Override
+    public Options setWalSizeLimitMB(final long sizeLimitMB) {
+<span class="nc" id="L488">        dbOptions.setWalSizeLimitMB(sizeLimitMB);</span>
+<span class="nc" id="L489">        return this;</span>
+    }
+
+    @Override
+    public long manifestPreallocationSize() {
+<span class="nc" id="L494">        return dbOptions.manifestPreallocationSize();</span>
+    }
+
+    @Override
+    public Options setManifestPreallocationSize(final long size) {
+<span class="nc" id="L499">        dbOptions.setManifestPreallocationSize(size);</span>
+<span class="nc" id="L500">        return this;</span>
+    }
+
+    @Override
+    public Options setUseDirectReads(final boolean useDirectReads) {
+<span class="nc" id="L505">        dbOptions.setUseDirectReads(useDirectReads);</span>
+<span class="nc" id="L506">        return this;</span>
+    }
+
+    @Override
+    public boolean useDirectReads() {
+<span class="nc" id="L511">        return dbOptions.useDirectReads();</span>
+    }
+
+    @Override
+    public Options setUseDirectIoForFlushAndCompaction(final boolean useDirectIoForFlushAndCompaction) {
+<span class="nc" id="L516">        dbOptions.setUseDirectIoForFlushAndCompaction(useDirectIoForFlushAndCompaction);</span>
+<span class="nc" id="L517">        return this;</span>
+    }
+
+    @Override
+    public boolean useDirectIoForFlushAndCompaction() {
+<span class="nc" id="L522">        return dbOptions.useDirectIoForFlushAndCompaction();</span>
+    }
+
+    @Override
+    public Options setAllowFAllocate(final boolean allowFAllocate) {
+<span class="nc" id="L527">        dbOptions.setAllowFAllocate(allowFAllocate);</span>
+<span class="nc" id="L528">        return this;</span>
+    }
+
+    @Override
+    public boolean allowFAllocate() {
+<span class="nc" id="L533">        return dbOptions.allowFAllocate();</span>
+    }
+
+    @Override
+    public boolean allowMmapReads() {
+<span class="nc" id="L538">        return dbOptions.allowMmapReads();</span>
+    }
+
+    @Override
+    public Options setAllowMmapReads(final boolean allowMmapReads) {
+<span class="nc" id="L543">        dbOptions.setAllowMmapReads(allowMmapReads);</span>
+<span class="nc" id="L544">        return this;</span>
+    }
+
+    @Override
+    public boolean allowMmapWrites() {
+<span class="nc" id="L549">        return dbOptions.allowMmapWrites();</span>
+    }
+
+    @Override
+    public Options setAllowMmapWrites(final boolean allowMmapWrites) {
+<span class="nc" id="L554">        dbOptions.setAllowMmapWrites(allowMmapWrites);</span>
+<span class="nc" id="L555">        return this;</span>
+    }
+
+    @Override
+    public boolean isFdCloseOnExec() {
+<span class="nc" id="L560">        return dbOptions.isFdCloseOnExec();</span>
+    }
+
+    @Override
+    public Options setIsFdCloseOnExec(final boolean isFdCloseOnExec) {
+<span class="nc" id="L565">        dbOptions.setIsFdCloseOnExec(isFdCloseOnExec);</span>
+<span class="nc" id="L566">        return this;</span>
+    }
+
+    @Override
+    public int statsDumpPeriodSec() {
+<span class="nc" id="L571">        return dbOptions.statsDumpPeriodSec();</span>
+    }
+
+    @Override
+    public Options setStatsDumpPeriodSec(final int statsDumpPeriodSec) {
+<span class="nc" id="L576">        dbOptions.setStatsDumpPeriodSec(statsDumpPeriodSec);</span>
+<span class="nc" id="L577">        return this;</span>
+    }
+
+    @Override
+    public boolean adviseRandomOnOpen() {
+<span class="nc" id="L582">        return dbOptions.adviseRandomOnOpen();</span>
+    }
+
+    @Override
+    public Options setAdviseRandomOnOpen(final boolean adviseRandomOnOpen) {
+<span class="nc" id="L587">        dbOptions.setAdviseRandomOnOpen(adviseRandomOnOpen);</span>
+<span class="nc" id="L588">        return this;</span>
+    }
+
+    @Override
+    public Options setDbWriteBufferSize(final long dbWriteBufferSize) {
+<span class="nc" id="L593">        dbOptions.setDbWriteBufferSize(dbWriteBufferSize);</span>
+<span class="nc" id="L594">        return this;</span>
+    }
+
+    @Override
+    public long dbWriteBufferSize() {
+<span class="nc" id="L599">        return dbOptions.dbWriteBufferSize();</span>
+    }
+
+    @Override
+    public Options setAccessHintOnCompactionStart(final AccessHint accessHint) {
+<span class="nc" id="L604">        dbOptions.setAccessHintOnCompactionStart(accessHint);</span>
+<span class="nc" id="L605">        return this;</span>
+    }
+
+    @Override
+    public AccessHint accessHintOnCompactionStart() {
+<span class="nc" id="L610">        return dbOptions.accessHintOnCompactionStart();</span>
+    }
+
+    @Override
+    public Options setNewTableReaderForCompactionInputs(final boolean newTableReaderForCompactionInputs) {
+<span class="nc" id="L615">        dbOptions.setNewTableReaderForCompactionInputs(newTableReaderForCompactionInputs);</span>
+<span class="nc" id="L616">        return this;</span>
+    }
+
+    @Override
+    public boolean newTableReaderForCompactionInputs() {
+<span class="nc" id="L621">        return dbOptions.newTableReaderForCompactionInputs();</span>
+    }
+
+    @Override
+    public Options setCompactionReadaheadSize(final long compactionReadaheadSize) {
+<span class="nc" id="L626">        dbOptions.setCompactionReadaheadSize(compactionReadaheadSize);</span>
+<span class="nc" id="L627">        return this;</span>
+    }
+
+    @Override
+    public long compactionReadaheadSize() {
+<span class="nc" id="L632">        return dbOptions.compactionReadaheadSize();</span>
+    }
+
+    @Override
+    public Options setRandomAccessMaxBufferSize(final long randomAccessMaxBufferSize) {
+<span class="nc" id="L637">        dbOptions.setRandomAccessMaxBufferSize(randomAccessMaxBufferSize);</span>
+<span class="nc" id="L638">        return this;</span>
+    }
+
+    @Override
+    public long randomAccessMaxBufferSize() {
+<span class="nc" id="L643">        return dbOptions.randomAccessMaxBufferSize();</span>
+    }
+
+    @Override
+    public Options setWritableFileMaxBufferSize(final long writableFileMaxBufferSize) {
+<span class="nc" id="L648">        dbOptions.setWritableFileMaxBufferSize(writableFileMaxBufferSize);</span>
+<span class="nc" id="L649">        return this;</span>
+    }
+
+    @Override
+    public long writableFileMaxBufferSize() {
+<span class="nc" id="L654">        return dbOptions.writableFileMaxBufferSize();</span>
+    }
+
+    @Override
+    public boolean useAdaptiveMutex() {
+<span class="nc" id="L659">        return dbOptions.useAdaptiveMutex();</span>
+    }
+
+    @Override
+    public Options setUseAdaptiveMutex(final boolean useAdaptiveMutex) {
+<span class="nc" id="L664">        dbOptions.setUseAdaptiveMutex(useAdaptiveMutex);</span>
+<span class="nc" id="L665">        return this;</span>
+    }
+
+    @Override
+    public long bytesPerSync() {
+<span class="nc" id="L670">        return dbOptions.bytesPerSync();</span>
+    }
+
+    @Override
+    public Options setBytesPerSync(final long bytesPerSync) {
+<span class="nc" id="L675">        dbOptions.setBytesPerSync(bytesPerSync);</span>
+<span class="nc" id="L676">        return this;</span>
+    }
+
+    @Override
+    public Options setWalBytesPerSync(final long walBytesPerSync) {
+<span class="nc" id="L681">        dbOptions.setWalBytesPerSync(walBytesPerSync);</span>
+<span class="nc" id="L682">        return this;</span>
+    }
+
+    @Override
+    public long walBytesPerSync() {
+<span class="nc" id="L687">        return dbOptions.walBytesPerSync();</span>
+    }
+
+    @Override
+    public Options setEnableThreadTracking(final boolean enableThreadTracking) {
+<span class="nc" id="L692">        dbOptions.setEnableThreadTracking(enableThreadTracking);</span>
+<span class="nc" id="L693">        return this;</span>
+    }
+
+    @Override
+    public boolean enableThreadTracking() {
+<span class="nc" id="L698">        return dbOptions.enableThreadTracking();</span>
+    }
+
+    @Override
+    public Options setDelayedWriteRate(final long delayedWriteRate) {
+<span class="nc" id="L703">        dbOptions.setDelayedWriteRate(delayedWriteRate);</span>
+<span class="nc" id="L704">        return this;</span>
+    }
+
+    @Override
+    public long delayedWriteRate() {
+<span class="nc" id="L709">        return dbOptions.delayedWriteRate();</span>
+    }
+
+    @Override
+    public Options setAllowConcurrentMemtableWrite(final boolean allowConcurrentMemtableWrite) {
+<span class="nc" id="L714">        dbOptions.setAllowConcurrentMemtableWrite(allowConcurrentMemtableWrite);</span>
+<span class="nc" id="L715">        return this;</span>
+    }
+
+    @Override
+    public boolean allowConcurrentMemtableWrite() {
+<span class="nc" id="L720">        return dbOptions.allowConcurrentMemtableWrite();</span>
+    }
+
+    @Override
+    public Options setEnableWriteThreadAdaptiveYield(final boolean enableWriteThreadAdaptiveYield) {
+<span class="nc" id="L725">        dbOptions.setEnableWriteThreadAdaptiveYield(enableWriteThreadAdaptiveYield);</span>
+<span class="nc" id="L726">        return this;</span>
+    }
+
+    @Override
+    public boolean enableWriteThreadAdaptiveYield() {
+<span class="nc" id="L731">        return dbOptions.enableWriteThreadAdaptiveYield();</span>
+    }
+
+    @Override
+    public Options setWriteThreadMaxYieldUsec(final long writeThreadMaxYieldUsec) {
+<span class="nc" id="L736">        dbOptions.setWriteThreadMaxYieldUsec(writeThreadMaxYieldUsec);</span>
+<span class="nc" id="L737">        return this;</span>
+    }
+
+    @Override
+    public long writeThreadMaxYieldUsec() {
+<span class="nc" id="L742">        return dbOptions.writeThreadMaxYieldUsec();</span>
+    }
+
+    @Override
+    public Options setWriteThreadSlowYieldUsec(final long writeThreadSlowYieldUsec) {
+<span class="nc" id="L747">        dbOptions.setWriteThreadSlowYieldUsec(writeThreadSlowYieldUsec);</span>
+<span class="nc" id="L748">        return this;</span>
+    }
+
+    @Override
+    public long writeThreadSlowYieldUsec() {
+<span class="nc" id="L753">        return dbOptions.writeThreadSlowYieldUsec();</span>
+    }
+
+    @Override
+    public Options setSkipStatsUpdateOnDbOpen(final boolean skipStatsUpdateOnDbOpen) {
+<span class="nc" id="L758">        dbOptions.setSkipStatsUpdateOnDbOpen(skipStatsUpdateOnDbOpen);</span>
+<span class="nc" id="L759">        return this;</span>
+    }
+
+    @Override
+    public boolean skipStatsUpdateOnDbOpen() {
+<span class="nc" id="L764">        return dbOptions.skipStatsUpdateOnDbOpen();</span>
+    }
+
+    @Override
+    public Options setWalRecoveryMode(final WALRecoveryMode walRecoveryMode) {
+<span class="nc" id="L769">        dbOptions.setWalRecoveryMode(walRecoveryMode);</span>
+<span class="nc" id="L770">        return this;</span>
+    }
+
+    @Override
+    public WALRecoveryMode walRecoveryMode() {
+<span class="nc" id="L775">        return dbOptions.walRecoveryMode();</span>
+    }
+
+    @Override
+    public Options setAllow2pc(final boolean allow2pc) {
+<span class="nc" id="L780">        dbOptions.setAllow2pc(allow2pc);</span>
+<span class="nc" id="L781">        return this;</span>
+    }
+
+    @Override
+    public boolean allow2pc() {
+<span class="nc" id="L786">        return dbOptions.allow2pc();</span>
+    }
+
+    @Override
+    public Options setRowCache(final Cache rowCache) {
+<span class="nc" id="L791">        dbOptions.setRowCache(rowCache);</span>
+<span class="nc" id="L792">        return this;</span>
+    }
+
+    @Override
+    public Cache rowCache() {
+<span class="nc" id="L797">        return dbOptions.rowCache();</span>
+    }
+
+    @Override
+    public Options setFailIfOptionsFileError(final boolean failIfOptionsFileError) {
+<span class="nc" id="L802">        dbOptions.setFailIfOptionsFileError(failIfOptionsFileError);</span>
+<span class="nc" id="L803">        return this;</span>
+    }
+
+    @Override
+    public boolean failIfOptionsFileError() {
+<span class="nc" id="L808">        return dbOptions.failIfOptionsFileError();</span>
+    }
+
+    @Override
+    public Options setDumpMallocStats(final boolean dumpMallocStats) {
+<span class="nc" id="L813">        dbOptions.setDumpMallocStats(dumpMallocStats);</span>
+<span class="nc" id="L814">        return this;</span>
+    }
+
+    @Override
+    public boolean dumpMallocStats() {
+<span class="nc" id="L819">        return dbOptions.dumpMallocStats();</span>
+    }
+
+    @Override
+    public Options setAvoidFlushDuringRecovery(final boolean avoidFlushDuringRecovery) {
+<span class="nc" id="L824">        dbOptions.setAvoidFlushDuringRecovery(avoidFlushDuringRecovery);</span>
+<span class="nc" id="L825">        return this;</span>
+    }
+
+    @Override
+    public boolean avoidFlushDuringRecovery() {
+<span class="nc" id="L830">        return dbOptions.avoidFlushDuringRecovery();</span>
+    }
+
+    @Override
+    public Options setAvoidFlushDuringShutdown(final boolean avoidFlushDuringShutdown) {
+<span class="nc" id="L835">        dbOptions.setAvoidFlushDuringShutdown(avoidFlushDuringShutdown);</span>
+<span class="nc" id="L836">        return this;</span>
+    }
+
+    @Override
+    public boolean avoidFlushDuringShutdown() {
+<span class="nc" id="L841">        return dbOptions.avoidFlushDuringShutdown();</span>
+    }
+
+    @Override
+    public MemTableConfig memTableConfig() {
+<span class="nc" id="L846">        return columnFamilyOptions.memTableConfig();</span>
+    }
+
+    @Override
+    public Options setMemTableConfig(final MemTableConfig config) {
+<span class="nc" id="L851">        columnFamilyOptions.setMemTableConfig(config);</span>
+<span class="nc" id="L852">        return this;</span>
+    }
+
+    @Override
+    public Options setRateLimiter(final RateLimiter rateLimiter) {
+<span class="nc" id="L857">        dbOptions.setRateLimiter(rateLimiter);</span>
+<span class="nc" id="L858">        return this;</span>
+    }
+
+    @Override
+    public Options setSstFileManager(final SstFileManager sstFileManager) {
+<span class="nc" id="L863">        dbOptions.setSstFileManager(sstFileManager);</span>
+<span class="nc" id="L864">        return this;</span>
+    }
+
+    @Override
+    public Options setLogger(final Logger logger) {
+<span class="nc" id="L869">        dbOptions.setLogger(logger);</span>
+<span class="nc" id="L870">        return this;</span>
+    }
+
+    @Override
+    public Options setInfoLogLevel(final InfoLogLevel infoLogLevel) {
+<span class="nc" id="L875">        dbOptions.setInfoLogLevel(infoLogLevel);</span>
+<span class="nc" id="L876">        return this;</span>
+    }
+
+    @Override
+    public InfoLogLevel infoLogLevel() {
+<span class="nc" id="L881">        return dbOptions.infoLogLevel();</span>
+    }
+
+    @Override
+    public String memTableFactoryName() {
+<span class="nc" id="L886">        return columnFamilyOptions.memTableFactoryName();</span>
+    }
+
+    @Override
+    public TableFormatConfig tableFormatConfig() {
+<span class="nc" id="L891">        return columnFamilyOptions.tableFormatConfig();</span>
+    }
+
+    @Override
+    public Options setTableFormatConfig(final TableFormatConfig config) {
+<span class="nc" id="L896">        columnFamilyOptions.setTableFormatConfig(config);</span>
+<span class="nc" id="L897">        return this;</span>
+    }
+
+    @Override
+    public String tableFactoryName() {
+<span class="nc" id="L902">        return columnFamilyOptions.tableFactoryName();</span>
+    }
+
+    @Override
+    public Options useFixedLengthPrefixExtractor(final int n) {
+<span class="nc" id="L907">        columnFamilyOptions.useFixedLengthPrefixExtractor(n);</span>
+<span class="nc" id="L908">        return this;</span>
+    }
+
+    @Override
+    public Options useCappedPrefixExtractor(final int n) {
+<span class="nc" id="L913">        columnFamilyOptions.useCappedPrefixExtractor(n);</span>
+<span class="nc" id="L914">        return this;</span>
+    }
+
+    @Override
+    public CompressionType compressionType() {
+<span class="nc" id="L919">        return columnFamilyOptions.compressionType();</span>
+    }
+
+    @Override
+    public Options setCompressionPerLevel(final List&lt;CompressionType&gt; compressionLevels) {
+<span class="nc" id="L924">        columnFamilyOptions.setCompressionPerLevel(compressionLevels);</span>
+<span class="nc" id="L925">        return this;</span>
+    }
+
+    @Override
+    public List&lt;CompressionType&gt; compressionPerLevel() {
+<span class="nc" id="L930">        return columnFamilyOptions.compressionPerLevel();</span>
+    }
+
+    @Override
+    public Options setCompressionType(final CompressionType compressionType) {
+<span class="nc" id="L935">        columnFamilyOptions.setCompressionType(compressionType);</span>
+<span class="nc" id="L936">        return this;</span>
+    }
+
+
+    @Override
+    public Options setBottommostCompressionType(final CompressionType bottommostCompressionType) {
+<span class="nc" id="L942">        columnFamilyOptions.setBottommostCompressionType(bottommostCompressionType);</span>
+<span class="nc" id="L943">        return this;</span>
+    }
+
+    @Override
+    public CompressionType bottommostCompressionType() {
+<span class="nc" id="L948">        return columnFamilyOptions.bottommostCompressionType();</span>
+    }
+
+    @Override
+    public Options setCompressionOptions(final CompressionOptions compressionOptions) {
+<span class="nc" id="L953">        columnFamilyOptions.setCompressionOptions(compressionOptions);</span>
+<span class="nc" id="L954">        return this;</span>
+    }
+
+    @Override
+    public CompressionOptions compressionOptions() {
+<span class="nc" id="L959">        return columnFamilyOptions.compressionOptions();</span>
+    }
+
+    @Override
+    public CompactionStyle compactionStyle() {
+<span class="nc" id="L964">        return columnFamilyOptions.compactionStyle();</span>
+    }
+
+    @Override
+    public Options setCompactionStyle(final CompactionStyle compactionStyle) {
+<span class="nc" id="L969">        columnFamilyOptions.setCompactionStyle(compactionStyle);</span>
+<span class="nc" id="L970">        return this;</span>
+    }
+
+    @Override
+    public int numLevels() {
+<span class="nc" id="L975">        return columnFamilyOptions.numLevels();</span>
+    }
+
+    @Override
+    public Options setNumLevels(final int numLevels) {
+<span class="nc" id="L980">        columnFamilyOptions.setNumLevels(numLevels);</span>
+<span class="nc" id="L981">        return this;</span>
+    }
+
+    @Override
+    public int levelZeroFileNumCompactionTrigger() {
+<span class="nc" id="L986">        return columnFamilyOptions.levelZeroFileNumCompactionTrigger();</span>
+    }
+
+    @Override
+    public Options setLevelZeroFileNumCompactionTrigger(final int numFiles) {
+<span class="nc" id="L991">        columnFamilyOptions.setLevelZeroFileNumCompactionTrigger(numFiles);</span>
+<span class="nc" id="L992">        return this;</span>
+    }
+
+    @Override
+    public int levelZeroSlowdownWritesTrigger() {
+<span class="nc" id="L997">        return columnFamilyOptions.levelZeroSlowdownWritesTrigger();</span>
+    }
+
+    @Override
+    public Options setLevelZeroSlowdownWritesTrigger(final int numFiles) {
+<span class="nc" id="L1002">        columnFamilyOptions.setLevelZeroSlowdownWritesTrigger(numFiles);</span>
+<span class="nc" id="L1003">        return this;</span>
+    }
+
+    @Override
+    public int levelZeroStopWritesTrigger() {
+<span class="nc" id="L1008">        return columnFamilyOptions.levelZeroStopWritesTrigger();</span>
+    }
+
+    @Override
+    public Options setLevelZeroStopWritesTrigger(final int numFiles) {
+<span class="nc" id="L1013">        columnFamilyOptions.setLevelZeroStopWritesTrigger(numFiles);</span>
+<span class="nc" id="L1014">        return this;</span>
+    }
+
+    @Override
+    public long targetFileSizeBase() {
+<span class="nc" id="L1019">        return columnFamilyOptions.targetFileSizeBase();</span>
+    }
+
+    @Override
+    public Options setTargetFileSizeBase(final long targetFileSizeBase) {
+<span class="nc" id="L1024">        columnFamilyOptions.setTargetFileSizeBase(targetFileSizeBase);</span>
+<span class="nc" id="L1025">        return this;</span>
+    }
+
+    @Override
+    public int targetFileSizeMultiplier() {
+<span class="nc" id="L1030">        return columnFamilyOptions.targetFileSizeMultiplier();</span>
+    }
+
+    @Override
+    public Options setTargetFileSizeMultiplier(final int multiplier) {
+<span class="nc" id="L1035">        columnFamilyOptions.setTargetFileSizeMultiplier(multiplier);</span>
+<span class="nc" id="L1036">        return this;</span>
+    }
+
+    @Override
+    public Options setMaxBytesForLevelBase(final long maxBytesForLevelBase) {
+<span class="nc" id="L1041">        columnFamilyOptions.setMaxBytesForLevelBase(maxBytesForLevelBase);</span>
+<span class="nc" id="L1042">        return this;</span>
+    }
+
+    @Override
+    public long maxBytesForLevelBase() {
+<span class="nc" id="L1047">        return columnFamilyOptions.maxBytesForLevelBase();</span>
+    }
+
+    @Override
+    public Options setLevelCompactionDynamicLevelBytes(final boolean enableLevelCompactionDynamicLevelBytes) {
+<span class="nc" id="L1052">        columnFamilyOptions.setLevelCompactionDynamicLevelBytes(enableLevelCompactionDynamicLevelBytes);</span>
+<span class="nc" id="L1053">        return this;</span>
+    }
+
+    @Override
+    public boolean levelCompactionDynamicLevelBytes() {
+<span class="nc" id="L1058">        return columnFamilyOptions.levelCompactionDynamicLevelBytes();</span>
+    }
+
+    @Override
+    public double maxBytesForLevelMultiplier() {
+<span class="nc" id="L1063">        return columnFamilyOptions.maxBytesForLevelMultiplier();</span>
+    }
+
+    @Override
+    public Options setMaxBytesForLevelMultiplier(final double multiplier) {
+<span class="nc" id="L1068">        columnFamilyOptions.setMaxBytesForLevelMultiplier(multiplier);</span>
+<span class="nc" id="L1069">        return this;</span>
+    }
+
+    @Override
+    public long maxCompactionBytes() {
+<span class="nc" id="L1074">        return columnFamilyOptions.maxCompactionBytes();</span>
+    }
+
+    @Override
+    public Options setMaxCompactionBytes(final long maxCompactionBytes) {
+<span class="nc" id="L1079">        columnFamilyOptions.setMaxCompactionBytes(maxCompactionBytes);</span>
+<span class="nc" id="L1080">        return this;</span>
+    }
+
+    @Override
+    public long arenaBlockSize() {
+<span class="nc" id="L1085">        return columnFamilyOptions.arenaBlockSize();</span>
+    }
+
+    @Override
+    public Options setArenaBlockSize(final long arenaBlockSize) {
+<span class="nc" id="L1090">        columnFamilyOptions.setArenaBlockSize(arenaBlockSize);</span>
+<span class="nc" id="L1091">        return this;</span>
+    }
+
+    @Override
+    public boolean disableAutoCompactions() {
+<span class="nc" id="L1096">        return columnFamilyOptions.disableAutoCompactions();</span>
+    }
+
+    @Override
+    public Options setDisableAutoCompactions(final boolean disableAutoCompactions) {
+<span class="nc" id="L1101">        columnFamilyOptions.setDisableAutoCompactions(disableAutoCompactions);</span>
+<span class="nc" id="L1102">        return this;</span>
+    }
+
+    @Override
+    public long maxSequentialSkipInIterations() {
+<span class="nc" id="L1107">        return columnFamilyOptions.maxSequentialSkipInIterations();</span>
+    }
+
+    @Override
+    public Options setMaxSequentialSkipInIterations(final long maxSequentialSkipInIterations) {
+<span class="nc" id="L1112">        columnFamilyOptions.setMaxSequentialSkipInIterations(maxSequentialSkipInIterations);</span>
+<span class="nc" id="L1113">        return this;</span>
+    }
+
+    @Override
+    public boolean inplaceUpdateSupport() {
+<span class="nc" id="L1118">        return columnFamilyOptions.inplaceUpdateSupport();</span>
+    }
+
+    @Override
+    public Options setInplaceUpdateSupport(final boolean inplaceUpdateSupport) {
+<span class="nc" id="L1123">        columnFamilyOptions.setInplaceUpdateSupport(inplaceUpdateSupport);</span>
+<span class="nc" id="L1124">        return this;</span>
+    }
+
+    @Override
+    public long inplaceUpdateNumLocks() {
+<span class="nc" id="L1129">        return columnFamilyOptions.inplaceUpdateNumLocks();</span>
+    }
+
+    @Override
+    public Options setInplaceUpdateNumLocks(final long inplaceUpdateNumLocks) {
+<span class="nc" id="L1134">        columnFamilyOptions.setInplaceUpdateNumLocks(inplaceUpdateNumLocks);</span>
+<span class="nc" id="L1135">        return this;</span>
+    }
+
+    @Override
+    public double memtablePrefixBloomSizeRatio() {
+<span class="nc" id="L1140">        return columnFamilyOptions.memtablePrefixBloomSizeRatio();</span>
+    }
+
+    @Override
+    public Options setMemtablePrefixBloomSizeRatio(final double memtablePrefixBloomSizeRatio) {
+<span class="nc" id="L1145">        columnFamilyOptions.setMemtablePrefixBloomSizeRatio(memtablePrefixBloomSizeRatio);</span>
+<span class="nc" id="L1146">        return this;</span>
+    }
+
+    @Override
+    public int bloomLocality() {
+<span class="nc" id="L1151">        return columnFamilyOptions.bloomLocality();</span>
+    }
+
+    @Override
+    public Options setBloomLocality(final int bloomLocality) {
+<span class="nc" id="L1156">        columnFamilyOptions.setBloomLocality(bloomLocality);</span>
+<span class="nc" id="L1157">        return this;</span>
+    }
+
+    @Override
+    public long maxSuccessiveMerges() {
+<span class="nc" id="L1162">        return columnFamilyOptions.maxSuccessiveMerges();</span>
+    }
+
+    @Override
+    public Options setMaxSuccessiveMerges(final long maxSuccessiveMerges) {
+<span class="nc" id="L1167">        columnFamilyOptions.setMaxSuccessiveMerges(maxSuccessiveMerges);</span>
+<span class="nc" id="L1168">        return this;</span>
+    }
+
+    @Override
+    public int minWriteBufferNumberToMerge() {
+<span class="nc" id="L1173">        return columnFamilyOptions.minWriteBufferNumberToMerge();</span>
+    }
+
+    @Override
+    public Options setMinWriteBufferNumberToMerge(final int minWriteBufferNumberToMerge) {
+<span class="nc" id="L1178">        columnFamilyOptions.setMinWriteBufferNumberToMerge(minWriteBufferNumberToMerge);</span>
+<span class="nc" id="L1179">        return this;</span>
+    }
+
+    @Override
+    public Options setOptimizeFiltersForHits(final boolean optimizeFiltersForHits) {
+<span class="nc" id="L1184">        columnFamilyOptions.setOptimizeFiltersForHits(optimizeFiltersForHits);</span>
+<span class="nc" id="L1185">        return this;</span>
+    }
+
+    @Override
+    public boolean optimizeFiltersForHits() {
+<span class="nc" id="L1190">        return columnFamilyOptions.optimizeFiltersForHits();</span>
+    }
+
+    @Override
+    public Options setMemtableHugePageSize(final long memtableHugePageSize) {
+<span class="nc" id="L1195">        columnFamilyOptions.setMemtableHugePageSize(memtableHugePageSize);</span>
+<span class="nc" id="L1196">        return this;</span>
+    }
+
+    @Override
+    public long memtableHugePageSize() {
+<span class="nc" id="L1201">        return columnFamilyOptions.memtableHugePageSize();</span>
+    }
+
+    @Override
+    public Options setSoftPendingCompactionBytesLimit(final long softPendingCompactionBytesLimit) {
+<span class="nc" id="L1206">        columnFamilyOptions.setSoftPendingCompactionBytesLimit(softPendingCompactionBytesLimit);</span>
+<span class="nc" id="L1207">        return this;</span>
+    }
+
+    @Override
+    public long softPendingCompactionBytesLimit() {
+<span class="nc" id="L1212">        return columnFamilyOptions.softPendingCompactionBytesLimit();</span>
+    }
+
+    @Override
+    public Options setHardPendingCompactionBytesLimit(final long hardPendingCompactionBytesLimit) {
+<span class="nc" id="L1217">        columnFamilyOptions.setHardPendingCompactionBytesLimit(hardPendingCompactionBytesLimit);</span>
+<span class="nc" id="L1218">        return this;</span>
+    }
+
+    @Override
+    public long hardPendingCompactionBytesLimit() {
+<span class="nc" id="L1223">        return columnFamilyOptions.hardPendingCompactionBytesLimit();</span>
+    }
+
+    @Override
+    public Options setLevel0FileNumCompactionTrigger(final int level0FileNumCompactionTrigger) {
+<span class="nc" id="L1228">        columnFamilyOptions.setLevel0FileNumCompactionTrigger(level0FileNumCompactionTrigger);</span>
+<span class="nc" id="L1229">        return this;</span>
+    }
+
+    @Override
+    public int level0FileNumCompactionTrigger() {
+<span class="nc" id="L1234">        return columnFamilyOptions.level0FileNumCompactionTrigger();</span>
+    }
+
+    @Override
+    public Options setLevel0SlowdownWritesTrigger(final int level0SlowdownWritesTrigger) {
+<span class="nc" id="L1239">        columnFamilyOptions.setLevel0SlowdownWritesTrigger(level0SlowdownWritesTrigger);</span>
+<span class="nc" id="L1240">        return this;</span>
+    }
+
+    @Override
+    public int level0SlowdownWritesTrigger() {
+<span class="nc" id="L1245">        return columnFamilyOptions.level0SlowdownWritesTrigger();</span>
+    }
+
+    @Override
+    public Options setLevel0StopWritesTrigger(final int level0StopWritesTrigger) {
+<span class="nc" id="L1250">        columnFamilyOptions.setLevel0StopWritesTrigger(level0StopWritesTrigger);</span>
+<span class="nc" id="L1251">        return this;</span>
+    }
+
+    @Override
+    public int level0StopWritesTrigger() {
+<span class="nc" id="L1256">        return columnFamilyOptions.level0StopWritesTrigger();</span>
+    }
+
+    @Override
+    public Options setMaxBytesForLevelMultiplierAdditional(final int[] maxBytesForLevelMultiplierAdditional) {
+<span class="nc" id="L1261">        columnFamilyOptions.setMaxBytesForLevelMultiplierAdditional(maxBytesForLevelMultiplierAdditional);</span>
+<span class="nc" id="L1262">        return this;</span>
+    }
+
+    @Override
+    public int[] maxBytesForLevelMultiplierAdditional() {
+<span class="nc" id="L1267">        return columnFamilyOptions.maxBytesForLevelMultiplierAdditional();</span>
+    }
+
+    @Override
+    public Options setParanoidFileChecks(final boolean paranoidFileChecks) {
+<span class="nc" id="L1272">        columnFamilyOptions.setParanoidFileChecks(paranoidFileChecks);</span>
+<span class="nc" id="L1273">        return this;</span>
+    }
+
+    @Override
+    public boolean paranoidFileChecks() {
+<span class="nc" id="L1278">        return columnFamilyOptions.paranoidFileChecks();</span>
+    }
+
+    @Override
+    public Options setMaxWriteBufferNumberToMaintain(final int maxWriteBufferNumberToMaintain) {
+<span class="nc" id="L1283">        columnFamilyOptions.setMaxWriteBufferNumberToMaintain(maxWriteBufferNumberToMaintain);</span>
+<span class="nc" id="L1284">        return this;</span>
+    }
+
+    @Override
+    public int maxWriteBufferNumberToMaintain() {
+<span class="nc" id="L1289">        return columnFamilyOptions.maxWriteBufferNumberToMaintain();</span>
+    }
+
+    @Override
+    public Options setCompactionPriority(final CompactionPriority compactionPriority) {
+<span class="nc" id="L1294">        columnFamilyOptions.setCompactionPriority(compactionPriority);</span>
+<span class="nc" id="L1295">        return this;</span>
+    }
+
+    @Override
+    public CompactionPriority compactionPriority() {
+<span class="nc" id="L1300">        return columnFamilyOptions.compactionPriority();</span>
+    }
+
+    @Override
+    public Options setReportBgIoStats(final boolean reportBgIoStats) {
+<span class="nc" id="L1305">        columnFamilyOptions.setReportBgIoStats(reportBgIoStats);</span>
+<span class="nc" id="L1306">        return this;</span>
+    }
+
+    @Override
+    public boolean reportBgIoStats() {
+<span class="nc" id="L1311">        return columnFamilyOptions.reportBgIoStats();</span>
+    }
+
+    @Override
+    public Options setCompactionOptionsUniversal(final CompactionOptionsUniversal compactionOptionsUniversal) {
+<span class="nc" id="L1316">        columnFamilyOptions.setCompactionOptionsUniversal(compactionOptionsUniversal);</span>
+<span class="nc" id="L1317">        return this;</span>
+    }
+
+    @Override
+    public CompactionOptionsUniversal compactionOptionsUniversal() {
+<span class="nc" id="L1322">        return columnFamilyOptions.compactionOptionsUniversal();</span>
+    }
+
+    @Override
+    public Options setCompactionOptionsFIFO(final CompactionOptionsFIFO compactionOptionsFIFO) {
+<span class="nc" id="L1327">        columnFamilyOptions.setCompactionOptionsFIFO(compactionOptionsFIFO);</span>
+<span class="nc" id="L1328">        return this;</span>
+    }
+
+    @Override
+    public CompactionOptionsFIFO compactionOptionsFIFO() {
+<span class="nc" id="L1333">        return columnFamilyOptions.compactionOptionsFIFO();</span>
+    }
+
+    @Override
+    public Options setForceConsistencyChecks(final boolean forceConsistencyChecks) {
+<span class="nc" id="L1338">        columnFamilyOptions.setForceConsistencyChecks(forceConsistencyChecks);</span>
+<span class="nc" id="L1339">        return this;</span>
+    }
+
+    @Override
+    public boolean forceConsistencyChecks() {
+<span class="nc" id="L1344">        return columnFamilyOptions.forceConsistencyChecks();</span>
+    }
+
+    @Override
+    public Options setWriteBufferManager(final WriteBufferManager writeBufferManager) {
+<span class="nc" id="L1349">        dbOptions.setWriteBufferManager(writeBufferManager);</span>
+<span class="nc" id="L1350">        return this;</span>
+    }
+
+    @Override
+    public WriteBufferManager writeBufferManager() {
+<span class="nc" id="L1355">        return dbOptions.writeBufferManager();</span>
+    }
+
+    @Override
+    public Options setMaxWriteBatchGroupSizeBytes(final long maxWriteBatchGroupSizeBytes) {
+<span class="nc" id="L1360">        dbOptions.setMaxWriteBatchGroupSizeBytes(maxWriteBatchGroupSizeBytes);</span>
+<span class="nc" id="L1361">        return this;</span>
+    }
+
+    @Override
+    public long maxWriteBatchGroupSizeBytes() {
+<span class="nc" id="L1366">        return dbOptions.maxWriteBatchGroupSizeBytes();</span>
+    }
+
+    @Override
+    public Options oldDefaults(final int majorVersion, final int minorVersion) {
+<span class="nc" id="L1371">        columnFamilyOptions.oldDefaults(majorVersion, minorVersion);</span>
+<span class="nc" id="L1372">        return this;</span>
+    }
+
+    @Override
+    public Options optimizeForSmallDb(final Cache cache) {
+<span class="nc" id="L1377">        return super.optimizeForSmallDb(cache);</span>
+    }
+
+    @Override
+    public AbstractCompactionFilter&lt;? extends AbstractSlice&lt;?&gt;&gt; compactionFilter() {
+<span class="nc" id="L1382">        return columnFamilyOptions.compactionFilter();</span>
+    }
+
+    @Override
+    public AbstractCompactionFilterFactory&lt;? extends AbstractCompactionFilter&lt;?&gt;&gt; compactionFilterFactory() {
+<span class="nc" id="L1387">        return columnFamilyOptions.compactionFilterFactory();</span>
+    }
+
+    @Override
+    public Options setStatsPersistPeriodSec(final int statsPersistPeriodSec) {
+<span class="nc" id="L1392">        dbOptions.setStatsPersistPeriodSec(statsPersistPeriodSec);</span>
+<span class="nc" id="L1393">        return this;</span>
+    }
+
+    @Override
+    public int statsPersistPeriodSec() {
+<span class="nc" id="L1398">        return dbOptions.statsPersistPeriodSec();</span>
+    }
+
+    @Override
+    public Options setStatsHistoryBufferSize(final long statsHistoryBufferSize) {
+<span class="nc" id="L1403">        dbOptions.setStatsHistoryBufferSize(statsHistoryBufferSize);</span>
+<span class="nc" id="L1404">        return this;</span>
+    }
+
+    @Override
+    public long statsHistoryBufferSize() {
+<span class="nc" id="L1409">        return dbOptions.statsHistoryBufferSize();</span>
+    }
+
+    @Override
+    public Options setStrictBytesPerSync(final boolean strictBytesPerSync) {
+<span class="nc" id="L1414">        dbOptions.setStrictBytesPerSync(strictBytesPerSync);</span>
+<span class="nc" id="L1415">        return this;</span>
+    }
+
+    @Override
+    public boolean strictBytesPerSync() {
+<span class="nc" id="L1420">        return dbOptions.strictBytesPerSync();</span>
+    }
+
+    @Override
+    public Options setListeners(final List&lt;AbstractEventListener&gt; listeners) {
+<span class="nc" id="L1425">        dbOptions.setListeners(listeners);</span>
+<span class="nc" id="L1426">        return this;</span>
+    }
+
+    @Override
+    public List&lt;AbstractEventListener&gt; listeners() {
+<span class="nc" id="L1431">        return dbOptions.listeners();</span>
+    }
+
+    @Override
+    public Options setEnablePipelinedWrite(final boolean enablePipelinedWrite) {
+<span class="nc" id="L1436">        dbOptions.setEnablePipelinedWrite(enablePipelinedWrite);</span>
+<span class="nc" id="L1437">        return this;</span>
+    }
+
+    @Override
+    public boolean enablePipelinedWrite() {
+<span class="nc" id="L1442">        return dbOptions.enablePipelinedWrite();</span>
+    }
+
+    @Override
+    public Options setUnorderedWrite(final boolean unorderedWrite) {
+<span class="nc" id="L1447">        dbOptions.setUnorderedWrite(unorderedWrite);</span>
+<span class="nc" id="L1448">        return this;</span>
+    }
+
+    @Override
+    public boolean unorderedWrite() {
+<span class="nc" id="L1453">        return dbOptions.unorderedWrite();</span>
+    }
+
+    @Override
+    public Options setSkipCheckingSstFileSizesOnDbOpen(final boolean skipCheckingSstFileSizesOnDbOpen) {
+<span class="nc" id="L1458">        dbOptions.setSkipCheckingSstFileSizesOnDbOpen(skipCheckingSstFileSizesOnDbOpen);</span>
+<span class="nc" id="L1459">        return this;</span>
+    }
+
+    @Override
+    public boolean skipCheckingSstFileSizesOnDbOpen() {
+<span class="nc" id="L1464">        return dbOptions.skipCheckingSstFileSizesOnDbOpen();</span>
+    }
+
+    @Override
+    public Options setWalFilter(final AbstractWalFilter walFilter) {
+<span class="nc" id="L1469">        dbOptions.setWalFilter(walFilter);</span>
+<span class="nc" id="L1470">        return this;</span>
+    }
+
+    @Override
+    public WalFilter walFilter() {
+<span class="nc" id="L1475">        return dbOptions.walFilter();</span>
+    }
+
+    @Override
+    public Options setAllowIngestBehind(final boolean allowIngestBehind) {
+<span class="nc" id="L1480">        dbOptions.setAllowIngestBehind(allowIngestBehind);</span>
+<span class="nc" id="L1481">        return this;</span>
+    }
+
+    @Override
+    public boolean allowIngestBehind() {
+<span class="nc" id="L1486">        return dbOptions.allowIngestBehind();</span>
+    }
+
+    @Override
+    public Options setPreserveDeletes(final boolean preserveDeletes) {
+<span class="nc" id="L1491">        dbOptions.setPreserveDeletes(preserveDeletes);</span>
+<span class="nc" id="L1492">        return this;</span>
+    }
+
+    @Override
+    public boolean preserveDeletes() {
+<span class="nc" id="L1497">        return dbOptions.preserveDeletes();</span>
+    }
+
+    @Override
+    public Options setTwoWriteQueues(final boolean twoWriteQueues) {
+<span class="nc" id="L1502">        dbOptions.setTwoWriteQueues(twoWriteQueues);</span>
+<span class="nc" id="L1503">        return this;</span>
+    }
+
+    @Override
+    public boolean twoWriteQueues() {
+<span class="nc" id="L1508">        return dbOptions.twoWriteQueues();</span>
+    }
+
+    @Override
+    public Options setManualWalFlush(final boolean manualWalFlush) {
+<span class="nc" id="L1513">        dbOptions.setManualWalFlush(manualWalFlush);</span>
+<span class="nc" id="L1514">        return this;</span>
+    }
+
+    @Override
+    public boolean manualWalFlush() {
+<span class="nc" id="L1519">        return dbOptions.manualWalFlush();</span>
+    }
+
+    @Override
+    public Options setCfPaths(final Collection&lt;DbPath&gt; cfPaths) {
+<span class="nc" id="L1524">        columnFamilyOptions.setCfPaths(cfPaths);</span>
+<span class="nc" id="L1525">        return this;</span>
+    }
+
+    @Override
+    public List&lt;DbPath&gt; cfPaths() {
+<span class="nc" id="L1530">        return columnFamilyOptions.cfPaths();</span>
+    }
+
+    @Override
+    public Options setBottommostCompressionOptions(final CompressionOptions bottommostCompressionOptions) {
+<span class="nc" id="L1535">        columnFamilyOptions.setBottommostCompressionOptions(bottommostCompressionOptions);</span>
+<span class="nc" id="L1536">        return this;</span>
+    }
+
+    @Override
+    public CompressionOptions bottommostCompressionOptions() {
+<span class="nc" id="L1541">        return columnFamilyOptions.bottommostCompressionOptions();</span>
+    }
+
+    @Override
+    public Options setTtl(final long ttl) {
+<span class="nc" id="L1546">        columnFamilyOptions.setTtl(ttl);</span>
+<span class="nc" id="L1547">        return this;</span>
+    }
+
+    @Override
+    public long ttl() {
+<span class="nc" id="L1552">        return columnFamilyOptions.ttl();</span>
+    }
+
+    @Override
+    public Options setAtomicFlush(final boolean atomicFlush) {
+<span class="nc" id="L1557">        dbOptions.setAtomicFlush(atomicFlush);</span>
+<span class="nc" id="L1558">        return this;</span>
+    }
+
+    @Override
+    public boolean atomicFlush() {
+<span class="nc" id="L1563">        return dbOptions.atomicFlush();</span>
+    }
+
+    @Override
+    public Options setAvoidUnnecessaryBlockingIO(final boolean avoidUnnecessaryBlockingIO) {
+<span class="nc" id="L1568">        dbOptions.setAvoidUnnecessaryBlockingIO(avoidUnnecessaryBlockingIO);</span>
+<span class="nc" id="L1569">        return this;</span>
+    }
+
+    @Override
+    public boolean avoidUnnecessaryBlockingIO() {
+<span class="nc" id="L1574">        return dbOptions.avoidUnnecessaryBlockingIO();</span>
+    }
+
+    @Override
+    public Options setPersistStatsToDisk(final boolean persistStatsToDisk) {
+<span class="nc" id="L1579">        dbOptions.setPersistStatsToDisk(persistStatsToDisk);</span>
+<span class="nc" id="L1580">        return this;</span>
+    }
+
+    @Override
+    public boolean persistStatsToDisk() {
+<span class="nc" id="L1585">        return dbOptions.persistStatsToDisk();</span>
+    }
+
+    @Override
+    public Options setWriteDbidToManifest(final boolean writeDbidToManifest) {
+<span class="nc" id="L1590">        dbOptions.setWriteDbidToManifest(writeDbidToManifest);</span>
+<span class="nc" id="L1591">        return this;</span>
+    }
+
+    @Override
+    public boolean writeDbidToManifest() {
+<span class="nc" id="L1596">        return dbOptions.writeDbidToManifest();</span>
+    }
+
+    @Override
+    public Options setLogReadaheadSize(final long logReadaheadSize) {
+<span class="nc" id="L1601">        dbOptions.setLogReadaheadSize(logReadaheadSize);</span>
+<span class="nc" id="L1602">        return this;</span>
+    }
+
+    @Override
+    public long logReadaheadSize() {
+<span class="nc" id="L1607">        return dbOptions.logReadaheadSize();</span>
+    }
+
+    @Override
+    public Options setBestEffortsRecovery(final boolean bestEffortsRecovery) {
+<span class="nc" id="L1612">        dbOptions.setBestEffortsRecovery(bestEffortsRecovery);</span>
+<span class="nc" id="L1613">        return this;</span>
+    }
+
+    @Override
+    public boolean bestEffortsRecovery() {
+<span class="nc" id="L1618">        return dbOptions.bestEffortsRecovery();</span>
+    }
+
+    @Override
+    public Options setMaxBgErrorResumeCount(final int maxBgerrorResumeCount) {
+<span class="nc" id="L1623">        dbOptions.setMaxBgErrorResumeCount(maxBgerrorResumeCount);</span>
+<span class="nc" id="L1624">        return this;</span>
+    }
+
+    @Override
+    public int maxBgerrorResumeCount() {
+<span class="nc" id="L1629">        return dbOptions.maxBgerrorResumeCount();</span>
+    }
+
+    @Override
+    public Options setBgerrorResumeRetryInterval(final long bgerrorResumeRetryInterval) {
+<span class="nc" id="L1634">        dbOptions.setBgerrorResumeRetryInterval(bgerrorResumeRetryInterval);</span>
+<span class="nc" id="L1635">        return this;</span>
+    }
+
+    @Override
+    public long bgerrorResumeRetryInterval() {
+<span class="nc" id="L1640">        return dbOptions.bgerrorResumeRetryInterval();</span>
+    }
+
+    @Override
+    public Options setSstPartitionerFactory(final SstPartitionerFactory sstPartitionerFactory) {
+<span class="nc" id="L1645">        columnFamilyOptions.setSstPartitionerFactory(sstPartitionerFactory);</span>
+<span class="nc" id="L1646">        return this;</span>
+    }
+
+    @Override
+    public SstPartitionerFactory sstPartitionerFactory() {
+<span class="nc" id="L1651">        return columnFamilyOptions.sstPartitionerFactory();</span>
+    }
+
+    @Override
+    public Options setCompactionThreadLimiter(final ConcurrentTaskLimiter compactionThreadLimiter) {
+<span class="nc" id="L1656">        columnFamilyOptions.setCompactionThreadLimiter(compactionThreadLimiter);</span>
+<span class="nc" id="L1657">        return this;</span>
+    }
+
+    @Override
+    public ConcurrentTaskLimiter compactionThreadLimiter() {
+<span class="nc" id="L1662">        return columnFamilyOptions.compactionThreadLimiter();</span>
+    }
+
+    public Options setCompactionFilter(final AbstractCompactionFilter&lt;? extends AbstractSlice&lt;?&gt;&gt; compactionFilter) {
+<span class="nc" id="L1666">        columnFamilyOptions.setCompactionFilter(compactionFilter);</span>
+<span class="nc" id="L1667">        return this;</span>
+    }
+
+    public Options setCompactionFilterFactory(final AbstractCompactionFilterFactory&lt;? extends AbstractCompactionFilter&lt;?&gt;&gt; compactionFilterFactory) {
+<span class="nc" id="L1671">        columnFamilyOptions.setCompactionFilterFactory(compactionFilterFactory);</span>
+<span class="nc" id="L1672">        return this;</span>
+    }
+
+    @Override
+    public void close() {
+        // ColumnFamilyOptions should be closed after DBOptions
+<span class="nc" id="L1678">        dbOptions.close();</span>
+<span class="nc" id="L1679">        columnFamilyOptions.close();</span>
+        // close super last since we initialized it first
+<span class="nc" id="L1681">        super.close();</span>
+<span class="nc" id="L1682">    }</span>
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

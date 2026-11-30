@@ -1,0 +1,303 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>ActiveTaskCreator.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">streams</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.streams.processor.internals</a> &gt; <span class="el_source">ActiveTaskCreator.java</span></div><h1>ActiveTaskCreator.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.streams.processor.internals;
+
+import org.apache.kafka.clients.consumer.Consumer;
+import org.apache.kafka.common.Metric;
+import org.apache.kafka.common.MetricName;
+import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.metrics.Sensor;
+import org.apache.kafka.common.utils.LogContext;
+import org.apache.kafka.common.utils.Time;
+import org.apache.kafka.streams.KafkaClientSupplier;
+import org.apache.kafka.streams.StreamsConfig;
+import org.apache.kafka.streams.errors.StreamsException;
+import org.apache.kafka.streams.processor.TaskId;
+import org.apache.kafka.streams.processor.internals.Task.TaskType;
+import org.apache.kafka.streams.processor.internals.metrics.StreamsMetricsImpl;
+import org.apache.kafka.streams.processor.internals.metrics.ThreadMetrics;
+import org.apache.kafka.streams.state.internals.ThreadCache;
+import org.slf4j.Logger;
+
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.stream.Collectors;
+
+import static org.apache.kafka.streams.processor.internals.ClientUtils.getTaskProducerClientId;
+import static org.apache.kafka.streams.processor.internals.ClientUtils.getThreadProducerClientId;
+import static org.apache.kafka.streams.processor.internals.StreamThread.ProcessingMode.EXACTLY_ONCE_ALPHA;
+import static org.apache.kafka.streams.processor.internals.StreamThread.ProcessingMode.EXACTLY_ONCE_V2;
+
+class ActiveTaskCreator {
+    private final InternalTopologyBuilder builder;
+    private final StreamsConfig config;
+    private final StreamsMetricsImpl streamsMetrics;
+    private final StateDirectory stateDirectory;
+    private final ChangelogReader storeChangelogReader;
+    private final ThreadCache cache;
+    private final Time time;
+    private final KafkaClientSupplier clientSupplier;
+    private final String threadId;
+    private final Logger log;
+    private final Sensor createTaskSensor;
+    private final StreamsProducer threadProducer;
+    private final Map&lt;TaskId, StreamsProducer&gt; taskProducers;
+    private final StreamThread.ProcessingMode processingMode;
+
+    ActiveTaskCreator(final InternalTopologyBuilder builder,
+                      final StreamsConfig config,
+                      final StreamsMetricsImpl streamsMetrics,
+                      final StateDirectory stateDirectory,
+                      final ChangelogReader storeChangelogReader,
+                      final ThreadCache cache,
+                      final Time time,
+                      final KafkaClientSupplier clientSupplier,
+                      final String threadId,
+                      final UUID processId,
+<span class="fc" id="L77">                      final Logger log) {</span>
+<span class="fc" id="L78">        this.builder = builder;</span>
+<span class="fc" id="L79">        this.config = config;</span>
+<span class="fc" id="L80">        this.streamsMetrics = streamsMetrics;</span>
+<span class="fc" id="L81">        this.stateDirectory = stateDirectory;</span>
+<span class="fc" id="L82">        this.storeChangelogReader = storeChangelogReader;</span>
+<span class="fc" id="L83">        this.cache = cache;</span>
+<span class="fc" id="L84">        this.time = time;</span>
+<span class="fc" id="L85">        this.clientSupplier = clientSupplier;</span>
+<span class="fc" id="L86">        this.threadId = threadId;</span>
+<span class="fc" id="L87">        this.log = log;</span>
+
+<span class="fc" id="L89">        createTaskSensor = ThreadMetrics.createTaskSensor(threadId, streamsMetrics);</span>
+<span class="fc" id="L90">        processingMode = StreamThread.processingMode(config);</span>
+
+<span class="fc bfc" id="L92" title="All 2 branches covered.">        if (processingMode == EXACTLY_ONCE_ALPHA) {</span>
+<span class="fc" id="L93">            threadProducer = null;</span>
+<span class="fc" id="L94">            taskProducers = new HashMap&lt;&gt;();</span>
+        } else { // non-eos and eos-v2
+<span class="fc" id="L96">            log.info(&quot;Creating thread producer client&quot;);</span>
+
+<span class="fc" id="L98">            final String threadIdPrefix = String.format(&quot;stream-thread [%s] &quot;, Thread.currentThread().getName());</span>
+<span class="fc" id="L99">            final LogContext logContext = new LogContext(threadIdPrefix);</span>
+
+<span class="fc" id="L101">            threadProducer = new StreamsProducer(</span>
+                config,
+                threadId,
+                clientSupplier,
+                null,
+                processId,
+                logContext);
+<span class="fc" id="L108">            taskProducers = Collections.emptyMap();</span>
+        }
+<span class="fc" id="L110">    }</span>
+
+    public void reInitializeThreadProducer() {
+<span class="nc" id="L113">        threadProducer.resetProducer();</span>
+<span class="nc" id="L114">    }</span>
+
+    StreamsProducer streamsProducerForTask(final TaskId taskId) {
+<span class="fc bfc" id="L117" title="All 2 branches covered.">        if (processingMode != EXACTLY_ONCE_ALPHA) {</span>
+<span class="fc" id="L118">            throw new IllegalStateException(&quot;Expected EXACTLY_ONCE to be enabled, but the processing mode was &quot; + processingMode);</span>
+        }
+
+<span class="fc" id="L121">        final StreamsProducer taskProducer = taskProducers.get(taskId);</span>
+<span class="fc bfc" id="L122" title="All 2 branches covered.">        if (taskProducer == null) {</span>
+<span class="fc" id="L123">            throw new IllegalStateException(&quot;Unknown TaskId: &quot; + taskId);</span>
+        }
+<span class="fc" id="L125">        return taskProducer;</span>
+    }
+
+    StreamsProducer threadProducer() {
+<span class="fc bfc" id="L129" title="All 2 branches covered.">        if (processingMode != EXACTLY_ONCE_V2) {</span>
+<span class="fc" id="L130">            throw new IllegalStateException(&quot;Expected EXACTLY_ONCE_V2 to be enabled, but the processing mode was &quot; + processingMode);</span>
+        }
+<span class="fc" id="L132">        return threadProducer;</span>
+    }
+
+    // TODO: change return type to `StreamTask`
+    Collection&lt;Task&gt; createTasks(final Consumer&lt;byte[], byte[]&gt; consumer,
+                                 final Map&lt;TaskId, Set&lt;TopicPartition&gt;&gt; tasksToBeCreated) {
+        // TODO: change type to `StreamTask`
+<span class="fc" id="L139">        final List&lt;Task&gt; createdTasks = new ArrayList&lt;&gt;();</span>
+<span class="fc bfc" id="L140" title="All 2 branches covered.">        for (final Map.Entry&lt;TaskId, Set&lt;TopicPartition&gt;&gt; newTaskAndPartitions : tasksToBeCreated.entrySet()) {</span>
+<span class="fc" id="L141">            final TaskId taskId = newTaskAndPartitions.getKey();</span>
+<span class="fc" id="L142">            final Set&lt;TopicPartition&gt; partitions = newTaskAndPartitions.getValue();</span>
+
+<span class="fc" id="L144">            final LogContext logContext = getLogContext(taskId);</span>
+
+<span class="fc" id="L146">            final ProcessorTopology topology = builder.buildSubtopology(taskId.subtopology());</span>
+
+<span class="fc" id="L148">            final ProcessorStateManager stateManager = new ProcessorStateManager(</span>
+                taskId,
+                Task.TaskType.ACTIVE,
+<span class="fc" id="L151">                StreamThread.eosEnabled(config),</span>
+                logContext,
+                stateDirectory,
+                storeChangelogReader,
+<span class="fc" id="L155">                topology.storeToChangelogTopic(),</span>
+                partitions
+            );
+
+<span class="fc" id="L159">            final InternalProcessorContext context = new ProcessorContextImpl(</span>
+                taskId,
+                config,
+                stateManager,
+                streamsMetrics,
+                cache
+            );
+
+<span class="fc" id="L167">            createdTasks.add(</span>
+<span class="fc" id="L168">                createActiveTask(</span>
+                    taskId,
+                    partitions,
+                    consumer,
+                    logContext,
+                    topology,
+                    stateManager,
+                    context
+                )
+            );
+<span class="fc" id="L178">        }</span>
+<span class="fc" id="L179">        return createdTasks;</span>
+    }
+
+    StreamTask createActiveTaskFromStandby(final StandbyTask standbyTask,
+                                           final Set&lt;TopicPartition&gt; inputPartitions,
+                                           final Consumer&lt;byte[], byte[]&gt; consumer) {
+<span class="nc" id="L185">        final InternalProcessorContext context = standbyTask.processorContext();</span>
+<span class="nc" id="L186">        final ProcessorStateManager stateManager = standbyTask.stateMgr;</span>
+<span class="nc" id="L187">        final LogContext logContext = getLogContext(standbyTask.id);</span>
+
+<span class="nc" id="L189">        standbyTask.closeCleanAndRecycleState();</span>
+<span class="nc" id="L190">        stateManager.transitionTaskType(TaskType.ACTIVE, logContext);</span>
+
+<span class="nc" id="L192">        return createActiveTask(</span>
+            standbyTask.id,
+            inputPartitions,
+            consumer,
+            logContext,
+<span class="nc" id="L197">            builder.buildSubtopology(standbyTask.id.subtopology()),</span>
+            stateManager,
+            context
+        );
+    }
+
+    private StreamTask createActiveTask(final TaskId taskId,
+                                        final Set&lt;TopicPartition&gt; inputPartitions,
+                                        final Consumer&lt;byte[], byte[]&gt; consumer,
+                                        final LogContext logContext,
+                                        final ProcessorTopology topology,
+                                        final ProcessorStateManager stateManager,
+                                        final InternalProcessorContext context) {
+        final StreamsProducer streamsProducer;
+<span class="fc bfc" id="L211" title="All 2 branches covered.">        if (processingMode == StreamThread.ProcessingMode.EXACTLY_ONCE_ALPHA) {</span>
+<span class="fc" id="L212">            log.info(&quot;Creating producer client for task {}&quot;, taskId);</span>
+<span class="fc" id="L213">            streamsProducer = new StreamsProducer(</span>
+                config,
+                threadId,
+                clientSupplier,
+                taskId,
+                null,
+                logContext);
+<span class="fc" id="L220">            taskProducers.put(taskId, streamsProducer);</span>
+        } else {
+<span class="fc" id="L222">            streamsProducer = threadProducer;</span>
+        }
+
+<span class="fc" id="L225">        final RecordCollector recordCollector = new RecordCollectorImpl(</span>
+            logContext,
+            taskId,
+            streamsProducer,
+<span class="fc" id="L229">            config.defaultProductionExceptionHandler(),</span>
+            streamsMetrics
+        );
+
+<span class="fc" id="L233">        final StreamTask task = new StreamTask(</span>
+            taskId,
+            inputPartitions,
+            topology,
+            consumer,
+            config,
+            streamsMetrics,
+            stateDirectory,
+            cache,
+            time,
+            stateManager,
+            recordCollector,
+            context,
+            logContext
+        );
+
+<span class="fc" id="L249">        log.trace(&quot;Created task {} with assigned partitions {}&quot;, taskId, inputPartitions);</span>
+<span class="fc" id="L250">        createTaskSensor.record();</span>
+<span class="fc" id="L251">        return task;</span>
+    }
+
+    void closeThreadProducerIfNeeded() {
+<span class="fc bfc" id="L255" title="All 2 branches covered.">        if (threadProducer != null) {</span>
+            try {
+<span class="fc" id="L257">                threadProducer.close();</span>
+<span class="fc" id="L258">            } catch (final RuntimeException e) {</span>
+<span class="fc" id="L259">                throw new StreamsException(&quot;Thread producer encounter error trying to close.&quot;, e);</span>
+<span class="fc" id="L260">            }</span>
+        }
+<span class="fc" id="L262">    }</span>
+
+    void closeAndRemoveTaskProducerIfNeeded(final TaskId id) {
+<span class="fc" id="L265">        final StreamsProducer taskProducer = taskProducers.remove(id);</span>
+<span class="fc bfc" id="L266" title="All 2 branches covered.">        if (taskProducer != null) {</span>
+            try {
+<span class="fc" id="L268">                taskProducer.close();</span>
+<span class="fc" id="L269">            } catch (final RuntimeException e) {</span>
+<span class="fc" id="L270">                throw new StreamsException(&quot;[&quot; + id + &quot;] task producer encounter error trying to close.&quot;, e);</span>
+<span class="fc" id="L271">            }</span>
+        }
+<span class="fc" id="L273">    }</span>
+
+    Map&lt;MetricName, Metric&gt; producerMetrics() {
+        // When EOS is turned on, each task will have its own producer client
+        // and the producer object passed in here will be null. We would then iterate through
+        // all the active tasks and add their metrics to the output metrics map.
+<span class="fc bfc" id="L279" title="All 2 branches covered.">        final Collection&lt;StreamsProducer&gt; producers = threadProducer != null ?</span>
+<span class="fc" id="L280">            Collections.singleton(threadProducer) :</span>
+<span class="fc" id="L281">            taskProducers.values();</span>
+<span class="fc" id="L282">        return ClientUtils.producerMetrics(producers);</span>
+    }
+
+    Set&lt;String&gt; producerClientIds() {
+<span class="fc bfc" id="L286" title="All 2 branches covered.">        if (threadProducer != null) {</span>
+<span class="fc" id="L287">            return Collections.singleton(getThreadProducerClientId(threadId));</span>
+        } else {
+<span class="fc" id="L289">            return taskProducers.keySet()</span>
+<span class="fc" id="L290">                                .stream()</span>
+<span class="fc" id="L291">                                .map(taskId -&gt; getTaskProducerClientId(threadId, taskId))</span>
+<span class="fc" id="L292">                                .collect(Collectors.toSet());</span>
+        }
+    }
+
+    private LogContext getLogContext(final TaskId taskId) {
+<span class="fc" id="L297">        final String threadIdPrefix = String.format(&quot;stream-thread [%s] &quot;, Thread.currentThread().getName());</span>
+<span class="fc" id="L298">        final String logPrefix = threadIdPrefix + String.format(&quot;%s [%s] &quot;, &quot;task&quot;, taskId);</span>
+<span class="fc" id="L299">        return new LogContext(logPrefix);</span>
+    }
+
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

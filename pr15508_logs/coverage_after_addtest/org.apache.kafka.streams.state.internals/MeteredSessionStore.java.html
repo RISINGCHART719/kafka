@@ -1,0 +1,398 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>MeteredSessionStore.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">streams</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.streams.state.internals</a> &gt; <span class="el_source">MeteredSessionStore.java</span></div><h1>MeteredSessionStore.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.streams.state.internals;
+
+import org.apache.kafka.common.metrics.Sensor;
+import org.apache.kafka.common.serialization.Serde;
+import org.apache.kafka.common.utils.Bytes;
+import org.apache.kafka.common.utils.Time;
+import org.apache.kafka.streams.errors.ProcessorStateException;
+import org.apache.kafka.streams.kstream.Windowed;
+import org.apache.kafka.streams.kstream.internals.Change;
+import org.apache.kafka.streams.kstream.internals.WrappingNullableUtils;
+import org.apache.kafka.streams.processor.ProcessorContext;
+import org.apache.kafka.streams.processor.internals.SerdeGetter;
+import org.apache.kafka.streams.processor.StateStore;
+import org.apache.kafka.streams.processor.StateStoreContext;
+import org.apache.kafka.streams.processor.api.Record;
+import org.apache.kafka.streams.processor.internals.InternalProcessorContext;
+import org.apache.kafka.streams.processor.internals.ProcessorContextUtils;
+import org.apache.kafka.streams.processor.internals.ProcessorStateManager;
+import org.apache.kafka.streams.processor.internals.metrics.StreamsMetricsImpl;
+import org.apache.kafka.streams.state.KeyValueIterator;
+import org.apache.kafka.streams.state.SessionStore;
+import org.apache.kafka.streams.state.StateSerdes;
+import org.apache.kafka.streams.state.internals.metrics.StateStoreMetrics;
+
+import java.util.Objects;
+
+import static org.apache.kafka.streams.processor.internals.metrics.StreamsMetricsImpl.maybeMeasureLatency;
+
+public class MeteredSessionStore&lt;K, V&gt;
+    extends WrappedStateStore&lt;SessionStore&lt;Bytes, byte[]&gt;, Windowed&lt;K&gt;, V&gt;
+    implements SessionStore&lt;K, V&gt; {
+
+    private final String metricsScope;
+    private final Serde&lt;K&gt; keySerde;
+    private final Serde&lt;V&gt; valueSerde;
+    private final Time time;
+    private StateSerdes&lt;K, V&gt; serdes;
+    private StreamsMetricsImpl streamsMetrics;
+    private Sensor putSensor;
+    private Sensor fetchSensor;
+    private Sensor flushSensor;
+    private Sensor removeSensor;
+    private Sensor e2eLatencySensor;
+    private InternalProcessorContext context;
+    private String taskId;
+
+    MeteredSessionStore(final SessionStore&lt;Bytes, byte[]&gt; inner,
+                        final String metricsScope,
+                        final Serde&lt;K&gt; keySerde,
+                        final Serde&lt;V&gt; valueSerde,
+                        final Time time) {
+<span class="nc" id="L68">        super(inner);</span>
+<span class="nc" id="L69">        this.metricsScope = metricsScope;</span>
+<span class="nc" id="L70">        this.keySerde = keySerde;</span>
+<span class="nc" id="L71">        this.valueSerde = valueSerde;</span>
+<span class="nc" id="L72">        this.time = time;</span>
+<span class="nc" id="L73">    }</span>
+
+    @Deprecated
+    @Override
+    public void init(final ProcessorContext context,
+                     final StateStore root) {
+<span class="nc bnc" id="L79" title="All 2 branches missed.">        this.context = context instanceof InternalProcessorContext ? (InternalProcessorContext) context : null;</span>
+<span class="nc" id="L80">        initStoreSerde(context);</span>
+<span class="nc" id="L81">        taskId = context.taskId().toString();</span>
+<span class="nc" id="L82">        streamsMetrics = (StreamsMetricsImpl) context.metrics();</span>
+
+<span class="nc" id="L84">        registerMetrics();</span>
+<span class="nc" id="L85">        final Sensor restoreSensor =</span>
+<span class="nc" id="L86">            StateStoreMetrics.restoreSensor(taskId, metricsScope, name(), streamsMetrics);</span>
+
+        // register and possibly restore the state from the logs
+<span class="nc" id="L89">        maybeMeasureLatency(() -&gt; super.init(context, root), time, restoreSensor);</span>
+<span class="nc" id="L90">    }</span>
+
+    @Override
+    public void init(final StateStoreContext context,
+                     final StateStore root) {
+<span class="nc bnc" id="L95" title="All 2 branches missed.">        this.context = context instanceof InternalProcessorContext ? (InternalProcessorContext) context : null;</span>
+<span class="nc" id="L96">        initStoreSerde(context);</span>
+<span class="nc" id="L97">        taskId = context.taskId().toString();</span>
+<span class="nc" id="L98">        streamsMetrics = (StreamsMetricsImpl) context.metrics();</span>
+
+<span class="nc" id="L100">        registerMetrics();</span>
+<span class="nc" id="L101">        final Sensor restoreSensor =</span>
+<span class="nc" id="L102">            StateStoreMetrics.restoreSensor(taskId, metricsScope, name(), streamsMetrics);</span>
+
+        // register and possibly restore the state from the logs
+<span class="nc" id="L105">        maybeMeasureLatency(() -&gt; super.init(context, root), time, restoreSensor);</span>
+<span class="nc" id="L106">    }</span>
+
+    private void registerMetrics() {
+<span class="nc" id="L109">        putSensor = StateStoreMetrics.putSensor(taskId, metricsScope, name(), streamsMetrics);</span>
+<span class="nc" id="L110">        fetchSensor = StateStoreMetrics.fetchSensor(taskId, metricsScope, name(), streamsMetrics);</span>
+<span class="nc" id="L111">        flushSensor = StateStoreMetrics.flushSensor(taskId, metricsScope, name(), streamsMetrics);</span>
+<span class="nc" id="L112">        removeSensor = StateStoreMetrics.removeSensor(taskId, metricsScope, name(), streamsMetrics);</span>
+<span class="nc" id="L113">        e2eLatencySensor = StateStoreMetrics.e2ELatencySensor(taskId, metricsScope, name(), streamsMetrics);</span>
+<span class="nc" id="L114">    }</span>
+
+
+    private void initStoreSerde(final ProcessorContext context) {
+<span class="nc" id="L118">        final String storeName = name();</span>
+<span class="nc" id="L119">        final String changelogTopic = ProcessorContextUtils.changelogFor(context, storeName);</span>
+<span class="nc" id="L120">        serdes = new StateSerdes&lt;&gt;(</span>
+<span class="nc bnc" id="L121" title="All 2 branches missed.">            changelogTopic != null ?</span>
+<span class="nc" id="L122">                changelogTopic :</span>
+<span class="nc" id="L123">                ProcessorStateManager.storeChangelogTopic(context.applicationId(), storeName),</span>
+<span class="nc" id="L124">                WrappingNullableUtils.prepareKeySerde(keySerde, new SerdeGetter(context)),</span>
+<span class="nc" id="L125">                WrappingNullableUtils.prepareValueSerde(valueSerde, new SerdeGetter(context))</span>
+        );
+<span class="nc" id="L127">    }</span>
+
+    private void initStoreSerde(final StateStoreContext context) {
+<span class="nc" id="L130">        final String storeName = name();</span>
+<span class="nc" id="L131">        final String changelogTopic = ProcessorContextUtils.changelogFor(context, storeName);</span>
+<span class="nc" id="L132">        serdes = new StateSerdes&lt;&gt;(</span>
+<span class="nc bnc" id="L133" title="All 2 branches missed.">            changelogTopic != null ?</span>
+<span class="nc" id="L134">                changelogTopic :</span>
+<span class="nc" id="L135">                ProcessorStateManager.storeChangelogTopic(context.applicationId(), storeName),</span>
+<span class="nc" id="L136">                WrappingNullableUtils.prepareKeySerde(keySerde, new SerdeGetter(context)),</span>
+<span class="nc" id="L137">                WrappingNullableUtils.prepareValueSerde(valueSerde, new SerdeGetter(context))</span>
+        );
+<span class="nc" id="L139">    }</span>
+
+    @SuppressWarnings(&quot;unchecked&quot;)
+    @Override
+    public boolean setFlushListener(final CacheFlushListener&lt;Windowed&lt;K&gt;, V&gt; listener,
+                                    final boolean sendOldValues) {
+<span class="nc" id="L145">        final SessionStore&lt;Bytes, byte[]&gt; wrapped = wrapped();</span>
+<span class="nc bnc" id="L146" title="All 2 branches missed.">        if (wrapped instanceof CachedStateStore) {</span>
+<span class="nc" id="L147">            return ((CachedStateStore&lt;byte[], byte[]&gt;) wrapped).setFlushListener(</span>
+<span class="nc" id="L148">                new CacheFlushListener&lt;byte[], byte[]&gt;() {</span>
+                    @Override
+                    public void apply(final byte[] key, final byte[] newValue, final byte[] oldValue, final long timestamp) {
+<span class="nc" id="L151">                        listener.apply(</span>
+<span class="nc" id="L152">                            SessionKeySchema.from(key, serdes.keyDeserializer(), serdes.topic()),</span>
+<span class="nc bnc" id="L153" title="All 2 branches missed.">                            newValue != null ? serdes.valueFrom(newValue) : null,</span>
+<span class="nc bnc" id="L154" title="All 2 branches missed.">                            oldValue != null ? serdes.valueFrom(oldValue) : null,</span>
+                            timestamp
+                        );
+<span class="nc" id="L157">                    }</span>
+
+                    @Override
+                    public void apply(final Record&lt;byte[], Change&lt;byte[]&gt;&gt; record) {
+<span class="nc" id="L161">                        listener.apply(</span>
+<span class="nc" id="L162">                            record.withKey(SessionKeySchema.from(record.key(), serdes.keyDeserializer(), serdes.topic()))</span>
+<span class="nc" id="L163">                                  .withValue(new Change&lt;&gt;(</span>
+<span class="nc bnc" id="L164" title="All 2 branches missed.">                                      record.value().newValue != null ? serdes.valueFrom(record.value().newValue) : null,</span>
+<span class="nc bnc" id="L165" title="All 2 branches missed.">                                      record.value().oldValue != null ? serdes.valueFrom(record.value().oldValue) : null</span>
+                                  ))
+                        );
+<span class="nc" id="L168">                    }</span>
+                },
+                sendOldValues);
+        }
+<span class="nc" id="L172">        return false;</span>
+    }
+
+    @Override
+    public void put(final Windowed&lt;K&gt; sessionKey,
+                    final V aggregate) {
+<span class="nc" id="L178">        Objects.requireNonNull(sessionKey, &quot;sessionKey can't be null&quot;);</span>
+<span class="nc" id="L179">        Objects.requireNonNull(sessionKey.key(), &quot;sessionKey.key() can't be null&quot;);</span>
+<span class="nc" id="L180">        Objects.requireNonNull(sessionKey.window(), &quot;sessionKey.window() can't be null&quot;);</span>
+
+        try {
+<span class="nc" id="L183">            maybeMeasureLatency(</span>
+                () -&gt; {
+<span class="nc" id="L185">                    final Bytes key = keyBytes(sessionKey.key());</span>
+<span class="nc" id="L186">                    wrapped().put(new Windowed&lt;&gt;(key, sessionKey.window()), serdes.rawValue(aggregate));</span>
+<span class="nc" id="L187">                },</span>
+                time,
+                putSensor
+            );
+<span class="nc" id="L191">            maybeRecordE2ELatency();</span>
+<span class="nc" id="L192">        } catch (final ProcessorStateException e) {</span>
+<span class="nc" id="L193">            final String message = String.format(e.getMessage(), sessionKey.key(), aggregate);</span>
+<span class="nc" id="L194">            throw new ProcessorStateException(message, e);</span>
+<span class="nc" id="L195">        }</span>
+<span class="nc" id="L196">    }</span>
+
+    @Override
+    public void remove(final Windowed&lt;K&gt; sessionKey) {
+<span class="nc" id="L200">        Objects.requireNonNull(sessionKey, &quot;sessionKey can't be null&quot;);</span>
+<span class="nc" id="L201">        Objects.requireNonNull(sessionKey.key(), &quot;sessionKey.key() can't be null&quot;);</span>
+<span class="nc" id="L202">        Objects.requireNonNull(sessionKey.window(), &quot;sessionKey.window() can't be null&quot;);</span>
+
+        try {
+<span class="nc" id="L205">            maybeMeasureLatency(</span>
+                () -&gt; {
+<span class="nc" id="L207">                    final Bytes key = keyBytes(sessionKey.key());</span>
+<span class="nc" id="L208">                    wrapped().remove(new Windowed&lt;&gt;(key, sessionKey.window()));</span>
+<span class="nc" id="L209">                },</span>
+                time,
+                removeSensor
+            );
+<span class="nc" id="L213">        } catch (final ProcessorStateException e) {</span>
+<span class="nc" id="L214">            final String message = String.format(e.getMessage(), sessionKey.key());</span>
+<span class="nc" id="L215">            throw new ProcessorStateException(message, e);</span>
+<span class="nc" id="L216">        }</span>
+<span class="nc" id="L217">    }</span>
+
+    @Override
+    public V fetchSession(final K key, final long earliestSessionEndTime, final long latestSessionStartTime) {
+<span class="nc" id="L221">        Objects.requireNonNull(key, &quot;key cannot be null&quot;);</span>
+<span class="nc" id="L222">        return maybeMeasureLatency(</span>
+            () -&gt; {
+<span class="nc" id="L224">                final Bytes bytesKey = keyBytes(key);</span>
+<span class="nc" id="L225">                final byte[] result = wrapped().fetchSession(</span>
+                    bytesKey,
+                    earliestSessionEndTime,
+                    latestSessionStartTime
+                );
+<span class="nc bnc" id="L230" title="All 2 branches missed.">                if (result == null) {</span>
+<span class="nc" id="L231">                    return null;</span>
+                }
+<span class="nc" id="L233">                return serdes.valueFrom(result);</span>
+            },
+            time,
+            fetchSensor
+        );
+    }
+
+    @Override
+    public KeyValueIterator&lt;Windowed&lt;K&gt;, V&gt; fetch(final K key) {
+<span class="nc" id="L242">        Objects.requireNonNull(key, &quot;key cannot be null&quot;);</span>
+<span class="nc" id="L243">        return new MeteredWindowedKeyValueIterator&lt;&gt;(</span>
+<span class="nc" id="L244">            wrapped().fetch(keyBytes(key)),</span>
+            fetchSensor,
+            streamsMetrics,
+            serdes,
+            time);
+    }
+
+    @Override
+    public KeyValueIterator&lt;Windowed&lt;K&gt;, V&gt; backwardFetch(final K key) {
+<span class="nc" id="L253">        Objects.requireNonNull(key, &quot;key cannot be null&quot;);</span>
+<span class="nc" id="L254">        return new MeteredWindowedKeyValueIterator&lt;&gt;(</span>
+<span class="nc" id="L255">            wrapped().backwardFetch(keyBytes(key)),</span>
+            fetchSensor,
+            streamsMetrics,
+            serdes,
+            time
+        );
+    }
+
+    @Override
+    public KeyValueIterator&lt;Windowed&lt;K&gt;, V&gt; fetch(final K keyFrom,
+                                                  final K keyTo) {
+<span class="nc" id="L266">        Objects.requireNonNull(keyFrom, &quot;keyFrom cannot be null&quot;);</span>
+<span class="nc" id="L267">        Objects.requireNonNull(keyTo, &quot;keyTo cannot be null&quot;);</span>
+<span class="nc" id="L268">        return new MeteredWindowedKeyValueIterator&lt;&gt;(</span>
+<span class="nc" id="L269">            wrapped().fetch(keyBytes(keyFrom), keyBytes(keyTo)),</span>
+            fetchSensor,
+            streamsMetrics,
+            serdes,
+            time);
+    }
+
+    @Override
+    public KeyValueIterator&lt;Windowed&lt;K&gt;, V&gt; backwardFetch(final K keyFrom,
+                                                          final K keyTo) {
+<span class="nc" id="L279">        Objects.requireNonNull(keyFrom, &quot;keyFrom cannot be null&quot;);</span>
+<span class="nc" id="L280">        Objects.requireNonNull(keyTo, &quot;keyTo cannot be null&quot;);</span>
+<span class="nc" id="L281">        return new MeteredWindowedKeyValueIterator&lt;&gt;(</span>
+<span class="nc" id="L282">            wrapped().backwardFetch(keyBytes(keyFrom), keyBytes(keyTo)),</span>
+            fetchSensor,
+            streamsMetrics,
+            serdes,
+            time
+        );
+    }
+
+    @Override
+    public KeyValueIterator&lt;Windowed&lt;K&gt;, V&gt; findSessions(final K key,
+                                                         final long earliestSessionEndTime,
+                                                         final long latestSessionStartTime) {
+<span class="nc" id="L294">        Objects.requireNonNull(key, &quot;key cannot be null&quot;);</span>
+<span class="nc" id="L295">        final Bytes bytesKey = keyBytes(key);</span>
+<span class="nc" id="L296">        return new MeteredWindowedKeyValueIterator&lt;&gt;(</span>
+<span class="nc" id="L297">            wrapped().findSessions(</span>
+                bytesKey,
+                earliestSessionEndTime,
+                latestSessionStartTime),
+            fetchSensor,
+            streamsMetrics,
+            serdes,
+            time);
+    }
+
+    @Override
+    public KeyValueIterator&lt;Windowed&lt;K&gt;, V&gt; backwardFindSessions(final K key,
+                                                                 final long earliestSessionEndTime,
+                                                                 final long latestSessionStartTime) {
+<span class="nc" id="L311">        Objects.requireNonNull(key, &quot;key cannot be null&quot;);</span>
+<span class="nc" id="L312">        final Bytes bytesKey = keyBytes(key);</span>
+<span class="nc" id="L313">        return new MeteredWindowedKeyValueIterator&lt;&gt;(</span>
+<span class="nc" id="L314">            wrapped().backwardFindSessions(</span>
+                bytesKey,
+                earliestSessionEndTime,
+                latestSessionStartTime
+            ),
+            fetchSensor,
+            streamsMetrics,
+            serdes,
+            time
+        );
+    }
+
+    @Override
+    public KeyValueIterator&lt;Windowed&lt;K&gt;, V&gt; findSessions(final K keyFrom,
+                                                         final K keyTo,
+                                                         final long earliestSessionEndTime,
+                                                         final long latestSessionStartTime) {
+<span class="nc" id="L331">        Objects.requireNonNull(keyFrom, &quot;keyFrom cannot be null&quot;);</span>
+<span class="nc" id="L332">        Objects.requireNonNull(keyTo, &quot;keyTo cannot be null&quot;);</span>
+<span class="nc" id="L333">        final Bytes bytesKeyFrom = keyBytes(keyFrom);</span>
+<span class="nc" id="L334">        final Bytes bytesKeyTo = keyBytes(keyTo);</span>
+<span class="nc" id="L335">        return new MeteredWindowedKeyValueIterator&lt;&gt;(</span>
+<span class="nc" id="L336">            wrapped().findSessions(</span>
+                bytesKeyFrom,
+                bytesKeyTo,
+                earliestSessionEndTime,
+                latestSessionStartTime),
+            fetchSensor,
+            streamsMetrics,
+            serdes,
+            time);
+    }
+
+    @Override
+    public KeyValueIterator&lt;Windowed&lt;K&gt;, V&gt; backwardFindSessions(final K keyFrom,
+                                                                 final K keyTo,
+                                                                 final long earliestSessionEndTime,
+                                                                 final long latestSessionStartTime) {
+<span class="nc" id="L352">        Objects.requireNonNull(keyFrom, &quot;keyFrom cannot be null&quot;);</span>
+<span class="nc" id="L353">        Objects.requireNonNull(keyTo, &quot;keyTo cannot be null&quot;);</span>
+<span class="nc" id="L354">        final Bytes bytesKeyFrom = keyBytes(keyFrom);</span>
+<span class="nc" id="L355">        final Bytes bytesKeyTo = keyBytes(keyTo);</span>
+<span class="nc" id="L356">        return new MeteredWindowedKeyValueIterator&lt;&gt;(</span>
+<span class="nc" id="L357">            wrapped().backwardFindSessions(</span>
+                bytesKeyFrom,
+                bytesKeyTo,
+                earliestSessionEndTime,
+                latestSessionStartTime
+            ),
+            fetchSensor,
+            streamsMetrics,
+            serdes,
+            time
+        );
+    }
+
+    @Override
+    public void flush() {
+<span class="nc" id="L372">        maybeMeasureLatency(super::flush, time, flushSensor);</span>
+<span class="nc" id="L373">    }</span>
+
+    @Override
+    public void close() {
+        try {
+<span class="nc" id="L378">            wrapped().close();</span>
+        } finally {
+<span class="nc" id="L380">            streamsMetrics.removeAllStoreLevelSensorsAndMetrics(taskId, name());</span>
+        }
+<span class="nc" id="L382">    }</span>
+
+    private Bytes keyBytes(final K key) {
+<span class="nc" id="L385">        return Bytes.wrap(serdes.rawKey(key));</span>
+    }
+
+    private void maybeRecordE2ELatency() {
+        // Context is null if the provided context isn't an implementation of InternalProcessorContext.
+        // In that case, we _can't_ get the current timestamp, so we don't record anything.
+<span class="nc bnc" id="L391" title="All 4 branches missed.">        if (e2eLatencySensor.shouldRecord() &amp;&amp; context != null) {</span>
+<span class="nc" id="L392">            final long currentTime = time.milliseconds();</span>
+<span class="nc" id="L393">            final long e2eLatency =  currentTime - context.timestamp();</span>
+<span class="nc" id="L394">            e2eLatencySensor.record(e2eLatency, currentTime);</span>
+        }
+<span class="nc" id="L396">    }</span>
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

@@ -1,0 +1,1696 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>KafkaStreams.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">streams</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.streams</a> &gt; <span class="el_source">KafkaStreams.java</span></div><h1>KafkaStreams.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.streams;
+
+import org.apache.kafka.clients.CommonClientConfigs;
+import org.apache.kafka.clients.admin.Admin;
+import org.apache.kafka.clients.admin.ListOffsetsResult.ListOffsetsResultInfo;
+import org.apache.kafka.clients.admin.MemberToRemove;
+import org.apache.kafka.clients.admin.RemoveMembersFromConsumerGroupOptions;
+import org.apache.kafka.clients.admin.RemoveMembersFromConsumerGroupResult;
+import org.apache.kafka.clients.consumer.KafkaConsumer;
+import org.apache.kafka.clients.producer.KafkaProducer;
+import org.apache.kafka.common.Metric;
+import org.apache.kafka.common.MetricName;
+import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.errors.TimeoutException;
+import org.apache.kafka.common.metrics.JmxReporter;
+import org.apache.kafka.common.metrics.KafkaMetricsContext;
+import org.apache.kafka.common.metrics.MetricConfig;
+import org.apache.kafka.common.metrics.Metrics;
+import org.apache.kafka.common.metrics.MetricsContext;
+import org.apache.kafka.common.metrics.MetricsReporter;
+import org.apache.kafka.common.metrics.Sensor;
+import org.apache.kafka.common.metrics.Sensor.RecordingLevel;
+import org.apache.kafka.common.serialization.Serializer;
+import org.apache.kafka.common.utils.LogContext;
+import org.apache.kafka.common.utils.Time;
+import org.apache.kafka.streams.errors.InvalidStateStoreException;
+import org.apache.kafka.streams.errors.ProcessorStateException;
+import org.apache.kafka.streams.errors.StreamsException;
+import org.apache.kafka.streams.errors.StreamsNotStartedException;
+import org.apache.kafka.streams.errors.StreamsUncaughtExceptionHandler;
+import org.apache.kafka.streams.errors.TopologyException;
+import org.apache.kafka.streams.errors.UnknownStateStoreException;
+import org.apache.kafka.streams.errors.InvalidStateStorePartitionException;
+import org.apache.kafka.streams.internals.metrics.ClientMetrics;
+import org.apache.kafka.streams.processor.StateRestoreListener;
+import org.apache.kafka.streams.processor.StateStore;
+import org.apache.kafka.streams.processor.StreamPartitioner;
+import org.apache.kafka.streams.processor.internals.ClientUtils;
+import org.apache.kafka.streams.processor.internals.DefaultKafkaClientSupplier;
+import org.apache.kafka.streams.processor.internals.GlobalStreamThread;
+import org.apache.kafka.streams.processor.internals.InternalTopologyBuilder;
+import org.apache.kafka.streams.processor.internals.ProcessorTopology;
+import org.apache.kafka.streams.processor.internals.StateDirectory;
+import org.apache.kafka.streams.processor.internals.StreamThread;
+import org.apache.kafka.streams.processor.internals.StreamsMetadataState;
+import org.apache.kafka.streams.processor.internals.Task;
+import org.apache.kafka.streams.processor.internals.ThreadStateTransitionValidator;
+import org.apache.kafka.streams.processor.internals.assignment.AssignorError;
+import org.apache.kafka.streams.processor.internals.metrics.StreamsMetricsImpl;
+import org.apache.kafka.streams.state.HostInfo;
+import org.apache.kafka.streams.state.internals.GlobalStateStoreProvider;
+import org.apache.kafka.streams.state.internals.QueryableStoreProvider;
+import org.apache.kafka.streams.state.internals.StreamThreadStateStoreProvider;
+import org.slf4j.Logger;
+
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedList;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.Properties;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
+import java.util.stream.Collectors;
+
+import static org.apache.kafka.streams.StreamsConfig.METRICS_RECORDING_LEVEL_CONFIG;
+import static org.apache.kafka.streams.errors.StreamsUncaughtExceptionHandler.StreamThreadExceptionResponse.SHUTDOWN_CLIENT;
+import static org.apache.kafka.streams.internals.ApiUtils.prepareMillisCheckFailMsgPrefix;
+import static org.apache.kafka.streams.internals.ApiUtils.validateMillisecondDuration;
+import static org.apache.kafka.streams.processor.internals.ClientUtils.fetchEndOffsets;
+
+/**
+ * A Kafka client that allows for performing continuous computation on input coming from one or more input topics and
+ * sends output to zero, one, or more output topics.
+ * &lt;p&gt;
+ * The computational logic can be specified either by using the {@link Topology} to define a DAG topology of
+ * {@link org.apache.kafka.streams.processor.api.Processor}s or by using the {@link StreamsBuilder} which provides the high-level DSL to define
+ * transformations.
+ * &lt;p&gt;
+ * One {@code KafkaStreams} instance can contain one or more threads specified in the configs for the processing work.
+ * &lt;p&gt;
+ * A {@code KafkaStreams} instance can co-ordinate with any other instances with the same
+ * {@link StreamsConfig#APPLICATION_ID_CONFIG application ID} (whether in the same process, on other processes on this
+ * machine, or on remote machines) as a single (possibly distributed) stream processing application.
+ * These instances will divide up the work based on the assignment of the input topic partitions so that all partitions
+ * are being consumed.
+ * If instances are added or fail, all (remaining) instances will rebalance the partition assignment among themselves
+ * to balance processing load and ensure that all input topic partitions are processed.
+ * &lt;p&gt;
+ * Internally a {@code KafkaStreams} instance contains a normal {@link KafkaProducer} and {@link KafkaConsumer} instance
+ * that is used for reading input and writing output.
+ * &lt;p&gt;
+ * A simple example might look like this:
+ * &lt;pre&gt;{@code
+ * Properties props = new Properties();
+ * props.put(StreamsConfig.APPLICATION_ID_CONFIG, &quot;my-stream-processing-application&quot;);
+ * props.put(StreamsConfig.BOOTSTRAP_SERVERS_CONFIG, &quot;localhost:9092&quot;);
+ * props.put(StreamsConfig.DEFAULT_KEY_SERDE_CLASS_CONFIG, Serdes.String().getClass());
+ * props.put(StreamsConfig.DEFAULT_VALUE_SERDE_CLASS_CONFIG, Serdes.String().getClass());
+ *
+ * StreamsBuilder builder = new StreamsBuilder();
+ * builder.&lt;String, String&gt;stream(&quot;my-input-topic&quot;).mapValues(value -&gt; String.valueOf(value.length())).to(&quot;my-output-topic&quot;);
+ *
+ * KafkaStreams streams = new KafkaStreams(builder.build(), props);
+ * streams.start();
+ * }&lt;/pre&gt;
+ *
+ * @see org.apache.kafka.streams.StreamsBuilder
+ * @see org.apache.kafka.streams.Topology
+ */
+public class KafkaStreams implements AutoCloseable {
+
+    private static final String JMX_PREFIX = &quot;kafka.streams&quot;;
+
+    // processId is expected to be unique across JVMs and to be used
+    // in userData of the subscription request to allow assignor be aware
+    // of the co-location of stream thread's consumers. It is for internal
+    // usage only and should not be exposed to users at all.
+    private final Time time;
+    private final Logger log;
+    private final String clientId;
+    private final Metrics metrics;
+    private final StreamsConfig config;
+    protected final List&lt;StreamThread&gt; threads;
+    private final StateDirectory stateDirectory;
+    private final StreamsMetadataState streamsMetadataState;
+    private final ScheduledExecutorService stateDirCleaner;
+    private final ScheduledExecutorService rocksDBMetricsRecordingService;
+    private final Admin adminClient;
+    private final StreamsMetricsImpl streamsMetrics;
+    private final ProcessorTopology taskTopology;
+    private final ProcessorTopology globalTaskTopology;
+    private final long totalCacheSize;
+    private final StreamStateListener streamStateListener;
+    private final StateRestoreListener delegatingStateRestoreListener;
+    private final Map&lt;Long, StreamThread.State&gt; threadState;
+    private final UUID processId;
+    private final KafkaClientSupplier clientSupplier;
+    private final InternalTopologyBuilder internalTopologyBuilder;
+    private final QueryableStoreProvider queryableStoreProvider;
+
+    GlobalStreamThread globalStreamThread;
+    private KafkaStreams.StateListener stateListener;
+    private StateRestoreListener globalStateRestoreListener;
+    private boolean oldHandler;
+    private java.util.function.Consumer&lt;Throwable&gt; streamsUncaughtExceptionHandler;
+<span class="fc" id="L178">    private final Object changeThreadCount = new Object();</span>
+
+    // container states
+    /**
+     * Kafka Streams states are the possible state that a Kafka Streams instance can be in.
+     * An instance must only be in one state at a time.
+     * The expected state transition with the following defined states is:
+     *
+     * &lt;pre&gt;
+     *                 +--------------+
+     *         +&amp;lt;----- | Created (0)  |
+     *         |       +-----+--------+
+     *         |             |
+     *         |             v
+     *         |       +----+--+------+
+     *         |       | Re-          |
+     *         +&amp;lt;----- | Balancing (1)| --------&amp;gt;+
+     *         |       +-----+-+------+          |
+     *         |             | ^                 |
+     *         |             v |                 |
+     *         |       +--------------+          v
+     *         |       | Running (2)  | --------&amp;gt;+
+     *         |       +------+-------+          |
+     *         |              |                  |
+     *         |              v                  |
+     *         |       +------+-------+     +----+-------+
+     *         +-----&amp;gt; | Pending      |     | Pending    |
+     *                 | Shutdown (3) |     | Error (5)  |
+     *                 +------+-------+     +-----+------+
+     *                        |                   |
+     *                        v                   v
+     *                 +------+-------+     +-----+--------+
+     *                 | Not          |     | Error (6)    |
+     *                 | Running (4)  |     +--------------+
+     *                 +--------------+
+     *
+     *
+     * &lt;/pre&gt;
+     * Note the following:
+     * - RUNNING state will transit to REBALANCING if any of its threads is in PARTITION_REVOKED or PARTITIONS_ASSIGNED state
+     * - REBALANCING state will transit to RUNNING if all of its threads are in RUNNING state
+     * - Any state except NOT_RUNNING, PENDING_ERROR or ERROR can go to PENDING_SHUTDOWN (whenever close is called)
+     * - Of special importance: If the global stream thread dies, or all stream threads die (or both) then
+     *   the instance will be in the ERROR state. The user will not need to close it.
+     */
+<span class="fc" id="L223">    public enum State {</span>
+<span class="fc" id="L224">        CREATED(1, 3),          // 0</span>
+<span class="fc" id="L225">        REBALANCING(2, 3, 5),   // 1</span>
+<span class="fc" id="L226">        RUNNING(1, 2, 3, 5),    // 2</span>
+<span class="fc" id="L227">        PENDING_SHUTDOWN(4),    // 3</span>
+<span class="fc" id="L228">        NOT_RUNNING,            // 4</span>
+<span class="fc" id="L229">        PENDING_ERROR(6),       // 5</span>
+<span class="fc" id="L230">        ERROR;                  // 6</span>
+
+<span class="fc" id="L232">        private final Set&lt;Integer&gt; validTransitions = new HashSet&lt;&gt;();</span>
+
+<span class="fc" id="L234">        State(final Integer... validTransitions) {</span>
+<span class="fc" id="L235">            this.validTransitions.addAll(Arrays.asList(validTransitions));</span>
+<span class="fc" id="L236">        }</span>
+
+        public boolean isRunningOrRebalancing() {
+<span class="pc bpc" id="L239" title="1 of 4 branches missed.">            return equals(RUNNING) || equals(REBALANCING);</span>
+        }
+
+        public boolean isValidTransition(final State newState) {
+<span class="fc" id="L243">            return validTransitions.contains(newState.ordinal());</span>
+        }
+    }
+
+<span class="fc" id="L247">    private final Object stateLock = new Object();</span>
+<span class="fc" id="L248">    protected volatile State state = State.CREATED;</span>
+
+    private boolean waitOnState(final State targetState, final long waitMs) {
+<span class="fc" id="L251">        final long begin = time.milliseconds();</span>
+<span class="fc" id="L252">        synchronized (stateLock) {</span>
+<span class="fc" id="L253">            boolean interrupted = false;</span>
+<span class="fc" id="L254">            long elapsedMs = 0L;</span>
+            try {
+<span class="fc bfc" id="L256" title="All 2 branches covered.">                while (state != targetState) {</span>
+<span class="pc bpc" id="L257" title="1 of 2 branches missed.">                    if (waitMs &gt; elapsedMs) {</span>
+<span class="fc" id="L258">                        final long remainingMs = waitMs - elapsedMs;</span>
+                        try {
+<span class="fc" id="L260">                            stateLock.wait(remainingMs);</span>
+<span class="nc" id="L261">                        } catch (final InterruptedException e) {</span>
+<span class="nc" id="L262">                            interrupted = true;</span>
+<span class="fc" id="L263">                        }</span>
+<span class="fc" id="L264">                    } else {</span>
+<span class="nc" id="L265">                        log.debug(&quot;Cannot transit to {} within {}ms&quot;, targetState, waitMs);</span>
+<span class="nc" id="L266">                        return false;</span>
+                    }
+<span class="fc" id="L268">                    elapsedMs = time.milliseconds() - begin;</span>
+                }
+            } finally {
+                // Make sure to restore the interruption status before returning.
+                // We do not always own the current thread that executes this method, i.e., we do not know the
+                // interruption policy of the thread. The least we can do is restore the interruption status before
+                // the current thread exits this method.
+<span class="pc bpc" id="L275" title="1 of 2 branches missed.">                if (interrupted) {</span>
+<span class="nc" id="L276">                    Thread.currentThread().interrupt();</span>
+                }
+            }
+<span class="fc" id="L279">            return true;</span>
+        }
+    }
+
+    /**
+     * Sets the state
+     * @param newState New state
+     */
+    private boolean setState(final State newState) {
+        final State oldState;
+
+<span class="fc" id="L290">        synchronized (stateLock) {</span>
+<span class="fc" id="L291">            oldState = state;</span>
+
+<span class="fc bfc" id="L293" title="All 4 branches covered.">            if (state == State.PENDING_SHUTDOWN &amp;&amp; newState != State.NOT_RUNNING) {</span>
+                // when the state is already in PENDING_SHUTDOWN, all other transitions than NOT_RUNNING (due to thread dying) will be
+                // refused but we do not throw exception here, to allow appropriate error handling
+<span class="fc" id="L296">                return false;</span>
+<span class="pc bpc" id="L297" title="5 of 6 branches missed.">            } else if (state == State.NOT_RUNNING &amp;&amp; (newState == State.PENDING_SHUTDOWN || newState == State.NOT_RUNNING)) {</span>
+                // when the state is already in NOT_RUNNING, its transition to PENDING_SHUTDOWN or NOT_RUNNING (due to consecutive close calls)
+                // will be refused but we do not throw exception here, to allow idempotent close calls
+<span class="nc" id="L300">                return false;</span>
+<span class="fc bfc" id="L301" title="All 4 branches covered.">            } else if (state == State.REBALANCING &amp;&amp; newState == State.REBALANCING) {</span>
+                // when the state is already in REBALANCING, it should not transit to REBALANCING again
+<span class="fc" id="L303">                return false;</span>
+<span class="pc bpc" id="L304" title="5 of 6 branches missed.">            } else if (state == State.ERROR &amp;&amp; (newState == State.PENDING_ERROR || newState == State.ERROR)) {</span>
+                // when the state is already in ERROR, its transition to PENDING_ERROR or ERROR (due to consecutive close calls)
+<span class="nc" id="L306">                return false;</span>
+<span class="pc bpc" id="L307" title="1 of 4 branches missed.">            } else if (state == State.PENDING_ERROR &amp;&amp; newState != State.ERROR) {</span>
+                // when the state is already in PENDING_ERROR, all other transitions than ERROR (due to thread dying) will be
+                // refused but we do not throw exception here, to allow appropriate error handling
+<span class="nc" id="L310">                return false;</span>
+<span class="pc bpc" id="L311" title="1 of 2 branches missed.">            } else if (!state.isValidTransition(newState)) {</span>
+<span class="nc" id="L312">                throw new IllegalStateException(&quot;Stream-client &quot; + clientId + &quot;: Unexpected state transition from &quot; + oldState + &quot; to &quot; + newState);</span>
+            } else {
+<span class="fc" id="L314">                log.info(&quot;State transition from {} to {}&quot;, oldState, newState);</span>
+            }
+<span class="fc" id="L316">            state = newState;</span>
+<span class="fc" id="L317">            stateLock.notifyAll();</span>
+<span class="fc" id="L318">        }</span>
+
+        // we need to call the user customized state listener outside the state lock to avoid potential deadlocks
+<span class="fc bfc" id="L321" title="All 2 branches covered.">        if (stateListener != null) {</span>
+<span class="fc" id="L322">            stateListener.onChange(newState, oldState);</span>
+        }
+
+<span class="fc" id="L325">        return true;</span>
+    }
+
+    /**
+     * Return the current {@link State} of this {@code KafkaStreams} instance.
+     *
+     * @return the current state of this Kafka Streams instance
+     */
+    public State state() {
+<span class="fc" id="L334">        return state;</span>
+    }
+
+    private boolean isRunningOrRebalancing() {
+<span class="fc" id="L338">        synchronized (stateLock) {</span>
+<span class="fc" id="L339">            return state.isRunningOrRebalancing();</span>
+        }
+    }
+
+    private void validateIsRunningOrRebalancing() {
+<span class="fc" id="L344">        synchronized (stateLock) {</span>
+<span class="pc bpc" id="L345" title="1 of 2 branches missed.">            if (state == State.CREATED) {</span>
+<span class="nc" id="L346">                throw new StreamsNotStartedException(&quot;KafkaStreams has not been started, you can retry after calling start()&quot;);</span>
+            }
+<span class="pc bpc" id="L348" title="1 of 2 branches missed.">            if (!isRunningOrRebalancing()) {</span>
+<span class="nc" id="L349">                throw new IllegalStateException(&quot;KafkaStreams is not running. State is &quot; + state + &quot;.&quot;);</span>
+            }
+<span class="fc" id="L351">        }</span>
+<span class="fc" id="L352">    }</span>
+
+    /**
+     * Listen to {@link State} change events.
+     */
+    public interface StateListener {
+
+        /**
+         * Called when state changes.
+         *
+         * @param newState new state
+         * @param oldState previous state
+         */
+        void onChange(final State newState, final State oldState);
+    }
+
+    /**
+     * An app can set a single {@link KafkaStreams.StateListener} so that the app is notified when state changes.
+     *
+     * @param listener a new state listener
+     * @throws IllegalStateException if this {@code KafkaStreams} instance is not in state {@link State#CREATED CREATED}.
+     */
+    public void setStateListener(final KafkaStreams.StateListener listener) {
+<span class="fc" id="L375">        synchronized (stateLock) {</span>
+<span class="pc bpc" id="L376" title="1 of 2 branches missed.">            if (state == State.CREATED) {</span>
+<span class="fc" id="L377">                stateListener = listener;</span>
+            } else {
+<span class="nc" id="L379">                throw new IllegalStateException(&quot;Can only set StateListener in CREATED state. Current state is: &quot; + state);</span>
+            }
+<span class="fc" id="L381">        }</span>
+<span class="fc" id="L382">    }</span>
+
+    /**
+     * Set the handler invoked when an internal {@link StreamsConfig#NUM_STREAM_THREADS_CONFIG stream thread} abruptly
+     * terminates due to an uncaught exception.
+     *
+     * @param uncaughtExceptionHandler the uncaught exception handler for all internal threads; {@code null} deletes the current handler
+     * @throws IllegalStateException if this {@code KafkaStreams} instance is not in state {@link State#CREATED CREATED}.
+     *
+     * @deprecated Since 2.8.0. Use {@link KafkaStreams#setUncaughtExceptionHandler(StreamsUncaughtExceptionHandler)} instead.
+     *
+     */
+    @Deprecated
+    public void setUncaughtExceptionHandler(final Thread.UncaughtExceptionHandler uncaughtExceptionHandler) {
+<span class="nc" id="L396">        synchronized (stateLock) {</span>
+<span class="nc bnc" id="L397" title="All 2 branches missed.">            if (state == State.CREATED) {</span>
+<span class="nc" id="L398">                oldHandler = true;</span>
+<span class="nc" id="L399">                processStreamThread(thread -&gt; thread.setUncaughtExceptionHandler(uncaughtExceptionHandler));</span>
+
+<span class="nc bnc" id="L401" title="All 2 branches missed.">                if (globalStreamThread != null) {</span>
+<span class="nc" id="L402">                    globalStreamThread.setUncaughtExceptionHandler(uncaughtExceptionHandler);</span>
+                }
+            } else {
+<span class="nc" id="L405">                throw new IllegalStateException(&quot;Can only set UncaughtExceptionHandler in CREATED state. &quot; +</span>
+                    &quot;Current state is: &quot; + state);
+            }
+<span class="nc" id="L408">        }</span>
+<span class="nc" id="L409">    }</span>
+
+    /**
+     * Set the handler invoked when an internal {@link StreamsConfig#NUM_STREAM_THREADS_CONFIG stream thread}
+     * throws an unexpected exception.
+     * These might be exceptions indicating rare bugs in Kafka Streams, or they
+     * might be exceptions thrown by your code, for example a NullPointerException thrown from your processor logic.
+     * The handler will execute on the thread that produced the exception.
+     * In order to get the thread that threw the exception, use {@code Thread.currentThread()}.
+     * &lt;p&gt;
+     * Note, this handler must be threadsafe, since it will be shared among all threads, and invoked from any
+     * thread that encounters such an exception.
+     *
+     * @param streamsUncaughtExceptionHandler the uncaught exception handler of type {@link StreamsUncaughtExceptionHandler} for all internal threads
+     * @throws IllegalStateException if this {@code KafkaStreams} instance is not in state {@link State#CREATED CREATED}.
+     * @throws NullPointerException if streamsUncaughtExceptionHandler is null.
+     */
+    public void setUncaughtExceptionHandler(final StreamsUncaughtExceptionHandler streamsUncaughtExceptionHandler) {
+<span class="nc" id="L427">        final Consumer&lt;Throwable&gt; handler = exception -&gt; handleStreamsUncaughtException(exception, streamsUncaughtExceptionHandler);</span>
+<span class="nc" id="L428">        synchronized (stateLock) {</span>
+<span class="nc bnc" id="L429" title="All 2 branches missed.">            if (state == State.CREATED) {</span>
+<span class="nc" id="L430">                this.streamsUncaughtExceptionHandler = handler;</span>
+<span class="nc" id="L431">                Objects.requireNonNull(streamsUncaughtExceptionHandler);</span>
+<span class="nc" id="L432">                processStreamThread(thread -&gt; thread.setStreamsUncaughtExceptionHandler(handler));</span>
+<span class="nc bnc" id="L433" title="All 2 branches missed.">                if (globalStreamThread != null) {</span>
+<span class="nc" id="L434">                    globalStreamThread.setUncaughtExceptionHandler(handler);</span>
+                }
+            } else {
+<span class="nc" id="L437">                throw new IllegalStateException(&quot;Can only set UncaughtExceptionHandler in CREATED state. &quot; +</span>
+                    &quot;Current state is: &quot; + state);
+            }
+<span class="nc" id="L440">        }</span>
+<span class="nc" id="L441">    }</span>
+
+    private void defaultStreamsUncaughtExceptionHandler(final Throwable throwable) {
+<span class="pc bpc" id="L444" title="1 of 2 branches missed.">        if (oldHandler) {</span>
+<span class="nc" id="L445">            threads.remove(Thread.currentThread());</span>
+<span class="nc bnc" id="L446" title="All 2 branches missed.">            if (throwable instanceof RuntimeException) {</span>
+<span class="nc" id="L447">                throw (RuntimeException) throwable;</span>
+<span class="nc bnc" id="L448" title="All 2 branches missed.">            } else if (throwable instanceof Error) {</span>
+<span class="nc" id="L449">                throw (Error) throwable;</span>
+            } else {
+<span class="nc" id="L451">                throw new RuntimeException(&quot;Unexpected checked exception caught in the uncaught exception handler&quot;, throwable);</span>
+            }
+        } else {
+<span class="fc" id="L454">            handleStreamsUncaughtException(throwable, t -&gt; SHUTDOWN_CLIENT);</span>
+        }
+<span class="fc" id="L456">    }</span>
+
+    private void replaceStreamThread(final Throwable throwable) {
+<span class="nc bnc" id="L459" title="All 4 branches missed.">        if (globalStreamThread != null &amp;&amp; Thread.currentThread().getName().equals(globalStreamThread.getName())) {</span>
+<span class="nc" id="L460">            log.warn(&quot;The global thread cannot be replaced. Reverting to shutting down the client.&quot;);</span>
+<span class="nc" id="L461">            log.error(&quot;Encountered the following exception during processing &quot; +</span>
+                    &quot; The streams client is going to shut down now. &quot;, throwable);
+<span class="nc" id="L463">            closeToError();</span>
+        }
+<span class="nc" id="L465">        final StreamThread deadThread = (StreamThread) Thread.currentThread();</span>
+<span class="nc" id="L466">        deadThread.shutdown();</span>
+<span class="nc" id="L467">        addStreamThread();</span>
+<span class="nc bnc" id="L468" title="All 2 branches missed.">        if (throwable instanceof RuntimeException) {</span>
+<span class="nc" id="L469">            throw (RuntimeException) throwable;</span>
+<span class="nc bnc" id="L470" title="All 2 branches missed.">        } else if (throwable instanceof Error) {</span>
+<span class="nc" id="L471">            throw (Error) throwable;</span>
+        } else {
+<span class="nc" id="L473">            throw new RuntimeException(&quot;Unexpected checked exception caught in the uncaught exception handler&quot;, throwable);</span>
+        }
+    }
+
+    private void handleStreamsUncaughtException(final Throwable throwable,
+                                                final StreamsUncaughtExceptionHandler streamsUncaughtExceptionHandler) {
+<span class="fc" id="L479">        final StreamsUncaughtExceptionHandler.StreamThreadExceptionResponse action = streamsUncaughtExceptionHandler.handle(throwable);</span>
+<span class="pc bpc" id="L480" title="1 of 2 branches missed.">        if (oldHandler) {</span>
+<span class="nc" id="L481">            log.warn(&quot;Stream's new uncaught exception handler is set as well as the deprecated old handler.&quot; +</span>
+                    &quot;The old handler will be ignored as long as a new handler is set.&quot;);
+        }
+<span class="pc bpc" id="L484" title="3 of 4 branches missed.">        switch (action) {</span>
+            case REPLACE_THREAD:
+<span class="nc" id="L486">                replaceStreamThread(throwable);</span>
+<span class="nc" id="L487">                break;</span>
+            case SHUTDOWN_CLIENT:
+<span class="fc" id="L489">                log.error(&quot;Encountered the following exception during processing &quot; +</span>
+                        &quot;and the registered exception handler opted to &quot; + action + &quot;.&quot; +
+                        &quot; The streams client is going to shut down now. &quot;, throwable);
+<span class="fc" id="L492">                closeToError();</span>
+<span class="fc" id="L493">                break;</span>
+            case SHUTDOWN_APPLICATION:
+<span class="nc bnc" id="L495" title="All 2 branches missed.">                if (getNumLiveStreamThreads() == 1) {</span>
+<span class="nc" id="L496">                    log.warn(&quot;Attempt to shut down the application requires adding a thread to communicate the shutdown. No processing will be done on this thread&quot;);</span>
+<span class="nc" id="L497">                    addStreamThread();</span>
+                }
+<span class="nc bnc" id="L499" title="All 2 branches missed.">                if (throwable instanceof Error) {</span>
+<span class="nc" id="L500">                    log.error(&quot;This option requires running threads to shut down the application.&quot; +</span>
+                            &quot;but the uncaught exception was an Error, which means this runtime is no &quot; +
+                            &quot;longer in a well-defined state. Attempting to send the shutdown command anyway.&quot;, throwable);
+                }
+<span class="nc bnc" id="L504" title="All 4 branches missed.">                if (Thread.currentThread().equals(globalStreamThread) &amp;&amp; getNumLiveStreamThreads() == 0) {</span>
+<span class="nc" id="L505">                    log.error(&quot;Exception in global thread caused the application to attempt to shutdown.&quot; +</span>
+                            &quot; This action will succeed only if there is at least one StreamThread running on this client.&quot; +
+                            &quot; Currently there are no running threads so will now close the client.&quot;);
+<span class="nc" id="L508">                    closeToError();</span>
+<span class="nc" id="L509">                    break;</span>
+                }
+<span class="nc" id="L511">                processStreamThread(thread -&gt; thread.sendShutdownRequest(AssignorError.SHUTDOWN_REQUESTED));</span>
+<span class="nc" id="L512">                log.error(&quot;Encountered the following exception during processing &quot; +</span>
+                        &quot;and sent shutdown request for the entire application.&quot;, throwable);
+                break;
+        }
+<span class="fc" id="L516">    }</span>
+
+    /**
+     * Set the listener which is triggered whenever a {@link StateStore} is being restored in order to resume
+     * processing.
+     *
+     * @param globalStateRestoreListener The listener triggered when {@link StateStore} is being restored.
+     * @throws IllegalStateException if this {@code KafkaStreams} instance is not in state {@link State#CREATED CREATED}.
+     */
+    public void setGlobalStateRestoreListener(final StateRestoreListener globalStateRestoreListener) {
+<span class="fc" id="L526">        synchronized (stateLock) {</span>
+<span class="pc bpc" id="L527" title="1 of 2 branches missed.">            if (state == State.CREATED) {</span>
+<span class="fc" id="L528">                this.globalStateRestoreListener = globalStateRestoreListener;</span>
+            } else {
+<span class="nc" id="L530">                throw new IllegalStateException(&quot;Can only set GlobalStateRestoreListener in CREATED state. &quot; +</span>
+                    &quot;Current state is: &quot; + state);
+            }
+<span class="fc" id="L533">        }</span>
+<span class="fc" id="L534">    }</span>
+
+    /**
+     * Get read-only handle on global metrics registry, including streams client's own metrics plus
+     * its embedded producer, consumer and admin clients' metrics.
+     *
+     * @return Map of all metrics.
+     */
+    public Map&lt;MetricName, ? extends Metric&gt; metrics() {
+<span class="fc" id="L543">        final Map&lt;MetricName, Metric&gt; result = new LinkedHashMap&lt;&gt;();</span>
+        // producer and consumer clients are per-thread
+<span class="fc" id="L545">        processStreamThread(thread -&gt; {</span>
+<span class="fc" id="L546">            result.putAll(thread.producerMetrics());</span>
+<span class="fc" id="L547">            result.putAll(thread.consumerMetrics());</span>
+            // admin client is shared, so we can actually move it
+            // to result.putAll(adminClient.metrics()).
+            // we did it intentionally just for flexibility.
+<span class="fc" id="L551">            result.putAll(thread.adminClientMetrics());</span>
+<span class="fc" id="L552">        });</span>
+        // global thread's consumer client
+<span class="pc bpc" id="L554" title="1 of 2 branches missed.">        if (globalStreamThread != null) {</span>
+<span class="nc" id="L555">            result.putAll(globalStreamThread.consumerMetrics());</span>
+        }
+        // self streams metrics
+<span class="fc" id="L558">        result.putAll(metrics.metrics());</span>
+<span class="fc" id="L559">        return Collections.unmodifiableMap(result);</span>
+    }
+
+    /**
+     * Class that handles stream thread transitions
+     */
+    final class StreamStateListener implements StreamThread.StateListener {
+        private final Map&lt;Long, StreamThread.State&gt; threadState;
+        private GlobalStreamThread.State globalThreadState;
+        // this lock should always be held before the state lock
+        private final Object threadStatesLock;
+
+        StreamStateListener(final Map&lt;Long, StreamThread.State&gt; threadState,
+<span class="fc" id="L572">                            final GlobalStreamThread.State globalThreadState) {</span>
+<span class="fc" id="L573">            this.threadState = threadState;</span>
+<span class="fc" id="L574">            this.globalThreadState = globalThreadState;</span>
+<span class="fc" id="L575">            this.threadStatesLock = new Object();</span>
+<span class="fc" id="L576">        }</span>
+
+        /**
+         * If all threads are up, including the global thread, set to RUNNING
+         */
+        private void maybeSetRunning() {
+            // state can be transferred to RUNNING if all threads are either RUNNING or DEAD
+<span class="fc bfc" id="L583" title="All 2 branches covered.">            for (final StreamThread.State state : threadState.values()) {</span>
+<span class="pc bpc" id="L584" title="1 of 4 branches missed.">                if (state != StreamThread.State.RUNNING &amp;&amp; state != StreamThread.State.DEAD) {</span>
+<span class="fc" id="L585">                    return;</span>
+                }
+<span class="fc" id="L587">            }</span>
+
+            // the global state thread is relevant only if it is started. There are cases
+            // when we don't have a global state thread at all, e.g., when we don't have global KTables
+<span class="pc bpc" id="L591" title="1 of 4 branches missed.">            if (globalThreadState != null &amp;&amp; globalThreadState != GlobalStreamThread.State.RUNNING) {</span>
+<span class="nc" id="L592">                return;</span>
+            }
+
+<span class="fc" id="L595">            setState(State.RUNNING);</span>
+<span class="fc" id="L596">        }</span>
+
+
+        @Override
+        public synchronized void onChange(final Thread thread,
+                                          final ThreadStateTransitionValidator abstractNewState,
+                                          final ThreadStateTransitionValidator abstractOldState) {
+<span class="fc" id="L603">            synchronized (threadStatesLock) {</span>
+                // StreamThreads first
+<span class="fc bfc" id="L605" title="All 2 branches covered.">                if (thread instanceof StreamThread) {</span>
+<span class="fc" id="L606">                    final StreamThread.State newState = (StreamThread.State) abstractNewState;</span>
+<span class="fc" id="L607">                    threadState.put(thread.getId(), newState);</span>
+
+<span class="pc bpc" id="L609" title="1 of 4 branches missed.">                    if (newState == StreamThread.State.PARTITIONS_REVOKED || newState == StreamThread.State.PARTITIONS_ASSIGNED) {</span>
+<span class="fc" id="L610">                        setState(State.REBALANCING);</span>
+<span class="fc bfc" id="L611" title="All 2 branches covered.">                    } else if (newState == StreamThread.State.RUNNING) {</span>
+<span class="fc" id="L612">                        maybeSetRunning();</span>
+                    }
+<span class="pc bpc" id="L614" title="1 of 2 branches missed.">                } else if (thread instanceof GlobalStreamThread) {</span>
+                    // global stream thread has different invariants
+<span class="fc" id="L616">                    final GlobalStreamThread.State newState = (GlobalStreamThread.State) abstractNewState;</span>
+<span class="fc" id="L617">                    globalThreadState = newState;</span>
+
+<span class="fc bfc" id="L619" title="All 2 branches covered.">                    if (newState == GlobalStreamThread.State.RUNNING) {</span>
+<span class="fc" id="L620">                        maybeSetRunning();</span>
+<span class="fc bfc" id="L621" title="All 2 branches covered.">                    } else if (newState == GlobalStreamThread.State.DEAD) {</span>
+<span class="fc" id="L622">                        log.error(&quot;Global thread has died. The streams application or client will now close to ERROR.&quot;);</span>
+<span class="fc" id="L623">                        closeToError();</span>
+                    }
+                }
+<span class="fc" id="L626">            }</span>
+<span class="fc" id="L627">        }</span>
+    }
+
+<span class="fc" id="L630">    final class DelegatingStateRestoreListener implements StateRestoreListener {</span>
+        private void throwOnFatalException(final Exception fatalUserException,
+                                           final TopicPartition topicPartition,
+                                           final String storeName) {
+<span class="nc" id="L634">            throw new StreamsException(</span>
+<span class="nc" id="L635">                    String.format(&quot;Fatal user code error in store restore listener for store %s, partition %s.&quot;,</span>
+                            storeName,
+                            topicPartition),
+                    fatalUserException);
+        }
+
+        @Override
+        public void onRestoreStart(final TopicPartition topicPartition,
+                                   final String storeName,
+                                   final long startingOffset,
+                                   final long endingOffset) {
+<span class="fc bfc" id="L646" title="All 2 branches covered.">            if (globalStateRestoreListener != null) {</span>
+                try {
+<span class="fc" id="L648">                    globalStateRestoreListener.onRestoreStart(topicPartition, storeName, startingOffset, endingOffset);</span>
+<span class="nc" id="L649">                } catch (final Exception fatalUserException) {</span>
+<span class="nc" id="L650">                    throwOnFatalException(fatalUserException, topicPartition, storeName);</span>
+<span class="fc" id="L651">                }</span>
+            }
+<span class="fc" id="L653">        }</span>
+
+        @Override
+        public void onBatchRestored(final TopicPartition topicPartition,
+                                    final String storeName,
+                                    final long batchEndOffset,
+                                    final long numRestored) {
+<span class="fc bfc" id="L660" title="All 2 branches covered.">            if (globalStateRestoreListener != null) {</span>
+                try {
+<span class="fc" id="L662">                    globalStateRestoreListener.onBatchRestored(topicPartition, storeName, batchEndOffset, numRestored);</span>
+<span class="nc" id="L663">                } catch (final Exception fatalUserException) {</span>
+<span class="nc" id="L664">                    throwOnFatalException(fatalUserException, topicPartition, storeName);</span>
+<span class="fc" id="L665">                }</span>
+            }
+<span class="fc" id="L667">        }</span>
+
+        @Override
+        public void onRestoreEnd(final TopicPartition topicPartition, final String storeName, final long totalRestored) {
+<span class="fc bfc" id="L671" title="All 2 branches covered.">            if (globalStateRestoreListener != null) {</span>
+                try {
+<span class="fc" id="L673">                    globalStateRestoreListener.onRestoreEnd(topicPartition, storeName, totalRestored);</span>
+<span class="nc" id="L674">                } catch (final Exception fatalUserException) {</span>
+<span class="nc" id="L675">                    throwOnFatalException(fatalUserException, topicPartition, storeName);</span>
+<span class="fc" id="L676">                }</span>
+            }
+<span class="fc" id="L678">        }</span>
+    }
+
+    /**
+     * Create a {@code KafkaStreams} instance.
+     * &lt;p&gt;
+     * Note: even if you never call {@link #start()} on a {@code KafkaStreams} instance,
+     * you still must {@link #close()} it to avoid resource leaks.
+     *
+     * @param topology the topology specifying the computational logic
+     * @param props    properties for {@link StreamsConfig}
+     * @throws StreamsException if any fatal error occurs
+     */
+    public KafkaStreams(final Topology topology,
+                        final Properties props) {
+<span class="fc" id="L693">        this(topology.internalTopologyBuilder, new StreamsConfig(props), new DefaultKafkaClientSupplier());</span>
+<span class="fc" id="L694">    }</span>
+
+    /**
+     * Create a {@code KafkaStreams} instance.
+     * &lt;p&gt;
+     * Note: even if you never call {@link #start()} on a {@code KafkaStreams} instance,
+     * you still must {@link #close()} it to avoid resource leaks.
+     *
+     * @param topology       the topology specifying the computational logic
+     * @param props          properties for {@link StreamsConfig}
+     * @param clientSupplier the Kafka clients supplier which provides underlying producer and consumer clients
+     *                       for the new {@code KafkaStreams} instance
+     * @throws StreamsException if any fatal error occurs
+     */
+    public KafkaStreams(final Topology topology,
+                        final Properties props,
+                        final KafkaClientSupplier clientSupplier) {
+<span class="nc" id="L711">        this(topology.internalTopologyBuilder, new StreamsConfig(props), clientSupplier, Time.SYSTEM);</span>
+<span class="nc" id="L712">    }</span>
+
+    /**
+     * Create a {@code KafkaStreams} instance.
+     * &lt;p&gt;
+     * Note: even if you never call {@link #start()} on a {@code KafkaStreams} instance,
+     * you still must {@link #close()} it to avoid resource leaks.
+     *
+     * @param topology       the topology specifying the computational logic
+     * @param props          properties for {@link StreamsConfig}
+     * @param time           {@code Time} implementation; cannot be null
+     * @throws StreamsException if any fatal error occurs
+     */
+    public KafkaStreams(final Topology topology,
+                        final Properties props,
+                        final Time time) {
+<span class="nc" id="L728">        this(topology.internalTopologyBuilder, new StreamsConfig(props), new DefaultKafkaClientSupplier(), time);</span>
+<span class="nc" id="L729">    }</span>
+
+    /**
+     * Create a {@code KafkaStreams} instance.
+     * &lt;p&gt;
+     * Note: even if you never call {@link #start()} on a {@code KafkaStreams} instance,
+     * you still must {@link #close()} it to avoid resource leaks.
+     *
+     * @param topology       the topology specifying the computational logic
+     * @param props          properties for {@link StreamsConfig}
+     * @param clientSupplier the Kafka clients supplier which provides underlying producer and consumer clients
+     *                       for the new {@code KafkaStreams} instance
+     * @param time           {@code Time} implementation; cannot be null
+     * @throws StreamsException if any fatal error occurs
+     */
+    public KafkaStreams(final Topology topology,
+                        final Properties props,
+                        final KafkaClientSupplier clientSupplier,
+                        final Time time) {
+<span class="nc" id="L748">        this(topology.internalTopologyBuilder, new StreamsConfig(props), clientSupplier, time);</span>
+<span class="nc" id="L749">    }</span>
+
+    /**
+     * Create a {@code KafkaStreams} instance.
+     * &lt;p&gt;
+     * Note: even if you never call {@link #start()} on a {@code KafkaStreams} instance,
+     * you still must {@link #close()} it to avoid resource leaks.
+     *
+     * @param topology  the topology specifying the computational logic
+     * @param config    configs for Kafka Streams
+     * @throws StreamsException if any fatal error occurs
+     */
+    public KafkaStreams(final Topology topology,
+                        final StreamsConfig config) {
+<span class="nc" id="L763">        this(topology, config, new DefaultKafkaClientSupplier());</span>
+<span class="nc" id="L764">    }</span>
+
+    /**
+     * Create a {@code KafkaStreams} instance.
+     * &lt;p&gt;
+     * Note: even if you never call {@link #start()} on a {@code KafkaStreams} instance,
+     * you still must {@link #close()} it to avoid resource leaks.
+     *
+     * @param topology       the topology specifying the computational logic
+     * @param config         configs for Kafka Streams
+     * @param clientSupplier the Kafka clients supplier which provides underlying producer and consumer clients
+     *                       for the new {@code KafkaStreams} instance
+     * @throws StreamsException if any fatal error occurs
+     */
+    public KafkaStreams(final Topology topology,
+                        final StreamsConfig config,
+                        final KafkaClientSupplier clientSupplier) {
+<span class="nc" id="L781">        this(topology.internalTopologyBuilder, config, clientSupplier);</span>
+<span class="nc" id="L782">    }</span>
+
+    /**
+     * Create a {@code KafkaStreams} instance.
+     * &lt;p&gt;
+     * Note: even if you never call {@link #start()} on a {@code KafkaStreams} instance,
+     * you still must {@link #close()} it to avoid resource leaks.
+     *
+     * @param topology       the topology specifying the computational logic
+     * @param config         configs for Kafka Streams
+     * @param time           {@code Time} implementation; cannot be null
+     * @throws StreamsException if any fatal error occurs
+     */
+    public KafkaStreams(final Topology topology,
+                        final StreamsConfig config,
+                        final Time time) {
+<span class="nc" id="L798">        this(topology.internalTopologyBuilder, config, new DefaultKafkaClientSupplier(), time);</span>
+<span class="nc" id="L799">    }</span>
+
+    private KafkaStreams(final InternalTopologyBuilder internalTopologyBuilder,
+                         final StreamsConfig config,
+                         final KafkaClientSupplier clientSupplier) throws StreamsException {
+<span class="fc" id="L804">        this(internalTopologyBuilder, config, clientSupplier, Time.SYSTEM);</span>
+<span class="fc" id="L805">    }</span>
+
+    private KafkaStreams(final InternalTopologyBuilder internalTopologyBuilder,
+                         final StreamsConfig config,
+                         final KafkaClientSupplier clientSupplier,
+<span class="fc" id="L810">                         final Time time) throws StreamsException {</span>
+<span class="fc" id="L811">        this.config = config;</span>
+<span class="fc" id="L812">        this.time = time;</span>
+
+<span class="fc" id="L814">        this.internalTopologyBuilder = internalTopologyBuilder;</span>
+<span class="fc" id="L815">        internalTopologyBuilder.rewriteTopology(config);</span>
+
+        // sanity check to fail-fast in case we cannot build a ProcessorTopology due to an exception
+<span class="fc" id="L818">        taskTopology = internalTopologyBuilder.buildTopology();</span>
+<span class="fc" id="L819">        globalTaskTopology = internalTopologyBuilder.buildGlobalStateTopology();</span>
+
+<span class="fc bfc" id="L821" title="All 2 branches covered.">        final boolean hasGlobalTopology = globalTaskTopology != null;</span>
+<span class="fc bfc" id="L822" title="All 4 branches covered.">        final boolean hasPersistentStores = taskTopology.hasPersistentLocalStore() ||</span>
+<span class="pc bpc" id="L823" title="1 of 2 branches missed.">            (hasGlobalTopology &amp;&amp; globalTaskTopology.hasPersistentGlobalStore());</span>
+
+        try {
+<span class="fc" id="L826">            stateDirectory = new StateDirectory(config, time, hasPersistentStores, internalTopologyBuilder.hasNamedTopologies());</span>
+<span class="fc" id="L827">            processId = stateDirectory.initializeProcessId();</span>
+<span class="nc" id="L828">        } catch (final ProcessorStateException fatal) {</span>
+<span class="nc" id="L829">            throw new StreamsException(fatal);</span>
+<span class="fc" id="L830">        }</span>
+
+
+        // The application ID is a required config and hence should always have value
+<span class="fc" id="L834">        final String userClientId = config.getString(StreamsConfig.CLIENT_ID_CONFIG);</span>
+<span class="fc" id="L835">        final String applicationId = config.getString(StreamsConfig.APPLICATION_ID_CONFIG);</span>
+<span class="fc bfc" id="L836" title="All 2 branches covered.">        if (userClientId.length() &lt;= 0) {</span>
+<span class="fc" id="L837">            clientId = applicationId + &quot;-&quot; + processId;</span>
+        } else {
+<span class="fc" id="L839">            clientId = userClientId;</span>
+        }
+<span class="fc" id="L841">        final LogContext logContext = new LogContext(String.format(&quot;stream-client [%s] &quot;, clientId));</span>
+<span class="fc" id="L842">        this.log = logContext.logger(getClass());</span>
+
+        // use client id instead of thread client id since this admin client may be shared among threads
+<span class="fc" id="L845">        this.clientSupplier = clientSupplier;</span>
+<span class="fc" id="L846">        adminClient = clientSupplier.getAdmin(config.getAdminConfigs(ClientUtils.getSharedAdminClientId(clientId)));</span>
+
+<span class="fc" id="L848">        log.info(&quot;Kafka Streams version: {}&quot;, ClientMetrics.version());</span>
+<span class="fc" id="L849">        log.info(&quot;Kafka Streams commit ID: {}&quot;, ClientMetrics.commitId());</span>
+
+<span class="fc" id="L851">        metrics = getMetrics(config, time, clientId);</span>
+<span class="fc" id="L852">        streamsMetrics = new StreamsMetricsImpl(</span>
+            metrics,
+            clientId,
+<span class="fc" id="L855">            config.getString(StreamsConfig.BUILT_IN_METRICS_VERSION_CONFIG),</span>
+            time
+        );
+
+<span class="fc" id="L859">        ClientMetrics.addVersionMetric(streamsMetrics);</span>
+<span class="fc" id="L860">        ClientMetrics.addCommitIdMetric(streamsMetrics);</span>
+<span class="fc" id="L861">        ClientMetrics.addApplicationIdMetric(streamsMetrics, config.getString(StreamsConfig.APPLICATION_ID_CONFIG));</span>
+<span class="fc" id="L862">        ClientMetrics.addTopologyDescriptionMetric(streamsMetrics, internalTopologyBuilder.describe().toString());</span>
+<span class="fc" id="L863">        ClientMetrics.addStateMetric(streamsMetrics, (metricsConfig, now) -&gt; state);</span>
+<span class="fc" id="L864">        threads = Collections.synchronizedList(new LinkedList&lt;&gt;());</span>
+<span class="fc" id="L865">        ClientMetrics.addNumAliveStreamThreadMetric(streamsMetrics, (metricsConfig, now) -&gt; getNumLiveStreamThreads());</span>
+
+<span class="fc" id="L867">        streamsMetadataState = new StreamsMetadataState(</span>
+            internalTopologyBuilder,
+<span class="fc" id="L869">            parseHostInfo(config.getString(StreamsConfig.APPLICATION_SERVER_CONFIG)));</span>
+
+<span class="fc" id="L871">        oldHandler = false;</span>
+<span class="fc" id="L872">        streamsUncaughtExceptionHandler = this::defaultStreamsUncaughtExceptionHandler;</span>
+<span class="fc" id="L873">        delegatingStateRestoreListener = new DelegatingStateRestoreListener();</span>
+
+<span class="fc" id="L875">        totalCacheSize = config.getLong(StreamsConfig.CACHE_MAX_BYTES_BUFFERING_CONFIG);</span>
+<span class="fc" id="L876">        final int numStreamThreads = getNumStreamThreads(hasGlobalTopology);</span>
+<span class="fc" id="L877">        final long cacheSizePerThread = getCacheSizePerThread(numStreamThreads);</span>
+
+<span class="fc" id="L879">        GlobalStreamThread.State globalThreadState = null;</span>
+<span class="fc bfc" id="L880" title="All 2 branches covered.">        if (hasGlobalTopology) {</span>
+<span class="fc" id="L881">            final String globalThreadId = clientId + &quot;-GlobalStreamThread&quot;;</span>
+<span class="fc" id="L882">            globalStreamThread = new GlobalStreamThread(</span>
+                globalTaskTopology,
+                config,
+<span class="fc" id="L885">                clientSupplier.getGlobalConsumer(config.getGlobalConsumerConfigs(clientId)),</span>
+                stateDirectory,
+                cacheSizePerThread,
+                streamsMetrics,
+                time,
+                globalThreadId,
+                delegatingStateRestoreListener,
+                streamsUncaughtExceptionHandler
+            );
+<span class="fc" id="L894">            globalThreadState = globalStreamThread.state();</span>
+        }
+
+<span class="fc" id="L897">        threadState = new HashMap&lt;&gt;(numStreamThreads);</span>
+<span class="fc" id="L898">        streamStateListener = new StreamStateListener(threadState, globalThreadState);</span>
+
+<span class="fc" id="L900">        final GlobalStateStoreProvider globalStateStoreProvider = new GlobalStateStoreProvider(internalTopologyBuilder.globalStateStores());</span>
+
+<span class="fc bfc" id="L902" title="All 2 branches covered.">        if (hasGlobalTopology) {</span>
+<span class="fc" id="L903">            globalStreamThread.setStateListener(streamStateListener);</span>
+        }
+
+<span class="fc" id="L906">        queryableStoreProvider = new QueryableStoreProvider(globalStateStoreProvider);</span>
+<span class="fc bfc" id="L907" title="All 2 branches covered.">        for (int i = 1; i &lt;= numStreamThreads; i++) {</span>
+<span class="fc" id="L908">            createAndAddStreamThread(cacheSizePerThread, i);</span>
+        }
+
+<span class="fc" id="L911">        stateDirCleaner = setupStateDirCleaner();</span>
+<span class="fc" id="L912">        rocksDBMetricsRecordingService = maybeCreateRocksDBMetricsRecordingService(clientId, config);</span>
+<span class="fc" id="L913">    }</span>
+
+    private StreamThread createAndAddStreamThread(final long cacheSizePerThread, final int threadIdx) {
+<span class="fc" id="L916">        final StreamThread streamThread = StreamThread.create(</span>
+            internalTopologyBuilder,
+            config,
+            clientSupplier,
+            adminClient,
+            processId,
+            clientId,
+            streamsMetrics,
+            time,
+            streamsMetadataState,
+            cacheSizePerThread,
+            stateDirectory,
+            delegatingStateRestoreListener,
+            threadIdx,
+            KafkaStreams.this::closeToError,
+            streamsUncaughtExceptionHandler
+        );
+<span class="fc" id="L933">        streamThread.setStateListener(streamStateListener);</span>
+<span class="fc" id="L934">        threads.add(streamThread);</span>
+<span class="fc" id="L935">        threadState.put(streamThread.getId(), streamThread.state());</span>
+<span class="fc" id="L936">        queryableStoreProvider.addStoreProviderForThread(streamThread.getName(), new StreamThreadStateStoreProvider(streamThread));</span>
+<span class="fc" id="L937">        return streamThread;</span>
+    }
+
+    private static Metrics getMetrics(final StreamsConfig config, final Time time, final String clientId) {
+<span class="fc" id="L941">        final MetricConfig metricConfig = new MetricConfig()</span>
+<span class="fc" id="L942">            .samples(config.getInt(StreamsConfig.METRICS_NUM_SAMPLES_CONFIG))</span>
+<span class="fc" id="L943">            .recordLevel(Sensor.RecordingLevel.forName(config.getString(StreamsConfig.METRICS_RECORDING_LEVEL_CONFIG)))</span>
+<span class="fc" id="L944">            .timeWindow(config.getLong(StreamsConfig.METRICS_SAMPLE_WINDOW_MS_CONFIG), TimeUnit.MILLISECONDS);</span>
+<span class="fc" id="L945">        final List&lt;MetricsReporter&gt; reporters = config.getConfiguredInstances(StreamsConfig.METRIC_REPORTER_CLASSES_CONFIG,</span>
+                                                                              MetricsReporter.class,
+<span class="fc" id="L947">                                                                              Collections.singletonMap(StreamsConfig.CLIENT_ID_CONFIG, clientId));</span>
+<span class="fc" id="L948">        final JmxReporter jmxReporter = new JmxReporter();</span>
+<span class="fc" id="L949">        jmxReporter.configure(config.originals());</span>
+<span class="fc" id="L950">        reporters.add(jmxReporter);</span>
+<span class="fc" id="L951">        final MetricsContext metricsContext = new KafkaMetricsContext(JMX_PREFIX,</span>
+<span class="fc" id="L952">                                                                      config.originalsWithPrefix(CommonClientConfigs.METRICS_CONTEXT_PREFIX));</span>
+<span class="fc" id="L953">        return new Metrics(metricConfig, reporters, time, metricsContext);</span>
+    }
+
+    private int getNumStreamThreads(final boolean hasGlobalTopology) {
+        final int numStreamThreads;
+<span class="pc bpc" id="L958" title="1 of 2 branches missed.">        if (internalTopologyBuilder.hasNoNonGlobalTopology()) {</span>
+<span class="nc" id="L959">            log.info(&quot;Overriding number of StreamThreads to zero for global-only topology&quot;);</span>
+<span class="nc" id="L960">            numStreamThreads = 0;</span>
+        } else {
+<span class="fc" id="L962">            numStreamThreads = config.getInt(StreamsConfig.NUM_STREAM_THREADS_CONFIG);</span>
+        }
+
+<span class="pc bpc" id="L965" title="3 of 4 branches missed.">        if (numStreamThreads == 0 &amp;&amp; !hasGlobalTopology) {</span>
+<span class="nc" id="L966">            log.error(&quot;Topology with no input topics will create no stream threads and no global thread.&quot;);</span>
+<span class="nc" id="L967">            throw new TopologyException(&quot;Topology has no stream threads and no global threads, &quot; +</span>
+                                            &quot;must subscribe to at least one source topic or global table.&quot;);
+        }
+<span class="fc" id="L970">        return numStreamThreads;</span>
+    }
+
+    /**
+     * Adds and starts a stream thread in addition to the stream threads that are already running in this
+     * Kafka Streams client.
+     * &lt;p&gt;
+     * Since the number of stream threads increases, the sizes of the caches in the new stream thread
+     * and the existing stream threads are adapted so that the sum of the cache sizes over all stream
+     * threads does not exceed the total cache size specified in configuration
+     * {@link StreamsConfig#CACHE_MAX_BYTES_BUFFERING_CONFIG}.
+     * &lt;p&gt;
+     * Stream threads can only be added if this Kafka Streams client is in state RUNNING or REBALANCING.
+     *
+     * @return name of the added stream thread or empty if a new stream thread could not be added
+     */
+    public Optional&lt;String&gt; addStreamThread() {
+<span class="nc bnc" id="L987" title="All 2 branches missed.">        if (isRunningOrRebalancing()) {</span>
+            final StreamThread streamThread;
+<span class="nc" id="L989">            synchronized (changeThreadCount) {</span>
+<span class="nc" id="L990">                final int threadIdx = getNextThreadIndex();</span>
+<span class="nc" id="L991">                final int numLiveThreads = getNumLiveStreamThreads();</span>
+<span class="nc" id="L992">                final long cacheSizePerThread = getCacheSizePerThread(numLiveThreads + 1);</span>
+<span class="nc" id="L993">                log.info(&quot;Adding StreamThread-{}, there will now be {} live threads and the new cache size per thread is {}&quot;,</span>
+<span class="nc" id="L994">                         threadIdx, numLiveThreads + 1, cacheSizePerThread);</span>
+<span class="nc" id="L995">                resizeThreadCache(cacheSizePerThread);</span>
+                // Creating thread should hold the lock in order to avoid duplicate thread index.
+                // If the duplicate index happen, the metadata of thread may be duplicate too.
+<span class="nc" id="L998">                streamThread = createAndAddStreamThread(cacheSizePerThread, threadIdx);</span>
+<span class="nc" id="L999">            }</span>
+
+<span class="nc" id="L1001">            synchronized (stateLock) {</span>
+<span class="nc bnc" id="L1002" title="All 2 branches missed.">                if (isRunningOrRebalancing()) {</span>
+<span class="nc" id="L1003">                    streamThread.start();</span>
+<span class="nc" id="L1004">                    return Optional.of(streamThread.getName());</span>
+                } else {
+<span class="nc" id="L1006">                    log.warn(&quot;Terminating the new thread because the Kafka Streams client is in state {}&quot;, state);</span>
+<span class="nc" id="L1007">                    streamThread.shutdown();</span>
+<span class="nc" id="L1008">                    threads.remove(streamThread);</span>
+<span class="nc" id="L1009">                    final long cacheSizePerThread = getCacheSizePerThread(getNumLiveStreamThreads());</span>
+<span class="nc" id="L1010">                    log.info(&quot;Resizing thread cache due to terminating added thread, new cache size per thread is {}&quot;, cacheSizePerThread);</span>
+<span class="nc" id="L1011">                    resizeThreadCache(cacheSizePerThread);</span>
+<span class="nc" id="L1012">                    return Optional.empty();</span>
+                }
+            }
+        } else {
+<span class="nc" id="L1016">            log.warn(&quot;Cannot add a stream thread when Kafka Streams client is in state {}&quot;, state);</span>
+<span class="nc" id="L1017">            return Optional.empty();</span>
+        }
+    }
+
+    /**
+     * Removes one stream thread out of the running stream threads from this Kafka Streams client.
+     * &lt;p&gt;
+     * The removed stream thread is gracefully shut down. This method does not specify which stream
+     * thread is shut down.
+     * &lt;p&gt;
+     * Since the number of stream threads decreases, the sizes of the caches in the remaining stream
+     * threads are adapted so that the sum of the cache sizes over all stream threads equals the total
+     * cache size specified in configuration {@link StreamsConfig#CACHE_MAX_BYTES_BUFFERING_CONFIG}.
+     *
+     * @return name of the removed stream thread or empty if a stream thread could not be removed because
+     *         no stream threads are alive
+     */
+    public Optional&lt;String&gt; removeStreamThread() {
+<span class="nc" id="L1035">        return removeStreamThread(Long.MAX_VALUE);</span>
+    }
+
+    /**
+     * Removes one stream thread out of the running stream threads from this Kafka Streams client.
+     * &lt;p&gt;
+     * The removed stream thread is gracefully shut down. This method does not specify which stream
+     * thread is shut down.
+     * &lt;p&gt;
+     * Since the number of stream threads decreases, the sizes of the caches in the remaining stream
+     * threads are adapted so that the sum of the cache sizes over all stream threads equals the total
+     * cache size specified in configuration {@link StreamsConfig#CACHE_MAX_BYTES_BUFFERING_CONFIG}.
+     *
+     * @param timeout The length of time to wait for the thread to shutdown
+     * @throws org.apache.kafka.common.errors.TimeoutException if the thread does not stop in time
+     * @return name of the removed stream thread or empty if a stream thread could not be removed because
+     *         no stream threads are alive
+     */
+    public Optional&lt;String&gt; removeStreamThread(final Duration timeout) {
+<span class="nc" id="L1054">        final String msgPrefix = prepareMillisCheckFailMsgPrefix(timeout, &quot;timeout&quot;);</span>
+<span class="nc" id="L1055">        final long timeoutMs = validateMillisecondDuration(timeout, msgPrefix);</span>
+<span class="nc" id="L1056">        return removeStreamThread(timeoutMs);</span>
+    }
+
+    private Optional&lt;String&gt; removeStreamThread(final long timeoutMs) throws TimeoutException {
+<span class="nc" id="L1060">        final long startMs = time.milliseconds();</span>
+
+<span class="nc bnc" id="L1062" title="All 2 branches missed.">        if (isRunningOrRebalancing()) {</span>
+<span class="nc" id="L1063">            synchronized (changeThreadCount) {</span>
+                // make a copy of threads to avoid holding lock
+<span class="nc bnc" id="L1065" title="All 2 branches missed.">                for (final StreamThread streamThread : new ArrayList&lt;&gt;(threads)) {</span>
+<span class="nc bnc" id="L1066" title="All 2 branches missed.">                    final boolean callingThreadIsNotCurrentStreamThread = !streamThread.getName().equals(Thread.currentThread().getName());</span>
+<span class="nc bnc" id="L1067" title="All 6 branches missed.">                    if (streamThread.isAlive() &amp;&amp; (callingThreadIsNotCurrentStreamThread || getNumLiveStreamThreads() == 1)) {</span>
+<span class="nc" id="L1068">                        log.info(&quot;Removing StreamThread &quot; + streamThread.getName());</span>
+<span class="nc" id="L1069">                        final Optional&lt;String&gt; groupInstanceID = streamThread.getGroupInstanceID();</span>
+<span class="nc" id="L1070">                        streamThread.requestLeaveGroupDuringShutdown();</span>
+<span class="nc" id="L1071">                        streamThread.shutdown();</span>
+<span class="nc bnc" id="L1072" title="All 2 branches missed.">                        if (!streamThread.getName().equals(Thread.currentThread().getName())) {</span>
+<span class="nc" id="L1073">                            final long remainingTimeMs = timeoutMs - (time.milliseconds() - startMs);</span>
+<span class="nc bnc" id="L1074" title="All 4 branches missed.">                            if (remainingTimeMs &lt;= 0 || !streamThread.waitOnThreadState(StreamThread.State.DEAD, remainingTimeMs)) {</span>
+<span class="nc" id="L1075">                                log.warn(&quot;{} did not shutdown in the allotted time.&quot;, streamThread.getName());</span>
+                                // Don't remove from threads until shutdown is complete. We will trim it from the
+                                // list once it reaches DEAD, and if for some reason it's hanging indefinitely in the
+                                // shutdown then we should just consider this thread.id to be burned
+                            } else {
+<span class="nc" id="L1080">                                log.info(&quot;Successfully removed {} in {}ms&quot;, streamThread.getName(), time.milliseconds() - startMs);</span>
+<span class="nc" id="L1081">                                threads.remove(streamThread);</span>
+<span class="nc" id="L1082">                                queryableStoreProvider.removeStoreProviderForThread(streamThread.getName());</span>
+                            }
+<span class="nc" id="L1084">                        } else {</span>
+<span class="nc" id="L1085">                            log.info(&quot;{} is the last remaining thread and must remove itself, therefore we cannot wait &quot;</span>
+<span class="nc" id="L1086">                                + &quot;for it to complete shutdown as this will result in deadlock.&quot;, streamThread.getName());</span>
+                        }
+
+<span class="nc" id="L1089">                        final long cacheSizePerThread = getCacheSizePerThread(getNumLiveStreamThreads());</span>
+<span class="nc" id="L1090">                        log.info(&quot;Resizing thread cache due to thread removal, new cache size per thread is {}&quot;, cacheSizePerThread);</span>
+<span class="nc" id="L1091">                        resizeThreadCache(cacheSizePerThread);</span>
+<span class="nc bnc" id="L1092" title="All 4 branches missed.">                        if (groupInstanceID.isPresent() &amp;&amp; callingThreadIsNotCurrentStreamThread) {</span>
+<span class="nc" id="L1093">                            final MemberToRemove memberToRemove = new MemberToRemove(groupInstanceID.get());</span>
+<span class="nc" id="L1094">                            final Collection&lt;MemberToRemove&gt; membersToRemove = Collections.singletonList(memberToRemove);</span>
+<span class="nc" id="L1095">                            final RemoveMembersFromConsumerGroupResult removeMembersFromConsumerGroupResult = </span>
+<span class="nc" id="L1096">                                adminClient.removeMembersFromConsumerGroup(</span>
+<span class="nc" id="L1097">                                    config.getString(StreamsConfig.APPLICATION_ID_CONFIG), </span>
+                                    new RemoveMembersFromConsumerGroupOptions(membersToRemove)
+                                );
+                            try {
+<span class="nc" id="L1101">                                final long remainingTimeMs = timeoutMs - (time.milliseconds() - startMs);</span>
+<span class="nc" id="L1102">                                removeMembersFromConsumerGroupResult.memberResult(memberToRemove).get(remainingTimeMs, TimeUnit.MILLISECONDS);</span>
+<span class="nc" id="L1103">                            } catch (final java.util.concurrent.TimeoutException e) {</span>
+<span class="nc" id="L1104">                                log.error(&quot;Could not remove static member {} from consumer group {} due to a timeout: {}&quot;,</span>
+<span class="nc" id="L1105">                                        groupInstanceID.get(), config.getString(StreamsConfig.APPLICATION_ID_CONFIG), e);</span>
+<span class="nc" id="L1106">                                throw new TimeoutException(e.getMessage(), e);</span>
+<span class="nc" id="L1107">                            } catch (final InterruptedException e) {</span>
+<span class="nc" id="L1108">                                Thread.currentThread().interrupt();</span>
+<span class="nc" id="L1109">                            } catch (final ExecutionException e) {</span>
+<span class="nc" id="L1110">                                log.error(&quot;Could not remove static member {} from consumer group {} due to: {}&quot;,</span>
+<span class="nc" id="L1111">                                        groupInstanceID.get(), config.getString(StreamsConfig.APPLICATION_ID_CONFIG), e);</span>
+<span class="nc" id="L1112">                                throw new StreamsException(</span>
+<span class="nc" id="L1113">                                        &quot;Could not remove static member &quot; + groupInstanceID.get()</span>
+<span class="nc" id="L1114">                                            + &quot; from consumer group &quot; + config.getString(StreamsConfig.APPLICATION_ID_CONFIG)</span>
+                                            + &quot; for the following reason: &quot;,
+<span class="nc" id="L1116">                                        e.getCause()</span>
+                                );
+<span class="nc" id="L1118">                            }</span>
+                        }
+<span class="nc" id="L1120">                        final long remainingTimeMs = timeoutMs - (time.milliseconds() - startMs);</span>
+<span class="nc bnc" id="L1121" title="All 2 branches missed.">                        if (remainingTimeMs &lt;= 0) {</span>
+<span class="nc" id="L1122">                            throw new TimeoutException(&quot;Thread &quot; + streamThread.getName() + &quot; did not stop in the allotted time&quot;);</span>
+                        }
+<span class="nc" id="L1124">                        return Optional.of(streamThread.getName());</span>
+                    }
+<span class="nc" id="L1126">                }</span>
+<span class="nc" id="L1127">            }</span>
+<span class="nc" id="L1128">            log.warn(&quot;There are no threads eligible for removal&quot;);</span>
+        } else {
+<span class="nc" id="L1130">            log.warn(&quot;Cannot remove a stream thread when Kafka Streams client is in state  &quot; + state());</span>
+        }
+<span class="nc" id="L1132">        return Optional.empty();</span>
+    }
+
+    /**
+     * Takes a snapshot and counts the number of stream threads which are not in PENDING_SHUTDOWN or DEAD
+     *
+     * note: iteration over SynchronizedList is not thread safe so it must be manually synchronized. However, we may
+     * require other locks when looping threads and it could cause deadlock. Hence, we create a copy to avoid holding
+     * threads lock when looping threads.
+     * @return number of alive stream threads
+     */
+    private int getNumLiveStreamThreads() {
+<span class="fc" id="L1144">        final AtomicInteger numLiveThreads = new AtomicInteger(0);</span>
+
+<span class="fc" id="L1146">        synchronized (threads) {</span>
+<span class="fc" id="L1147">            processStreamThread(thread -&gt; {</span>
+<span class="nc bnc" id="L1148" title="All 2 branches missed.">                if (thread.state() == StreamThread.State.DEAD) {</span>
+<span class="nc" id="L1149">                    log.debug(&quot;Trimming thread {} from the threads list since it's state is {}&quot;, thread.getName(), StreamThread.State.DEAD);</span>
+<span class="nc" id="L1150">                    threads.remove(thread);</span>
+<span class="nc bnc" id="L1151" title="All 2 branches missed.">                } else if (thread.state() == StreamThread.State.PENDING_SHUTDOWN) {</span>
+<span class="nc" id="L1152">                    log.debug(&quot;Skipping thread {} from num live threads computation since it's state is {}&quot;,</span>
+<span class="nc" id="L1153">                              thread.getName(), StreamThread.State.PENDING_SHUTDOWN);</span>
+                } else {
+<span class="nc" id="L1155">                    numLiveThreads.incrementAndGet();</span>
+                }
+<span class="nc" id="L1157">            });</span>
+<span class="fc" id="L1158">            return numLiveThreads.get();</span>
+        }
+    }
+
+    private int getNextThreadIndex() {
+<span class="nc" id="L1163">        final HashSet&lt;String&gt; allLiveThreadNames = new HashSet&lt;&gt;();</span>
+<span class="nc" id="L1164">        final AtomicInteger maxThreadId = new AtomicInteger(1);</span>
+<span class="nc" id="L1165">        synchronized (threads) {</span>
+<span class="nc" id="L1166">            processStreamThread(thread -&gt; {</span>
+                // trim any DEAD threads from the list so we can reuse the thread.id
+                // this is only safe to do once the thread has fully completed shutdown
+<span class="nc bnc" id="L1169" title="All 2 branches missed.">                if (thread.state() == StreamThread.State.DEAD) {</span>
+<span class="nc" id="L1170">                    threads.remove(thread);</span>
+                } else {
+<span class="nc" id="L1172">                    allLiveThreadNames.add(thread.getName());</span>
+                    // Assume threads are always named with the &quot;-StreamThread-&lt;threadId&gt;&quot; suffix
+<span class="nc" id="L1174">                    final int threadId = Integer.parseInt(thread.getName().substring(thread.getName().lastIndexOf(&quot;-&quot;) + 1));</span>
+<span class="nc bnc" id="L1175" title="All 2 branches missed.">                    if (threadId &gt; maxThreadId.get()) {</span>
+<span class="nc" id="L1176">                        maxThreadId.set(threadId);</span>
+                    }
+                }
+<span class="nc" id="L1179">            });</span>
+
+<span class="nc" id="L1181">            final String baseName = clientId + &quot;-StreamThread-&quot;;</span>
+<span class="nc bnc" id="L1182" title="All 2 branches missed.">            for (int i = 1; i &lt;= maxThreadId.get(); i++) {</span>
+<span class="nc" id="L1183">                final String name = baseName + i;</span>
+<span class="nc bnc" id="L1184" title="All 2 branches missed.">                if (!allLiveThreadNames.contains(name)) {</span>
+<span class="nc" id="L1185">                    return i;</span>
+                }
+            }
+            // It's safe to use threads.size() rather than getNumLiveStreamThreads() to infer the number of threads
+            // here since we trimmed any DEAD threads earlier in this method while holding the lock
+<span class="nc" id="L1190">            return threads.size() + 1;</span>
+        }
+    }
+
+    private long getCacheSizePerThread(final int numStreamThreads) {
+<span class="pc bpc" id="L1195" title="1 of 2 branches missed.">        if (numStreamThreads == 0) {</span>
+<span class="nc" id="L1196">            return totalCacheSize;</span>
+        }
+<span class="fc bfc" id="L1198" title="All 2 branches covered.">        return totalCacheSize / (numStreamThreads + ((globalTaskTopology != null) ? 1 : 0));</span>
+    }
+
+    private void resizeThreadCache(final long cacheSizePerThread) {
+<span class="nc" id="L1202">        processStreamThread(thread -&gt; thread.resizeCache(cacheSizePerThread));</span>
+<span class="nc bnc" id="L1203" title="All 2 branches missed.">        if (globalStreamThread != null) {</span>
+<span class="nc" id="L1204">            globalStreamThread.resize(cacheSizePerThread);</span>
+        }
+<span class="nc" id="L1206">    }</span>
+
+    private ScheduledExecutorService setupStateDirCleaner() {
+<span class="fc" id="L1209">        return Executors.newSingleThreadScheduledExecutor(r -&gt; {</span>
+<span class="fc" id="L1210">            final Thread thread = new Thread(r, clientId + &quot;-CleanupThread&quot;);</span>
+<span class="fc" id="L1211">            thread.setDaemon(true);</span>
+<span class="fc" id="L1212">            return thread;</span>
+        });
+    }
+
+    private static ScheduledExecutorService maybeCreateRocksDBMetricsRecordingService(final String clientId,
+                                                                                      final StreamsConfig config) {
+<span class="fc bfc" id="L1218" title="All 2 branches covered.">        if (RecordingLevel.forName(config.getString(METRICS_RECORDING_LEVEL_CONFIG)) == RecordingLevel.DEBUG) {</span>
+<span class="fc" id="L1219">            return Executors.newSingleThreadScheduledExecutor(r -&gt; {</span>
+<span class="fc" id="L1220">                final Thread thread = new Thread(r, clientId + &quot;-RocksDBMetricsRecordingTrigger&quot;);</span>
+<span class="fc" id="L1221">                thread.setDaemon(true);</span>
+<span class="fc" id="L1222">                return thread;</span>
+            });
+        }
+<span class="fc" id="L1225">        return null;</span>
+    }
+
+    private static HostInfo parseHostInfo(final String endPoint) {
+<span class="fc" id="L1229">        final HostInfo hostInfo = HostInfo.buildFromEndpoint(endPoint);</span>
+<span class="fc bfc" id="L1230" title="All 2 branches covered.">        if (hostInfo == null) {</span>
+<span class="fc" id="L1231">            return StreamsMetadataState.UNKNOWN_HOST;</span>
+        } else {
+<span class="fc" id="L1233">            return hostInfo;</span>
+        }
+    }
+
+    /**
+     * Start the {@code KafkaStreams} instance by starting all its threads.
+     * This function is expected to be called only once during the life cycle of the client.
+     * &lt;p&gt;
+     * Because threads are started in the background, this method does not block.
+     * However, if you have global stores in your topology, this method blocks until all global stores are restored.
+     * As a consequence, any fatal exception that happens during processing is by default only logged.
+     * If you want to be notified about dying threads, you can
+     * {@link #setUncaughtExceptionHandler(Thread.UncaughtExceptionHandler) register an uncaught exception handler}
+     * before starting the {@code KafkaStreams} instance.
+     * &lt;p&gt;
+     * Note, for brokers with version {@code 0.9.x} or lower, the broker version cannot be checked.
+     * There will be no error and the client will hang and retry to verify the broker version until it
+     * {@link StreamsConfig#REQUEST_TIMEOUT_MS_CONFIG times out}.
+
+     * @throws IllegalStateException if process was already started
+     * @throws StreamsException if the Kafka brokers have version 0.10.0.x or
+     *                          if {@link StreamsConfig#PROCESSING_GUARANTEE_CONFIG exactly-once} is enabled for pre 0.11.0.x brokers
+     */
+    public synchronized void start() throws IllegalStateException, StreamsException {
+<span class="pc bpc" id="L1257" title="1 of 2 branches missed.">        if (setState(State.REBALANCING)) {</span>
+<span class="fc" id="L1258">            log.debug(&quot;Starting Streams client&quot;);</span>
+
+<span class="fc bfc" id="L1260" title="All 2 branches covered.">            if (globalStreamThread != null) {</span>
+<span class="fc" id="L1261">                globalStreamThread.start();</span>
+            }
+
+<span class="fc" id="L1264">            processStreamThread(StreamThread::start);</span>
+
+<span class="fc" id="L1266">            final Long cleanupDelay = config.getLong(StreamsConfig.STATE_CLEANUP_DELAY_MS_CONFIG);</span>
+<span class="fc" id="L1267">            stateDirCleaner.scheduleAtFixedRate(() -&gt; {</span>
+                // we do not use lock here since we only read on the value and act on it
+<span class="nc bnc" id="L1269" title="All 2 branches missed.">                if (state == State.RUNNING) {</span>
+<span class="nc" id="L1270">                    stateDirectory.cleanRemovedTasks(cleanupDelay);</span>
+                }
+<span class="pc" id="L1272">            }, cleanupDelay, cleanupDelay, TimeUnit.MILLISECONDS);</span>
+
+<span class="fc" id="L1274">            final long recordingDelay = 0;</span>
+<span class="fc" id="L1275">            final long recordingInterval = 1;</span>
+<span class="fc bfc" id="L1276" title="All 2 branches covered.">            if (rocksDBMetricsRecordingService != null) {</span>
+<span class="fc" id="L1277">                rocksDBMetricsRecordingService.scheduleAtFixedRate(</span>
+<span class="fc" id="L1278">                    streamsMetrics.rocksDBMetricsRecordingTrigger(),</span>
+                    recordingDelay,
+                    recordingInterval,
+                    TimeUnit.MINUTES
+                );
+            }
+<span class="fc" id="L1284">        } else {</span>
+<span class="nc" id="L1285">            throw new IllegalStateException(&quot;The client is either already started or already stopped, cannot re-start&quot;);</span>
+        }
+<span class="fc" id="L1287">    }</span>
+
+    /**
+     * Shutdown this {@code KafkaStreams} instance by signaling all the threads to stop, and then wait for them to join.
+     * This will block until all threads have stopped.
+     */
+    public void close() {
+<span class="fc" id="L1294">        close(Long.MAX_VALUE);</span>
+<span class="fc" id="L1295">    }</span>
+
+    private Thread shutdownHelper(final boolean error) {
+<span class="fc" id="L1298">        stateDirCleaner.shutdownNow();</span>
+<span class="fc bfc" id="L1299" title="All 2 branches covered.">        if (rocksDBMetricsRecordingService != null) {</span>
+<span class="fc" id="L1300">            rocksDBMetricsRecordingService.shutdownNow();</span>
+        }
+
+        // wait for all threads to join in a separate thread;
+        // save the current thread so that if it is a stream thread
+        // we don't attempt to join it and cause a deadlock
+<span class="fc" id="L1306">        return new Thread(() -&gt; {</span>
+            // notify all the threads to stop; avoid deadlocks by stopping any
+            // further state reports from the thread since we're shutting down
+<span class="fc" id="L1309">            processStreamThread(StreamThread::shutdown);</span>
+
+<span class="fc" id="L1311">            processStreamThread(thread -&gt; {</span>
+                try {
+<span class="pc bpc" id="L1313" title="1 of 2 branches missed.">                    if (!thread.isRunning()) {</span>
+<span class="fc" id="L1314">                        thread.join();</span>
+                    }
+<span class="nc" id="L1316">                } catch (final InterruptedException ex) {</span>
+<span class="nc" id="L1317">                    Thread.currentThread().interrupt();</span>
+<span class="fc" id="L1318">                }</span>
+<span class="fc" id="L1319">            });</span>
+
+<span class="fc bfc" id="L1321" title="All 2 branches covered.">            if (globalStreamThread != null) {</span>
+<span class="fc" id="L1322">                globalStreamThread.shutdown();</span>
+            }
+
+<span class="pc bpc" id="L1325" title="1 of 4 branches missed.">            if (globalStreamThread != null &amp;&amp; !globalStreamThread.stillRunning()) {</span>
+                try {
+<span class="fc" id="L1327">                    globalStreamThread.join();</span>
+<span class="nc" id="L1328">                } catch (final InterruptedException e) {</span>
+<span class="nc" id="L1329">                    Thread.currentThread().interrupt();</span>
+<span class="fc" id="L1330">                }</span>
+<span class="fc" id="L1331">                globalStreamThread = null;</span>
+            }
+
+<span class="fc" id="L1334">            stateDirectory.close();</span>
+<span class="fc" id="L1335">            adminClient.close();</span>
+
+<span class="fc" id="L1337">            streamsMetrics.removeAllClientLevelSensorsAndMetrics();</span>
+<span class="fc" id="L1338">            metrics.close();</span>
+<span class="fc bfc" id="L1339" title="All 2 branches covered.">            if (!error) {</span>
+<span class="fc" id="L1340">                setState(State.NOT_RUNNING);</span>
+            } else {
+<span class="fc" id="L1342">                setState(State.ERROR);</span>
+            }
+<span class="fc" id="L1344">        }, &quot;kafka-streams-close-thread&quot;);</span>
+    }
+
+    private boolean close(final long timeoutMs) {
+<span class="fc bfc" id="L1348" title="All 4 branches covered.">        if (state == State.ERROR || state == State.NOT_RUNNING) {</span>
+<span class="fc" id="L1349">            log.info(&quot;Streams client is already in the terminal {} state, all resources are closed and the client has stopped.&quot;, state);</span>
+<span class="fc" id="L1350">            return true;</span>
+        }
+<span class="pc bpc" id="L1352" title="2 of 4 branches missed.">        if (state == State.PENDING_ERROR || state == State.PENDING_SHUTDOWN) {</span>
+<span class="nc" id="L1353">            log.info(&quot;Streams client is in {}, all resources are being closed and the client will be stopped.&quot;, state);</span>
+<span class="nc bnc" id="L1354" title="All 4 branches missed.">            if (state == State.PENDING_ERROR &amp;&amp; waitOnState(State.ERROR, timeoutMs)) {</span>
+<span class="nc" id="L1355">                log.info(&quot;Streams client stopped to ERROR completely&quot;);</span>
+<span class="nc" id="L1356">                return true;</span>
+<span class="nc bnc" id="L1357" title="All 4 branches missed.">            } else if (state == State.PENDING_SHUTDOWN &amp;&amp; waitOnState(State.NOT_RUNNING, timeoutMs)) {</span>
+<span class="nc" id="L1358">                log.info(&quot;Streams client stopped to NOT_RUNNING completely&quot;);</span>
+<span class="nc" id="L1359">                return true;</span>
+            } else {
+<span class="nc" id="L1361">                log.warn(&quot;Streams client cannot transition to {}} completely within the timeout&quot;,</span>
+<span class="nc bnc" id="L1362" title="All 2 branches missed.">                         state == State.PENDING_SHUTDOWN ? State.NOT_RUNNING : State.ERROR);</span>
+<span class="nc" id="L1363">                return false;</span>
+            }
+        }
+
+<span class="pc bpc" id="L1367" title="1 of 2 branches missed.">        if (!setState(State.PENDING_SHUTDOWN)) {</span>
+            // if we can't transition to PENDING_SHUTDOWN but not because we're already shutting down, then it must be fatal
+<span class="nc" id="L1369">            log.error(&quot;Failed to transition to PENDING_SHUTDOWN, current state is {}&quot;, state);</span>
+<span class="nc" id="L1370">            throw new StreamsException(&quot;Failed to shut down while in state &quot; + state);</span>
+        } else {
+<span class="fc" id="L1372">            final Thread shutdownThread = shutdownHelper(false);</span>
+
+<span class="fc" id="L1374">            shutdownThread.setDaemon(true);</span>
+<span class="fc" id="L1375">            shutdownThread.start();</span>
+        }
+
+<span class="pc bpc" id="L1378" title="1 of 2 branches missed.">        if (waitOnState(State.NOT_RUNNING, timeoutMs)) {</span>
+<span class="fc" id="L1379">            log.info(&quot;Streams client stopped completely&quot;);</span>
+<span class="fc" id="L1380">            return true;</span>
+        } else {
+<span class="nc" id="L1382">            log.info(&quot;Streams client cannot stop completely within the timeout&quot;);</span>
+<span class="nc" id="L1383">            return false;</span>
+        }
+    }
+
+    private void closeToError() {
+<span class="fc bfc" id="L1388" title="All 2 branches covered.">        if (!setState(State.PENDING_ERROR)) {</span>
+<span class="fc" id="L1389">            log.info(&quot;Skipping shutdown since we are already in &quot; + state());</span>
+        } else {
+<span class="fc" id="L1391">            final Thread shutdownThread = shutdownHelper(true);</span>
+
+<span class="fc" id="L1393">            shutdownThread.setDaemon(true);</span>
+<span class="fc" id="L1394">            shutdownThread.start();</span>
+        }
+<span class="fc" id="L1396">    }</span>
+
+    /**
+     * Shutdown this {@code KafkaStreams} by signaling all the threads to stop, and then wait up to the timeout for the
+     * threads to join.
+     * A {@code timeout} of Duration.ZERO (or any other zero duration) makes the close operation asynchronous.
+     * Negative-duration timeouts are rejected.
+     *
+     * @param timeout  how long to wait for the threads to shutdown
+     * @return {@code true} if all threads were successfully stopped&amp;mdash;{@code false} if the timeout was reached
+     * before all threads stopped
+     * Note that this method must not be called in the {@link StateListener#onChange(KafkaStreams.State, KafkaStreams.State)} callback of {@link StateListener}.
+     * @throws IllegalArgumentException if {@code timeout} can't be represented as {@code long milliseconds}
+     */
+    public synchronized boolean close(final Duration timeout) throws IllegalArgumentException {
+<span class="fc" id="L1411">        final String msgPrefix = prepareMillisCheckFailMsgPrefix(timeout, &quot;timeout&quot;);</span>
+<span class="fc" id="L1412">        final long timeoutMs = validateMillisecondDuration(timeout, msgPrefix);</span>
+<span class="pc bpc" id="L1413" title="1 of 2 branches missed.">        if (timeoutMs &lt; 0) {</span>
+<span class="nc" id="L1414">            throw new IllegalArgumentException(&quot;Timeout can't be negative.&quot;);</span>
+        }
+
+<span class="fc" id="L1417">        log.debug(&quot;Stopping Streams client with timeoutMillis = {} ms.&quot;, timeoutMs);</span>
+
+<span class="fc" id="L1419">        return close(timeoutMs);</span>
+    }
+
+    /**
+     * Do a clean up of the local {@link StateStore} directory ({@link StreamsConfig#STATE_DIR_CONFIG}) by deleting all
+     * data with regard to the {@link StreamsConfig#APPLICATION_ID_CONFIG application ID}.
+     * &lt;p&gt;
+     * May only be called either before this {@code KafkaStreams} instance is {@link #start() started} or after the
+     * instance is {@link #close() closed}.
+     * &lt;p&gt;
+     * Calling this method triggers a restore of local {@link StateStore}s on the next {@link #start() application start}.
+     *
+     * @throws IllegalStateException if this {@code KafkaStreams} instance is currently {@link State#RUNNING running}
+     * @throws StreamsException if cleanup failed
+     */
+    public void cleanUp() {
+<span class="pc bpc" id="L1435" title="2 of 6 branches missed.">        if (!(state == State.CREATED || state == State.NOT_RUNNING || state == State.ERROR)) {</span>
+<span class="nc" id="L1436">            throw new IllegalStateException(&quot;Cannot clean up while running.&quot;);</span>
+        }
+<span class="fc" id="L1438">        stateDirectory.clean();</span>
+<span class="fc" id="L1439">    }</span>
+
+    /**
+     * Find all currently running {@code KafkaStreams} instances (potentially remotely) that use the same
+     * {@link StreamsConfig#APPLICATION_ID_CONFIG application ID} as this instance (i.e., all instances that belong to
+     * the same Kafka Streams application) and return {@link StreamsMetadata} for each discovered instance.
+     * &lt;p&gt;
+     * Note: this is a point in time view and it may change due to partition reassignment.
+     *
+     * @return {@link StreamsMetadata} for each {@code KafkaStreams} instances of this application
+     * @deprecated since 3.0.0 use {@link KafkaStreams#metadataForAllStreamsClients}
+     */
+    @Deprecated
+    public Collection&lt;org.apache.kafka.streams.state.StreamsMetadata&gt; allMetadata() {
+<span class="nc" id="L1453">        validateIsRunningOrRebalancing();</span>
+<span class="nc" id="L1454">        return streamsMetadataState.getAllMetadata().stream().map(streamsMetadata -&gt;</span>
+<span class="nc" id="L1455">                new org.apache.kafka.streams.state.StreamsMetadata(streamsMetadata.hostInfo(),</span>
+<span class="nc" id="L1456">                        streamsMetadata.stateStoreNames(),</span>
+<span class="nc" id="L1457">                        streamsMetadata.topicPartitions(),</span>
+<span class="nc" id="L1458">                        streamsMetadata.standbyStateStoreNames(),</span>
+<span class="nc" id="L1459">                        streamsMetadata.standbyTopicPartitions()))</span>
+<span class="nc" id="L1460">                .collect(Collectors.toSet());</span>
+    }
+
+    /**
+     * Find all currently running {@code KafkaStreams} instances (potentially remotely) that use the same
+     * {@link StreamsConfig#APPLICATION_ID_CONFIG application ID} as this instance (i.e., all instances that belong to
+     * the same Kafka Streams application) and return {@link StreamsMetadata} for each discovered instance.
+     * &lt;p&gt;
+     * Note: this is a point in time view and it may change due to partition reassignment.
+     *
+     * @return {@link StreamsMetadata} for each {@code KafkaStreams} instances of this application
+     */
+    public Collection&lt;StreamsMetadata&gt; metadataForAllStreamsClients() {
+<span class="nc" id="L1473">        validateIsRunningOrRebalancing();</span>
+<span class="nc" id="L1474">        return streamsMetadataState.getAllMetadata();</span>
+    }
+
+    /**
+     * Find all currently running {@code KafkaStreams} instances (potentially remotely) that
+     * &lt;ul&gt;
+     *   &lt;li&gt;use the same {@link StreamsConfig#APPLICATION_ID_CONFIG application ID} as this instance (i.e., all
+     *       instances that belong to the same Kafka Streams application)&lt;/li&gt;
+     *   &lt;li&gt;and that contain a {@link StateStore} with the given {@code storeName}&lt;/li&gt;
+     * &lt;/ul&gt;
+     * and return {@link StreamsMetadata} for each discovered instance.
+     * &lt;p&gt;
+     * Note: this is a point in time view and it may change due to partition reassignment.
+     *
+     * @param storeName the {@code storeName} to find metadata for
+     * @return {@link StreamsMetadata} for each {@code KafkaStreams} instances with the provide {@code storeName} of
+     * this application
+     * @deprecated since 3.0.0 use {@link KafkaStreams#streamsMetadataForStore} instead
+     */
+    @Deprecated
+    public Collection&lt;org.apache.kafka.streams.state.StreamsMetadata&gt; allMetadataForStore(final String storeName) {
+<span class="nc" id="L1495">        validateIsRunningOrRebalancing();</span>
+<span class="nc" id="L1496">        return streamsMetadataState.getAllMetadataForStore(storeName).stream().map(streamsMetadata -&gt;</span>
+<span class="nc" id="L1497">                new org.apache.kafka.streams.state.StreamsMetadata(streamsMetadata.hostInfo(),</span>
+<span class="nc" id="L1498">                        streamsMetadata.stateStoreNames(),</span>
+<span class="nc" id="L1499">                        streamsMetadata.topicPartitions(),</span>
+<span class="nc" id="L1500">                        streamsMetadata.standbyStateStoreNames(),</span>
+<span class="nc" id="L1501">                        streamsMetadata.standbyTopicPartitions()))</span>
+<span class="nc" id="L1502">                .collect(Collectors.toSet());</span>
+    }
+
+    /**
+     * Find all currently running {@code KafkaStreams} instances (potentially remotely) that
+     * &lt;ul&gt;
+     *   &lt;li&gt;use the same {@link StreamsConfig#APPLICATION_ID_CONFIG application ID} as this instance (i.e., all
+     *       instances that belong to the same Kafka Streams application)&lt;/li&gt;
+     *   &lt;li&gt;and that contain a {@link StateStore} with the given {@code storeName}&lt;/li&gt;
+     * &lt;/ul&gt;
+     * and return {@link StreamsMetadata} for each discovered instance.
+     * &lt;p&gt;
+     * Note: this is a point in time view and it may change due to partition reassignment.
+     *
+     * @param storeName the {@code storeName} to find metadata for
+     * @return {@link StreamsMetadata} for each {@code KafkaStreams} instances with the provide {@code storeName} of
+     * this application
+     */
+    public Collection&lt;StreamsMetadata&gt; streamsMetadataForStore(final String storeName) {
+<span class="nc" id="L1521">        validateIsRunningOrRebalancing();</span>
+<span class="nc" id="L1522">        return streamsMetadataState.getAllMetadataForStore(storeName);</span>
+    }
+
+    /**
+     * Finds the metadata containing the active hosts and standby hosts where the key being queried would reside.
+     *
+     * @param storeName     the {@code storeName} to find metadata for
+     * @param key           the key to find metadata for
+     * @param keySerializer serializer for the key
+     * @param &lt;K&gt;           key type
+     * Returns {@link KeyQueryMetadata} containing all metadata about hosting the given key for the given store,
+     * or {@code null} if no matching metadata could be found.
+     */
+    public &lt;K&gt; KeyQueryMetadata queryMetadataForKey(final String storeName,
+                                                    final K key,
+                                                    final Serializer&lt;K&gt; keySerializer) {
+<span class="nc" id="L1538">        validateIsRunningOrRebalancing();</span>
+<span class="nc" id="L1539">        return streamsMetadataState.getKeyQueryMetadataForKey(storeName, key, keySerializer);</span>
+    }
+
+    /**
+     * Finds the metadata containing the active hosts and standby hosts where the key being queried would reside.
+     *
+     * @param storeName     the {@code storeName} to find metadata for
+     * @param key           the key to find metadata for
+     * @param partitioner the partitioner to be use to locate the host for the key
+     * @param &lt;K&gt;           key type
+     * Returns {@link KeyQueryMetadata} containing all metadata about hosting the given key for the given store, using the
+     * the supplied partitioner, or {@code null} if no matching metadata could be found.
+     */
+    public &lt;K&gt; KeyQueryMetadata queryMetadataForKey(final String storeName,
+                                                    final K key,
+                                                    final StreamPartitioner&lt;? super K, ?&gt; partitioner) {
+<span class="nc" id="L1555">        validateIsRunningOrRebalancing();</span>
+<span class="nc" id="L1556">        return streamsMetadataState.getKeyQueryMetadataForKey(storeName, key, partitioner);</span>
+    }
+
+    /**
+     * Get a facade wrapping the local {@link StateStore} instances with the provided {@link StoreQueryParameters}.
+     * The returned object can be used to query the {@link StateStore} instances.
+     *
+     * @param storeQueryParameters   the parameters used to fetch a queryable store
+     * @return A facade wrapping the local {@link StateStore} instances
+     * @throws StreamsNotStartedException If Streams state is {@link KafkaStreams.State#CREATED CREATED}. Just
+     *         retry and wait until to {@link KafkaStreams.State#RUNNING RUNNING}.
+     * @throws UnknownStateStoreException If the specified store name does not exist in the topology.
+     * @throws InvalidStateStorePartitionException If the specified partition does not exist.
+     * @throws InvalidStateStoreException If the Streams instance isn't in a queryable state.
+     *                                    If the store's type does not match the QueryableStoreType,
+     *                                    the Streams instance is not in a queryable state with respect
+     *                                    to the parameters, or if the store is not available locally, then
+     *                                    an InvalidStateStoreException is thrown upon store access.
+     */
+    public &lt;T&gt; T store(final StoreQueryParameters&lt;T&gt; storeQueryParameters) {
+<span class="fc" id="L1576">        validateIsRunningOrRebalancing();</span>
+<span class="fc" id="L1577">        final String storeName = storeQueryParameters.storeName();</span>
+<span class="pc bpc" id="L1578" title="2 of 6 branches missed.">        if ((taskTopology == null || !taskTopology.hasStore(storeName))</span>
+<span class="pc bpc" id="L1579" title="1 of 2 branches missed.">            &amp;&amp; (globalTaskTopology == null || !globalTaskTopology.hasStore(storeName))) {</span>
+<span class="nc" id="L1580">            throw new UnknownStateStoreException(</span>
+                &quot;Cannot get state store &quot; + storeName + &quot; because no such store is registered in the topology.&quot;
+            );
+        }
+<span class="fc" id="L1584">        return queryableStoreProvider.getStore(storeQueryParameters);</span>
+    }
+
+    /**
+     * handle each stream thread in a snapshot of threads.
+     * noted: iteration over SynchronizedList is not thread safe so it must be manually synchronized. However, we may
+     * require other locks when looping threads and it could cause deadlock. Hence, we create a copy to avoid holding
+     * threads lock when looping threads.
+     * @param consumer handler
+     */
+    private void processStreamThread(final Consumer&lt;StreamThread&gt; consumer) {
+<span class="fc" id="L1595">        final List&lt;StreamThread&gt; copy = new ArrayList&lt;&gt;(threads);</span>
+<span class="fc bfc" id="L1596" title="All 2 branches covered.">        for (final StreamThread thread : copy) consumer.accept(thread);</span>
+<span class="fc" id="L1597">    }</span>
+
+    /**
+     * Returns runtime information about the local threads of this {@link KafkaStreams} instance.
+     *
+     * @return the set of {@link org.apache.kafka.streams.processor.ThreadMetadata}.
+     * @deprecated since 3.0 use {@link #metadataForLocalThreads()}
+     */
+    @Deprecated
+    @SuppressWarnings(&quot;deprecation&quot;)
+    public Set&lt;org.apache.kafka.streams.processor.ThreadMetadata&gt; localThreadsMetadata() {
+<span class="nc" id="L1608">        return metadataForLocalThreads().stream().map(threadMetadata -&gt; new org.apache.kafka.streams.processor.ThreadMetadata(</span>
+<span class="nc" id="L1609">                threadMetadata.threadName(),</span>
+<span class="nc" id="L1610">                threadMetadata.threadState(),</span>
+<span class="nc" id="L1611">                threadMetadata.consumerClientId(),</span>
+<span class="nc" id="L1612">                threadMetadata.restoreConsumerClientId(),</span>
+<span class="nc" id="L1613">                threadMetadata.producerClientIds(),</span>
+<span class="nc" id="L1614">                threadMetadata.adminClientId(),</span>
+<span class="nc" id="L1615">                threadMetadata.activeTasks().stream().map(taskMetadata -&gt; new org.apache.kafka.streams.processor.TaskMetadata(</span>
+<span class="nc" id="L1616">                        taskMetadata.taskId().toString(),</span>
+<span class="nc" id="L1617">                        taskMetadata.topicPartitions(),</span>
+<span class="nc" id="L1618">                        taskMetadata.committedOffsets(),</span>
+<span class="nc" id="L1619">                        taskMetadata.endOffsets(),</span>
+<span class="nc" id="L1620">                        taskMetadata.timeCurrentIdlingStarted())</span>
+<span class="nc" id="L1621">                ).collect(Collectors.toSet()),</span>
+<span class="nc" id="L1622">                threadMetadata.standbyTasks().stream().map(taskMetadata -&gt; new org.apache.kafka.streams.processor.TaskMetadata(</span>
+<span class="nc" id="L1623">                        taskMetadata.taskId().toString(),</span>
+<span class="nc" id="L1624">                        taskMetadata.topicPartitions(),</span>
+<span class="nc" id="L1625">                        taskMetadata.committedOffsets(),</span>
+<span class="nc" id="L1626">                        taskMetadata.endOffsets(),</span>
+<span class="nc" id="L1627">                        taskMetadata.timeCurrentIdlingStarted())</span>
+<span class="nc" id="L1628">                ).collect(Collectors.toSet())))</span>
+<span class="nc" id="L1629">                .collect(Collectors.toSet());</span>
+    }
+
+    /**
+     * Returns runtime information about the local threads of this {@link KafkaStreams} instance.
+     *
+     * @return the set of {@link ThreadMetadata}.
+     */
+    public Set&lt;ThreadMetadata&gt; metadataForLocalThreads() {
+<span class="nc" id="L1638">        final Set&lt;ThreadMetadata&gt; threadMetadata = new HashSet&lt;&gt;();</span>
+<span class="nc" id="L1639">        processStreamThread(thread -&gt; {</span>
+<span class="nc" id="L1640">            synchronized (thread.getStateLock()) {</span>
+<span class="nc bnc" id="L1641" title="All 2 branches missed.">                if (thread.state() != StreamThread.State.DEAD) {</span>
+<span class="nc" id="L1642">                    threadMetadata.add(thread.threadMetadata());</span>
+                }
+<span class="nc" id="L1644">            }</span>
+<span class="nc" id="L1645">        });</span>
+<span class="nc" id="L1646">        return threadMetadata;</span>
+    }
+
+    /**
+     * Returns {@link LagInfo}, for all store partitions (active or standby) local to this Streams instance. Note that the
+     * values returned are just estimates and meant to be used for making soft decisions on whether the data in the store
+     * partition is fresh enough for querying.
+     *
+     * Note: Each invocation of this method issues a call to the Kafka brokers. Thus its advisable to limit the frequency
+     * of invocation to once every few seconds.
+     *
+     * @return map of store names to another map of partition to {@link LagInfo}s
+     * @throws StreamsException if the admin client request throws exception
+     */
+    public Map&lt;String, Map&lt;Integer, LagInfo&gt;&gt; allLocalStorePartitionLags() {
+<span class="fc" id="L1661">        final Map&lt;String, Map&lt;Integer, LagInfo&gt;&gt; localStorePartitionLags = new TreeMap&lt;&gt;();</span>
+<span class="fc" id="L1662">        final Collection&lt;TopicPartition&gt; allPartitions = new LinkedList&lt;&gt;();</span>
+<span class="fc" id="L1663">        final Map&lt;TopicPartition, Long&gt; allChangelogPositions = new HashMap&lt;&gt;();</span>
+
+        // Obtain the current positions, of all the active-restoring and standby tasks
+<span class="fc" id="L1666">        processStreamThread(thread -&gt; {</span>
+<span class="pc bpc" id="L1667" title="1 of 2 branches missed.">            for (final Task task : thread.allTasks().values()) {</span>
+<span class="nc" id="L1668">                allPartitions.addAll(task.changelogPartitions());</span>
+                // Note that not all changelog partitions, will have positions; since some may not have started
+<span class="nc" id="L1670">                allChangelogPositions.putAll(task.changelogOffsets());</span>
+<span class="nc" id="L1671">            }</span>
+<span class="fc" id="L1672">        });</span>
+
+<span class="fc" id="L1674">        log.debug(&quot;Current changelog positions: {}&quot;, allChangelogPositions);</span>
+        final Map&lt;TopicPartition, ListOffsetsResultInfo&gt; allEndOffsets;
+<span class="fc" id="L1676">        allEndOffsets = fetchEndOffsets(allPartitions, adminClient);</span>
+<span class="fc" id="L1677">        log.debug(&quot;Current end offsets :{}&quot;, allEndOffsets);</span>
+
+<span class="pc bpc" id="L1679" title="1 of 2 branches missed.">        for (final Map.Entry&lt;TopicPartition, ListOffsetsResultInfo&gt; entry : allEndOffsets.entrySet()) {</span>
+            // Avoiding an extra admin API lookup by computing lags for not-yet-started restorations
+            // from zero instead of the real &quot;earliest offset&quot; for the changelog.
+            // This will yield the correct relative order of lagginess for the tasks in the cluster,
+            // but it is an over-estimate of how much work remains to restore the task from scratch.
+<span class="nc" id="L1684">            final long earliestOffset = 0L;</span>
+<span class="nc" id="L1685">            final long changelogPosition = allChangelogPositions.getOrDefault(entry.getKey(), earliestOffset);</span>
+<span class="nc" id="L1686">            final long latestOffset = entry.getValue().offset();</span>
+<span class="nc bnc" id="L1687" title="All 2 branches missed.">            final LagInfo lagInfo = new LagInfo(changelogPosition == Task.LATEST_OFFSET ? latestOffset : changelogPosition, latestOffset);</span>
+<span class="nc" id="L1688">            final String storeName = streamsMetadataState.getStoreForChangelogTopic(entry.getKey().topic());</span>
+<span class="nc" id="L1689">            localStorePartitionLags.computeIfAbsent(storeName, ignored -&gt; new TreeMap&lt;&gt;())</span>
+<span class="nc" id="L1690">                .put(entry.getKey().partition(), lagInfo);</span>
+<span class="nc" id="L1691">        }</span>
+
+<span class="fc" id="L1693">        return Collections.unmodifiableMap(localStorePartitionLags);</span>
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

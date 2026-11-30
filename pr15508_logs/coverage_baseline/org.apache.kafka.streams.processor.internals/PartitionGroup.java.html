@@ -1,0 +1,374 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>PartitionGroup.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">streams</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.streams.processor.internals</a> &gt; <span class="el_source">PartitionGroup.java</span></div><h1>PartitionGroup.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.streams.processor.internals;
+
+import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.metrics.Sensor;
+import org.apache.kafka.common.utils.LogContext;
+import org.apache.kafka.streams.StreamsConfig;
+import org.slf4j.Logger;
+
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Iterator;
+import java.util.Map;
+import java.util.OptionalLong;
+import java.util.PriorityQueue;
+import java.util.Set;
+import java.util.function.Function;
+
+/**
+ * PartitionGroup is used to buffer all co-partitioned records for processing.
+ *
+ * In other words, it represents the &quot;same&quot; partition over multiple co-partitioned topics, and it is used
+ * to buffer records from that partition in each of the contained topic-partitions.
+ * Each StreamTask has exactly one PartitionGroup.
+ *
+ * PartitionGroup implements the algorithm that determines in what order buffered records are selected for processing.
+ *
+ * Specifically, when polled, it returns the record from the topic-partition with the lowest stream-time.
+ * Stream-time for a topic-partition is defined as the highest timestamp
+ * yet observed at the head of that topic-partition.
+ *
+ * PartitionGroup also maintains a stream-time for the group as a whole.
+ * This is defined as the highest timestamp of any record yet polled from the PartitionGroup.
+ * Note however that any computation that depends on stream-time should track it on a per-operator basis to obtain an
+ * accurate view of the local time as seen by that processor.
+ *
+ * The PartitionGroups's stream-time is initially UNKNOWN (-1), and it set to a known value upon first poll.
+ * As a consequence of the definition, the PartitionGroup's stream-time is non-decreasing
+ * (i.e., it increases or stays the same over time).
+ */
+public class PartitionGroup {
+
+    private  final Logger logger;
+    private final Map&lt;TopicPartition, RecordQueue&gt; partitionQueues;
+    private final Function&lt;TopicPartition, OptionalLong&gt; lagProvider;
+    private final Sensor enforcedProcessingSensor;
+    private final long maxTaskIdleMs;
+    private final Sensor recordLatenessSensor;
+    private final PriorityQueue&lt;RecordQueue&gt; nonEmptyQueuesByTime;
+
+    private long streamTime;
+    private int totalBuffered;
+    private boolean allBuffered;
+<span class="fc" id="L72">    private final Map&lt;TopicPartition, Long&gt; idlePartitionDeadlines = new HashMap&lt;&gt;();</span>
+
+<span class="fc" id="L74">    static class RecordInfo {</span>
+        RecordQueue queue;
+
+        ProcessorNode&lt;?, ?, ?, ?&gt; node() {
+<span class="fc" id="L78">            return queue.source();</span>
+        }
+
+        TopicPartition partition() {
+<span class="fc" id="L82">            return queue.partition();</span>
+        }
+
+        RecordQueue queue() {
+<span class="fc" id="L86">            return queue;</span>
+        }
+    }
+
+    PartitionGroup(final LogContext logContext,
+                   final Map&lt;TopicPartition, RecordQueue&gt; partitionQueues,
+                   final Function&lt;TopicPartition, OptionalLong&gt; lagProvider,
+                   final Sensor recordLatenessSensor,
+                   final Sensor enforcedProcessingSensor,
+<span class="fc" id="L95">                   final long maxTaskIdleMs) {</span>
+<span class="fc" id="L96">        this.logger = logContext.logger(PartitionGroup.class);</span>
+<span class="fc" id="L97">        nonEmptyQueuesByTime = new PriorityQueue&lt;&gt;(partitionQueues.size(), Comparator.comparingLong(RecordQueue::headRecordTimestamp));</span>
+<span class="fc" id="L98">        this.partitionQueues = partitionQueues;</span>
+<span class="fc" id="L99">        this.lagProvider = lagProvider;</span>
+<span class="fc" id="L100">        this.enforcedProcessingSensor = enforcedProcessingSensor;</span>
+<span class="fc" id="L101">        this.maxTaskIdleMs = maxTaskIdleMs;</span>
+<span class="fc" id="L102">        this.recordLatenessSensor = recordLatenessSensor;</span>
+<span class="fc" id="L103">        totalBuffered = 0;</span>
+<span class="fc" id="L104">        allBuffered = false;</span>
+<span class="fc" id="L105">        streamTime = RecordQueue.UNKNOWN;</span>
+<span class="fc" id="L106">    }</span>
+
+    public boolean readyToProcess(final long wallClockTime) {
+<span class="pc bpc" id="L109" title="1 of 2 branches missed.">        if (maxTaskIdleMs == StreamsConfig.MAX_TASK_IDLE_MS_DISABLED) {</span>
+<span class="nc bnc" id="L110" title="All 6 branches missed.">            if (logger.isTraceEnabled() &amp;&amp; !allBuffered &amp;&amp; totalBuffered &gt; 0) {</span>
+<span class="nc" id="L111">                final Set&lt;TopicPartition&gt; bufferedPartitions = new HashSet&lt;&gt;();</span>
+<span class="nc" id="L112">                final Set&lt;TopicPartition&gt; emptyPartitions = new HashSet&lt;&gt;();</span>
+<span class="nc bnc" id="L113" title="All 2 branches missed.">                for (final Map.Entry&lt;TopicPartition, RecordQueue&gt; entry : partitionQueues.entrySet()) {</span>
+<span class="nc bnc" id="L114" title="All 2 branches missed.">                    if (entry.getValue().isEmpty()) {</span>
+<span class="nc" id="L115">                        emptyPartitions.add(entry.getKey());</span>
+                    } else {
+<span class="nc" id="L117">                        bufferedPartitions.add(entry.getKey());</span>
+                    }
+<span class="nc" id="L119">                }</span>
+<span class="nc" id="L120">                logger.trace(&quot;Ready for processing because max.task.idle.ms is disabled.&quot; +</span>
+                              &quot;\n\tThere may be out-of-order processing for this task as a result.&quot; +
+                              &quot;\n\tBuffered partitions: {}&quot; +
+                              &quot;\n\tNon-buffered partitions: {}&quot;,
+                          bufferedPartitions,
+                          emptyPartitions);
+            }
+<span class="nc" id="L127">            return true;</span>
+        }
+
+<span class="fc" id="L130">        final Set&lt;TopicPartition&gt; queued = new HashSet&lt;&gt;();</span>
+<span class="fc" id="L131">        Map&lt;TopicPartition, Long&gt; enforced = null;</span>
+
+<span class="fc bfc" id="L133" title="All 2 branches covered.">        for (final Map.Entry&lt;TopicPartition, RecordQueue&gt; entry : partitionQueues.entrySet()) {</span>
+<span class="fc" id="L134">            final TopicPartition partition = entry.getKey();</span>
+<span class="fc" id="L135">            final RecordQueue queue = entry.getValue();</span>
+
+
+<span class="fc bfc" id="L138" title="All 2 branches covered.">            if (!queue.isEmpty()) {</span>
+                // this partition is ready for processing
+<span class="fc" id="L140">                idlePartitionDeadlines.remove(partition);</span>
+<span class="fc" id="L141">                queued.add(partition);</span>
+            } else {
+<span class="fc" id="L143">                final OptionalLong fetchedLag = lagProvider.apply(partition);</span>
+
+<span class="fc bfc" id="L145" title="All 2 branches covered.">                if (!fetchedLag.isPresent()) {</span>
+                    // must wait to fetch metadata for the partition
+<span class="fc" id="L147">                    idlePartitionDeadlines.remove(partition);</span>
+<span class="fc" id="L148">                    logger.trace(&quot;Waiting to fetch data for {}&quot;, partition);</span>
+<span class="fc" id="L149">                    return false;</span>
+<span class="pc bpc" id="L150" title="1 of 2 branches missed.">                } else if (fetchedLag.getAsLong() &gt; 0L) {</span>
+                    // must wait to poll the data we know to be on the broker
+<span class="nc" id="L152">                    idlePartitionDeadlines.remove(partition);</span>
+<span class="nc" id="L153">                    logger.trace(</span>
+                        &quot;Lag for {} is currently {}, but no data is buffered locally. Waiting to buffer some records.&quot;,
+                        partition,
+<span class="nc" id="L156">                        fetchedLag.getAsLong()</span>
+                    );
+<span class="nc" id="L158">                    return false;</span>
+                } else {
+                    // p is known to have zero lag. wait for maxTaskIdleMs to see if more data shows up.
+                    // One alternative would be to set the deadline to nullableMetadata.receivedTimestamp + maxTaskIdleMs
+                    // instead. That way, we would start the idling timer as of the freshness of our knowledge about the zero
+                    // lag instead of when we happen to run this method, but realistically it's probably a small difference
+                    // and using wall clock time seems more intuitive for users,
+                    // since the log message will be as of wallClockTime.
+<span class="fc" id="L166">                    idlePartitionDeadlines.putIfAbsent(partition, wallClockTime + maxTaskIdleMs);</span>
+<span class="fc" id="L167">                    final long deadline = idlePartitionDeadlines.get(partition);</span>
+<span class="pc bpc" id="L168" title="1 of 2 branches missed.">                    if (wallClockTime &lt; deadline) {</span>
+<span class="nc" id="L169">                        logger.trace(</span>
+                            &quot;Lag for {} is currently 0 and current time is {}. Waiting for new data to be produced for configured idle time {} (deadline is {}).&quot;,
+                            partition,
+<span class="nc" id="L172">                            wallClockTime,</span>
+<span class="nc" id="L173">                            maxTaskIdleMs,</span>
+<span class="nc" id="L174">                            deadline</span>
+                        );
+<span class="nc" id="L176">                        return false;</span>
+                    } else {
+                        // this partition is ready for processing due to the task idling deadline passing
+<span class="fc bfc" id="L179" title="All 2 branches covered.">                        if (enforced == null) {</span>
+<span class="fc" id="L180">                            enforced = new HashMap&lt;&gt;();</span>
+                        }
+<span class="fc" id="L182">                        enforced.put(partition, deadline);</span>
+                    }
+                }
+            }
+<span class="fc" id="L186">        }</span>
+<span class="fc bfc" id="L187" title="All 2 branches covered.">        if (enforced == null) {</span>
+<span class="fc" id="L188">            logger.trace(&quot;All partitions were buffered locally, so this task is ready for processing.&quot;);</span>
+<span class="fc" id="L189">            return true;</span>
+<span class="fc bfc" id="L190" title="All 2 branches covered.">        } else if (queued.isEmpty()) {</span>
+<span class="fc" id="L191">            logger.trace(&quot;No partitions were buffered locally, so this task is not ready for processing.&quot;);</span>
+<span class="fc" id="L192">            return false;</span>
+        } else {
+<span class="fc" id="L194">            enforcedProcessingSensor.record(1.0d, wallClockTime);</span>
+<span class="fc" id="L195">            logger.trace(&quot;Continuing to process although some partitions are empty on the broker.&quot; +</span>
+                         &quot;\n\tThere may be out-of-order processing for this task as a result.&quot; +
+                         &quot;\n\tPartitions with local data: {}.&quot; +
+                         &quot;\n\tPartitions we gave up waiting for, with their corresponding deadlines: {}.&quot; +
+                         &quot;\n\tConfigured max.task.idle.ms: {}.&quot; +
+                         &quot;\n\tCurrent wall-clock time: {}.&quot;,
+                     queued,
+                     enforced,
+<span class="fc" id="L203">                     maxTaskIdleMs,</span>
+<span class="fc" id="L204">                     wallClockTime);</span>
+<span class="fc" id="L205">            return true;</span>
+        }
+    }
+
+    // visible for testing
+    long partitionTimestamp(final TopicPartition partition) {
+<span class="fc" id="L211">        final RecordQueue queue = partitionQueues.get(partition);</span>
+<span class="pc bpc" id="L212" title="1 of 2 branches missed.">        if (queue == null) {</span>
+<span class="nc" id="L213">            throw new IllegalStateException(&quot;Partition &quot; + partition + &quot; not found.&quot;);</span>
+        }
+<span class="fc" id="L215">        return queue.partitionTime();</span>
+    }
+
+    // creates queues for new partitions, removes old queues, saves cached records for previously assigned partitions
+    void updatePartitions(final Set&lt;TopicPartition&gt; newInputPartitions, final Function&lt;TopicPartition, RecordQueue&gt; recordQueueCreator) {
+<span class="nc" id="L220">        final Set&lt;TopicPartition&gt; removedPartitions = new HashSet&lt;&gt;();</span>
+<span class="nc" id="L221">        final Iterator&lt;Map.Entry&lt;TopicPartition, RecordQueue&gt;&gt; queuesIterator = partitionQueues.entrySet().iterator();</span>
+<span class="nc bnc" id="L222" title="All 2 branches missed.">        while (queuesIterator.hasNext()) {</span>
+<span class="nc" id="L223">            final Map.Entry&lt;TopicPartition, RecordQueue&gt; queueEntry = queuesIterator.next();</span>
+<span class="nc" id="L224">            final TopicPartition topicPartition = queueEntry.getKey();</span>
+<span class="nc bnc" id="L225" title="All 2 branches missed.">            if (!newInputPartitions.contains(topicPartition)) {</span>
+                // if partition is removed should delete its queue
+<span class="nc" id="L227">                totalBuffered -= queueEntry.getValue().size();</span>
+<span class="nc" id="L228">                queuesIterator.remove();</span>
+<span class="nc" id="L229">                removedPartitions.add(topicPartition);</span>
+            }
+<span class="nc" id="L231">            newInputPartitions.remove(topicPartition);</span>
+<span class="nc" id="L232">        }</span>
+<span class="nc bnc" id="L233" title="All 2 branches missed.">        for (final TopicPartition newInputPartition : newInputPartitions) {</span>
+<span class="nc" id="L234">            partitionQueues.put(newInputPartition, recordQueueCreator.apply(newInputPartition));</span>
+<span class="nc" id="L235">        }</span>
+<span class="nc" id="L236">        nonEmptyQueuesByTime.removeIf(q -&gt; removedPartitions.contains(q.partition()));</span>
+<span class="nc bnc" id="L237" title="All 4 branches missed.">        allBuffered = allBuffered &amp;&amp; newInputPartitions.isEmpty();</span>
+<span class="nc" id="L238">    }</span>
+
+    void setPartitionTime(final TopicPartition partition, final long partitionTime) {
+<span class="fc" id="L241">        final RecordQueue queue = partitionQueues.get(partition);</span>
+<span class="pc bpc" id="L242" title="1 of 2 branches missed.">        if (queue == null) {</span>
+<span class="nc" id="L243">            throw new IllegalStateException(&quot;Partition &quot; + partition + &quot; not found.&quot;);</span>
+        }
+<span class="pc bpc" id="L245" title="1 of 2 branches missed.">        if (streamTime &lt; partitionTime) {</span>
+<span class="fc" id="L246">            streamTime = partitionTime;</span>
+        }
+<span class="fc" id="L248">        queue.setPartitionTime(partitionTime);</span>
+<span class="fc" id="L249">    }</span>
+
+    /**
+     * Get the next record and queue
+     *
+     * @return StampedRecord
+     */
+    StampedRecord nextRecord(final RecordInfo info, final long wallClockTime) {
+<span class="fc" id="L257">        StampedRecord record = null;</span>
+
+<span class="fc" id="L259">        final RecordQueue queue = nonEmptyQueuesByTime.poll();</span>
+<span class="fc" id="L260">        info.queue = queue;</span>
+
+<span class="pc bpc" id="L262" title="1 of 2 branches missed.">        if (queue != null) {</span>
+            // get the first record from this queue.
+<span class="fc" id="L264">            record = queue.poll();</span>
+
+<span class="pc bpc" id="L266" title="1 of 2 branches missed.">            if (record != null) {</span>
+<span class="fc" id="L267">                --totalBuffered;</span>
+
+<span class="fc bfc" id="L269" title="All 2 branches covered.">                if (queue.isEmpty()) {</span>
+                    // if a certain queue has been drained, reset the flag
+<span class="fc" id="L271">                    allBuffered = false;</span>
+                } else {
+<span class="fc" id="L273">                    nonEmptyQueuesByTime.offer(queue);</span>
+                }
+
+                // always update the stream-time to the record's timestamp yet to be processed if it is larger
+<span class="fc bfc" id="L277" title="All 2 branches covered.">                if (record.timestamp &gt; streamTime) {</span>
+<span class="fc" id="L278">                    streamTime = record.timestamp;</span>
+<span class="fc" id="L279">                    recordLatenessSensor.record(0, wallClockTime);</span>
+                } else {
+<span class="fc" id="L281">                    recordLatenessSensor.record(streamTime - record.timestamp, wallClockTime);</span>
+                }
+            }
+        }
+
+<span class="fc" id="L286">        return record;</span>
+    }
+
+    /**
+     * Adds raw records to this partition group
+     *
+     * @param partition the partition
+     * @param rawRecords  the raw records
+     * @return the queue size for the partition
+     */
+    int addRawRecords(final TopicPartition partition, final Iterable&lt;ConsumerRecord&lt;byte[], byte[]&gt;&gt; rawRecords) {
+<span class="fc" id="L297">        final RecordQueue recordQueue = partitionQueues.get(partition);</span>
+
+<span class="pc bpc" id="L299" title="1 of 2 branches missed.">        if (recordQueue == null) {</span>
+<span class="nc" id="L300">            throw new IllegalStateException(&quot;Partition &quot; + partition + &quot; not found.&quot;);</span>
+        }
+
+<span class="fc" id="L303">        final int oldSize = recordQueue.size();</span>
+<span class="fc" id="L304">        final int newSize = recordQueue.addRawRecords(rawRecords);</span>
+
+        // add this record queue to be considered for processing in the future if it was empty before
+<span class="pc bpc" id="L307" title="2 of 4 branches missed.">        if (oldSize == 0 &amp;&amp; newSize &gt; 0) {</span>
+<span class="fc" id="L308">            nonEmptyQueuesByTime.offer(recordQueue);</span>
+
+            // if all partitions now are non-empty, set the flag
+            // we do not need to update the stream-time here since this task will definitely be
+            // processed next, and hence the stream-time will be updated when we retrieved records by then
+<span class="fc bfc" id="L313" title="All 2 branches covered.">            if (nonEmptyQueuesByTime.size() == this.partitionQueues.size()) {</span>
+<span class="fc" id="L314">                allBuffered = true;</span>
+            }
+        }
+
+<span class="fc" id="L318">        totalBuffered += newSize - oldSize;</span>
+
+<span class="fc" id="L320">        return newSize;</span>
+    }
+
+    Set&lt;TopicPartition&gt; partitions() {
+<span class="fc" id="L324">        return Collections.unmodifiableSet(partitionQueues.keySet());</span>
+    }
+
+    /**
+     * Return the stream-time of this partition group defined as the largest timestamp seen across all partitions
+     */
+    long streamTime() {
+<span class="fc" id="L331">        return streamTime;</span>
+    }
+
+    Long headRecordOffset(final TopicPartition partition) {
+<span class="fc" id="L335">        final RecordQueue recordQueue = partitionQueues.get(partition);</span>
+
+<span class="pc bpc" id="L337" title="1 of 2 branches missed.">        if (recordQueue == null) {</span>
+<span class="nc" id="L338">            throw new IllegalStateException(&quot;Partition &quot; + partition + &quot; not found.&quot;);</span>
+        }
+
+<span class="fc" id="L341">        return recordQueue.headRecordOffset();</span>
+    }
+
+    /**
+     * @throws IllegalStateException if the record's partition does not belong to this partition group
+     */
+    int numBuffered(final TopicPartition partition) {
+<span class="nc" id="L348">        final RecordQueue recordQueue = partitionQueues.get(partition);</span>
+
+<span class="nc bnc" id="L350" title="All 2 branches missed.">        if (recordQueue == null) {</span>
+<span class="nc" id="L351">            throw new IllegalStateException(&quot;Partition &quot; + partition + &quot; not found.&quot;);</span>
+        }
+
+<span class="nc" id="L354">        return recordQueue.size();</span>
+    }
+
+    int numBuffered() {
+<span class="fc" id="L358">        return totalBuffered;</span>
+    }
+
+    boolean allPartitionsBufferedLocally() {
+<span class="nc" id="L362">        return allBuffered;</span>
+    }
+
+    void clear() {
+<span class="fc bfc" id="L366" title="All 2 branches covered.">        for (final RecordQueue queue : partitionQueues.values()) {</span>
+<span class="fc" id="L367">            queue.clear();</span>
+<span class="fc" id="L368">        }</span>
+<span class="fc" id="L369">        nonEmptyQueuesByTime.clear();</span>
+<span class="fc" id="L370">        totalBuffered = 0;</span>
+<span class="fc" id="L371">        streamTime = RecordQueue.UNKNOWN;</span>
+<span class="fc" id="L372">    }</span>
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

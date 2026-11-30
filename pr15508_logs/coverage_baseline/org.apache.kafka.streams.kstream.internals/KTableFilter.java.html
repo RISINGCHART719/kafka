@@ -1,0 +1,187 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>KTableFilter.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">streams</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.streams.kstream.internals</a> &gt; <span class="el_source">KTableFilter.java</span></div><h1>KTableFilter.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.streams.kstream.internals;
+
+import org.apache.kafka.streams.kstream.Predicate;
+import org.apache.kafka.streams.processor.api.Processor;
+import org.apache.kafka.streams.processor.api.ProcessorContext;
+import org.apache.kafka.streams.processor.api.Record;
+import org.apache.kafka.streams.state.TimestampedKeyValueStore;
+import org.apache.kafka.streams.state.ValueAndTimestamp;
+
+import static org.apache.kafka.streams.state.ValueAndTimestamp.getValueOrNull;
+
+class KTableFilter&lt;KIn, VIn&gt; implements KTableNewProcessorSupplier&lt;KIn, VIn, KIn, VIn&gt; {
+    private final KTableImpl&lt;KIn, ?, VIn&gt; parent;
+    private final Predicate&lt;? super KIn, ? super VIn&gt; predicate;
+    private final boolean filterNot;
+    private final String queryableName;
+    private boolean sendOldValues;
+
+    KTableFilter(final KTableImpl&lt;KIn, ?, VIn&gt; parent,
+                 final Predicate&lt;? super KIn, ? super VIn&gt; predicate,
+                 final boolean filterNot,
+<span class="fc" id="L38">                 final String queryableName) {</span>
+<span class="fc" id="L39">        this.parent = parent;</span>
+<span class="fc" id="L40">        this.predicate = predicate;</span>
+<span class="fc" id="L41">        this.filterNot = filterNot;</span>
+<span class="fc" id="L42">        this.queryableName = queryableName;</span>
+        // If upstream is already materialized, enable sending old values to avoid sending unnecessary tombstones:
+<span class="fc" id="L44">        this.sendOldValues = parent.enableSendingOldValues(false);</span>
+<span class="fc" id="L45">    }</span>
+
+    @Override
+    public Processor&lt;KIn, Change&lt;VIn&gt;, KIn, Change&lt;VIn&gt;&gt; get() {
+<span class="fc" id="L49">        return new KTableFilterProcessor();</span>
+    }
+
+    @Override
+    public boolean enableSendingOldValues(final boolean forceMaterialization) {
+<span class="pc bpc" id="L54" title="1 of 2 branches missed.">        if (queryableName != null) {</span>
+<span class="nc" id="L55">            sendOldValues = true;</span>
+<span class="nc" id="L56">            return true;</span>
+        }
+
+<span class="pc bpc" id="L59" title="1 of 2 branches missed.">        if (parent.enableSendingOldValues(forceMaterialization)) {</span>
+<span class="fc" id="L60">            sendOldValues = true;</span>
+        }
+<span class="fc" id="L62">        return sendOldValues;</span>
+    }
+
+    private VIn computeValue(final KIn key, final VIn value) {
+<span class="nc" id="L66">        VIn newValue = null;</span>
+
+<span class="nc bnc" id="L68" title="All 4 branches missed.">        if (value != null &amp;&amp; (filterNot ^ predicate.test(key, value))) {</span>
+<span class="nc" id="L69">            newValue = value;</span>
+        }
+
+<span class="nc" id="L72">        return newValue;</span>
+    }
+
+    private ValueAndTimestamp&lt;VIn&gt; computeValue(final KIn key, final ValueAndTimestamp&lt;VIn&gt; valueAndTimestamp) {
+<span class="nc" id="L76">        ValueAndTimestamp&lt;VIn&gt; newValueAndTimestamp = null;</span>
+
+<span class="nc bnc" id="L78" title="All 2 branches missed.">        if (valueAndTimestamp != null) {</span>
+<span class="nc" id="L79">            final VIn value = valueAndTimestamp.value();</span>
+<span class="nc bnc" id="L80" title="All 2 branches missed.">            if (filterNot ^ predicate.test(key, value)) {</span>
+<span class="nc" id="L81">                newValueAndTimestamp = valueAndTimestamp;</span>
+            }
+        }
+
+<span class="nc" id="L85">        return newValueAndTimestamp;</span>
+    }
+
+
+<span class="fc" id="L89">    private class KTableFilterProcessor implements Processor&lt;KIn, Change&lt;VIn&gt;, KIn, Change&lt;VIn&gt;&gt; {</span>
+        private ProcessorContext&lt;KIn, Change&lt;VIn&gt;&gt; context;
+        private TimestampedKeyValueStore&lt;KIn, VIn&gt; store;
+        private TimestampedTupleForwarder&lt;KIn, VIn&gt; tupleForwarder;
+
+        @Override
+        public void init(final ProcessorContext&lt;KIn, Change&lt;VIn&gt;&gt; context) {
+<span class="nc" id="L96">            this.context = context;</span>
+<span class="nc bnc" id="L97" title="All 2 branches missed.">            if (queryableName != null) {</span>
+<span class="nc" id="L98">                store = context.getStateStore(queryableName);</span>
+<span class="nc" id="L99">                tupleForwarder = new TimestampedTupleForwarder&lt;&gt;(</span>
+                    store,
+                    context,
+                    new TimestampedCacheFlushListener&lt;&gt;(context),
+<span class="nc" id="L103">                    sendOldValues);</span>
+            }
+<span class="nc" id="L105">        }</span>
+
+        @Override
+        public void process(final Record&lt;KIn, Change&lt;VIn&gt;&gt; record) {
+<span class="nc" id="L109">            final KIn key = record.key();</span>
+<span class="nc" id="L110">            final Change&lt;VIn&gt; change = record.value();</span>
+
+<span class="nc" id="L112">            final VIn newValue = computeValue(key, change.newValue);</span>
+<span class="nc" id="L113">            final VIn oldValue = computeOldValue(key, change);</span>
+
+<span class="nc bnc" id="L115" title="All 6 branches missed.">            if (sendOldValues &amp;&amp; oldValue == null &amp;&amp; newValue == null) {</span>
+<span class="nc" id="L116">                return; // unnecessary to forward here.</span>
+            }
+
+<span class="nc bnc" id="L119" title="All 2 branches missed.">            if (queryableName != null) {</span>
+<span class="nc" id="L120">                store.put(key, ValueAndTimestamp.make(newValue, record.timestamp()));</span>
+<span class="nc" id="L121">                tupleForwarder.maybeForward(record.withValue(new Change&lt;&gt;(newValue, oldValue)));</span>
+            } else {
+<span class="nc" id="L123">                context.forward(record.withValue(new Change&lt;&gt;(newValue, oldValue)));</span>
+            }
+<span class="nc" id="L125">        }</span>
+
+        private VIn computeOldValue(final KIn key, final Change&lt;VIn&gt; change) {
+<span class="nc bnc" id="L128" title="All 2 branches missed.">            if (!sendOldValues) {</span>
+<span class="nc" id="L129">                return null;</span>
+            }
+
+<span class="nc bnc" id="L132" title="All 2 branches missed.">            return queryableName != null</span>
+<span class="nc" id="L133">                ? getValueOrNull(store.get(key))</span>
+<span class="nc" id="L134">                : computeValue(key, change.oldValue);</span>
+        }
+    }
+
+    @Override
+    public KTableValueGetterSupplier&lt;KIn, VIn&gt; view() {
+        // if the KTable is materialized, use the materialized store to return getter value;
+        // otherwise rely on the parent getter and apply filter on-the-fly
+<span class="nc bnc" id="L142" title="All 2 branches missed.">        if (queryableName != null) {</span>
+<span class="nc" id="L143">            return new KTableMaterializedValueGetterSupplier&lt;&gt;(queryableName);</span>
+        } else {
+<span class="nc" id="L145">            return new KTableValueGetterSupplier&lt;KIn, VIn&gt;() {</span>
+<span class="nc" id="L146">                final KTableValueGetterSupplier&lt;KIn, VIn&gt; parentValueGetterSupplier = parent.valueGetterSupplier();</span>
+
+                public KTableValueGetter&lt;KIn, VIn&gt; get() {
+<span class="nc" id="L149">                    return new KTableFilterValueGetter(parentValueGetterSupplier.get());</span>
+                }
+
+                @Override
+                public String[] storeNames() {
+<span class="nc" id="L154">                    return parentValueGetterSupplier.storeNames();</span>
+                }
+            };
+        }
+    }
+
+
+    private class KTableFilterValueGetter implements KTableValueGetter&lt;KIn, VIn&gt; {
+        private final KTableValueGetter&lt;KIn, VIn&gt; parentGetter;
+
+<span class="nc" id="L164">        KTableFilterValueGetter(final KTableValueGetter&lt;KIn, VIn&gt; parentGetter) {</span>
+<span class="nc" id="L165">            this.parentGetter = parentGetter;</span>
+<span class="nc" id="L166">        }</span>
+
+        @Override
+        public void init(final org.apache.kafka.streams.processor.ProcessorContext context) {
+            // This is the old processor context for compatibility with the other KTable processors.
+            // Once we migrte them all, we can swap this out.
+<span class="nc" id="L172">            parentGetter.init(context);</span>
+<span class="nc" id="L173">        }</span>
+
+        @Override
+        public ValueAndTimestamp&lt;VIn&gt; get(final KIn key) {
+<span class="nc" id="L177">            return computeValue(key, parentGetter.get(key));</span>
+        }
+
+        @Override
+        public void close() {
+<span class="nc" id="L182">            parentGetter.close();</span>
+<span class="nc" id="L183">        }</span>
+    }
+
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

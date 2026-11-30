@@ -1,0 +1,116 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>ForeignJoinSubscriptionProcessorSupplier.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">streams</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.streams.kstream.internals.foreignkeyjoin</a> &gt; <span class="el_source">ForeignJoinSubscriptionProcessorSupplier.java</span></div><h1>ForeignJoinSubscriptionProcessorSupplier.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.kafka.streams.kstream.internals.foreignkeyjoin;
+
+import org.apache.kafka.common.metrics.Sensor;
+import org.apache.kafka.common.utils.Bytes;
+import org.apache.kafka.streams.KeyValue;
+import org.apache.kafka.streams.errors.StreamsException;
+import org.apache.kafka.streams.kstream.internals.Change;
+import org.apache.kafka.streams.processor.internals.InternalProcessorContext;
+import org.apache.kafka.streams.processor.internals.metrics.TaskMetrics;
+import org.apache.kafka.streams.state.KeyValueIterator;
+import org.apache.kafka.streams.state.StoreBuilder;
+import org.apache.kafka.streams.state.TimestampedKeyValueStore;
+import org.apache.kafka.streams.state.ValueAndTimestamp;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.nio.ByteBuffer;
+
+@SuppressWarnings(&quot;deprecation&quot;) // Old PAPI. Needs to be migrated.
+public class ForeignJoinSubscriptionProcessorSupplier&lt;K, KO, VO&gt; implements org.apache.kafka.streams.processor.ProcessorSupplier&lt;KO, Change&lt;VO&gt;&gt; {
+<span class="nc" id="L38">    private static final Logger LOG = LoggerFactory.getLogger(ForeignJoinSubscriptionProcessorSupplier.class);</span>
+    private final StoreBuilder&lt;TimestampedKeyValueStore&lt;Bytes, SubscriptionWrapper&lt;K&gt;&gt;&gt; storeBuilder;
+    private final CombinedKeySchema&lt;KO, K&gt; keySchema;
+
+    public ForeignJoinSubscriptionProcessorSupplier(
+        final StoreBuilder&lt;TimestampedKeyValueStore&lt;Bytes, SubscriptionWrapper&lt;K&gt;&gt;&gt; storeBuilder,
+<span class="nc" id="L44">        final CombinedKeySchema&lt;KO, K&gt; keySchema) {</span>
+
+<span class="nc" id="L46">        this.storeBuilder = storeBuilder;</span>
+<span class="nc" id="L47">        this.keySchema = keySchema;</span>
+<span class="nc" id="L48">    }</span>
+
+    @Override
+    public org.apache.kafka.streams.processor.Processor&lt;KO, Change&lt;VO&gt;&gt; get() {
+<span class="nc" id="L52">        return new KTableKTableJoinProcessor();</span>
+    }
+
+
+<span class="nc" id="L56">    private final class KTableKTableJoinProcessor extends org.apache.kafka.streams.processor.AbstractProcessor&lt;KO, Change&lt;VO&gt;&gt; {</span>
+        private Sensor droppedRecordsSensor;
+        private TimestampedKeyValueStore&lt;Bytes, SubscriptionWrapper&lt;K&gt;&gt; store;
+
+        @Override
+        public void init(final org.apache.kafka.streams.processor.ProcessorContext context) {
+<span class="nc" id="L62">            super.init(context);</span>
+<span class="nc" id="L63">            final InternalProcessorContext&lt;?, ?&gt; internalProcessorContext = (InternalProcessorContext&lt;?, ?&gt;) context;</span>
+<span class="nc" id="L64">            droppedRecordsSensor = TaskMetrics.droppedRecordsSensor(</span>
+<span class="nc" id="L65">                Thread.currentThread().getName(),</span>
+<span class="nc" id="L66">                internalProcessorContext.taskId().toString(),</span>
+<span class="nc" id="L67">                internalProcessorContext.metrics()</span>
+            );
+<span class="nc" id="L69">            store = internalProcessorContext.getStateStore(storeBuilder);</span>
+<span class="nc" id="L70">        }</span>
+
+        /**
+         * @throws StreamsException if key is null
+         */
+        @Override
+        public void process(final KO key, final Change&lt;VO&gt; value) {
+            // if the key is null, we do not need proceed aggregating
+            // the record with the table
+<span class="nc bnc" id="L79" title="All 2 branches missed.">            if (key == null) {</span>
+<span class="nc" id="L80">                LOG.warn(</span>
+                    &quot;Skipping record due to null key. value=[{}] topic=[{}] partition=[{}] offset=[{}]&quot;,
+<span class="nc" id="L82">                    value, context().topic(), context().partition(), context().offset()</span>
+                );
+<span class="nc" id="L84">                droppedRecordsSensor.record();</span>
+<span class="nc" id="L85">                return;</span>
+            }
+
+<span class="nc" id="L88">            final Bytes prefixBytes = keySchema.prefixBytes(key);</span>
+
+            //Perform the prefixScan and propagate the results
+<span class="nc" id="L91">            try (final KeyValueIterator&lt;Bytes, ValueAndTimestamp&lt;SubscriptionWrapper&lt;K&gt;&gt;&gt; prefixScanResults =</span>
+<span class="nc" id="L92">                     store.range(prefixBytes, Bytes.increment(prefixBytes))) {</span>
+
+<span class="nc bnc" id="L94" title="All 2 branches missed.">                while (prefixScanResults.hasNext()) {</span>
+<span class="nc" id="L95">                    final KeyValue&lt;Bytes, ValueAndTimestamp&lt;SubscriptionWrapper&lt;K&gt;&gt;&gt; next = prefixScanResults.next();</span>
+                    // have to check the prefix because the range end is inclusive :(
+<span class="nc bnc" id="L97" title="All 2 branches missed.">                    if (prefixEquals(next.key.get(), prefixBytes.get())) {</span>
+<span class="nc" id="L98">                        final CombinedKey&lt;KO, K&gt; combinedKey = keySchema.fromBytes(next.key);</span>
+<span class="nc" id="L99">                        context().forward(</span>
+<span class="nc" id="L100">                            combinedKey.getPrimaryKey(),</span>
+<span class="nc" id="L101">                            new SubscriptionResponseWrapper&lt;&gt;(next.value.value().getHash(), value.newValue)</span>
+                        );
+                    }
+<span class="nc" id="L104">                }</span>
+            }
+<span class="nc" id="L106">        }</span>
+
+        private boolean prefixEquals(final byte[] x, final byte[] y) {
+<span class="nc" id="L109">            final int min = Math.min(x.length, y.length);</span>
+<span class="nc" id="L110">            final ByteBuffer xSlice = ByteBuffer.wrap(x, 0, min);</span>
+<span class="nc" id="L111">            final ByteBuffer ySlice = ByteBuffer.wrap(y, 0, min);</span>
+<span class="nc" id="L112">            return xSlice.equals(ySlice);</span>
+        }
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

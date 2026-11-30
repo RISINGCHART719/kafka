@@ -1,0 +1,165 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>StreamsMetadataImpl.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">streams</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.streams.state.internals</a> &gt; <span class="el_source">StreamsMetadataImpl.java</span></div><h1>StreamsMetadataImpl.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.streams.state.internals;
+
+import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.streams.KafkaStreams;
+import org.apache.kafka.streams.StreamsMetadata;
+import org.apache.kafka.streams.state.HostInfo;
+
+import java.util.Collections;
+import java.util.Objects;
+import java.util.Set;
+
+/**
+ * Represents the state of an instance (process) in a {@link KafkaStreams} application.
+ * It contains the user supplied {@link HostInfo} that can be used by developers to build
+ * APIs and services to connect to other instances, the Set of state stores available on
+ * the instance and the Set of {@link TopicPartition}s available on the instance.
+ * NOTE: This is a point in time view. It may change when rebalances happen.
+ */
+public class StreamsMetadataImpl implements StreamsMetadata {
+    /**
+     * Sentinel to indicate that the StreamsMetadata is currently unavailable. This can occur during rebalance
+     * operations.
+     */
+<span class="fc" id="L40">    public final static StreamsMetadataImpl NOT_AVAILABLE = new StreamsMetadataImpl(</span>
+<span class="fc" id="L41">        HostInfo.unavailable(),</span>
+<span class="fc" id="L42">        Collections.emptySet(),</span>
+<span class="fc" id="L43">        Collections.emptySet(),</span>
+<span class="fc" id="L44">        Collections.emptySet(),</span>
+<span class="fc" id="L45">        Collections.emptySet());</span>
+
+    private final HostInfo hostInfo;
+
+    private final Set&lt;String&gt; stateStoreNames;
+
+    private final Set&lt;TopicPartition&gt; topicPartitions;
+
+    private final Set&lt;String&gt; standbyStateStoreNames;
+
+    private final Set&lt;TopicPartition&gt; standbyTopicPartitions;
+
+    public StreamsMetadataImpl(final HostInfo hostInfo,
+                               final Set&lt;String&gt; stateStoreNames,
+                               final Set&lt;TopicPartition&gt; topicPartitions,
+                               final Set&lt;String&gt; standbyStateStoreNames,
+<span class="fc" id="L61">                               final Set&lt;TopicPartition&gt; standbyTopicPartitions) {</span>
+
+<span class="fc" id="L63">        this.hostInfo = hostInfo;</span>
+<span class="fc" id="L64">        this.stateStoreNames = Collections.unmodifiableSet(stateStoreNames);</span>
+<span class="fc" id="L65">        this.topicPartitions = Collections.unmodifiableSet(topicPartitions);</span>
+<span class="fc" id="L66">        this.standbyTopicPartitions = Collections.unmodifiableSet(standbyTopicPartitions);</span>
+<span class="fc" id="L67">        this.standbyStateStoreNames = Collections.unmodifiableSet(standbyStateStoreNames);</span>
+<span class="fc" id="L68">    }</span>
+
+    /**
+     * The value of {@link org.apache.kafka.streams.StreamsConfig#APPLICATION_SERVER_CONFIG} configured for the streams
+     * instance, which is typically host/port
+     *
+     * @return {@link HostInfo} corresponding to the streams instance
+     */
+    @Override
+    public HostInfo hostInfo() {
+<span class="nc" id="L78">        return hostInfo;</span>
+    }
+
+    /**
+     * State stores owned by the instance as an active replica
+     *
+     * @return set of active state store names
+     */
+    @Override
+    public Set&lt;String&gt; stateStoreNames() {
+<span class="nc" id="L88">        return stateStoreNames;</span>
+    }
+
+    /**
+     * Topic partitions consumed by the instance as an active replica
+     *
+     * @return set of active topic partitions
+     */
+    @Override
+    public Set&lt;TopicPartition&gt; topicPartitions() {
+<span class="nc" id="L98">        return topicPartitions;</span>
+    }
+
+    /**
+     * (Source) Topic partitions for which the instance acts as standby.
+     *
+     * @return set of standby topic partitions
+     */
+    @Override
+    public Set&lt;TopicPartition&gt; standbyTopicPartitions() {
+<span class="nc" id="L108">        return standbyTopicPartitions;</span>
+    }
+
+    /**
+     * State stores owned by the instance as a standby replica
+     *
+     * @return set of standby state store names
+     */
+    @Override
+    public Set&lt;String&gt; standbyStateStoreNames() {
+<span class="nc" id="L118">        return standbyStateStoreNames;</span>
+    }
+
+    @Override
+    public String host() {
+<span class="nc" id="L123">        return hostInfo.host();</span>
+    }
+
+    @SuppressWarnings(&quot;unused&quot;)
+    @Override
+    public int port() {
+<span class="nc" id="L129">        return hostInfo.port();</span>
+    }
+
+    @Override
+    public boolean equals(final Object o) {
+<span class="nc bnc" id="L134" title="All 2 branches missed.">        if (this == o) {</span>
+<span class="nc" id="L135">            return true;</span>
+        }
+<span class="nc bnc" id="L137" title="All 4 branches missed.">        if (o == null || getClass() != o.getClass()) {</span>
+<span class="nc" id="L138">            return false;</span>
+        }
+
+<span class="nc" id="L141">        final StreamsMetadataImpl that = (StreamsMetadataImpl) o;</span>
+<span class="nc bnc" id="L142" title="All 2 branches missed.">        return Objects.equals(hostInfo, that.hostInfo)</span>
+<span class="nc bnc" id="L143" title="All 2 branches missed.">            &amp;&amp; Objects.equals(stateStoreNames, that.stateStoreNames)</span>
+<span class="nc bnc" id="L144" title="All 2 branches missed.">            &amp;&amp; Objects.equals(topicPartitions, that.topicPartitions)</span>
+<span class="nc bnc" id="L145" title="All 2 branches missed.">            &amp;&amp; Objects.equals(standbyStateStoreNames, that.standbyStateStoreNames)</span>
+<span class="nc bnc" id="L146" title="All 2 branches missed.">            &amp;&amp; Objects.equals(standbyTopicPartitions, that.standbyTopicPartitions);</span>
+    }
+
+    @Override
+    public int hashCode() {
+<span class="nc" id="L151">        return Objects.hash(hostInfo, stateStoreNames, topicPartitions, standbyStateStoreNames, standbyTopicPartitions);</span>
+    }
+
+    @Override
+    public String toString() {
+<span class="nc" id="L156">        return &quot;StreamsMetadata {&quot; +</span>
+                &quot;hostInfo=&quot; + hostInfo +
+                &quot;, stateStoreNames=&quot; + stateStoreNames +
+                &quot;, topicPartitions=&quot; + topicPartitions +
+                &quot;, standbyStateStoreNames=&quot; + standbyStateStoreNames +
+                &quot;, standbyTopicPartitions=&quot; + standbyTopicPartitions +
+                '}';
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

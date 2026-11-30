@@ -1,0 +1,80 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>MeteredWindowedKeyValueIterator.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">streams</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.streams.state.internals</a> &gt; <span class="el_source">MeteredWindowedKeyValueIterator.java</span></div><h1>MeteredWindowedKeyValueIterator.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.streams.state.internals;
+
+import org.apache.kafka.common.metrics.Sensor;
+import org.apache.kafka.common.utils.Bytes;
+import org.apache.kafka.common.utils.Time;
+import org.apache.kafka.streams.KeyValue;
+import org.apache.kafka.streams.StreamsMetrics;
+import org.apache.kafka.streams.kstream.Windowed;
+import org.apache.kafka.streams.state.KeyValueIterator;
+import org.apache.kafka.streams.state.StateSerdes;
+
+class MeteredWindowedKeyValueIterator&lt;K, V&gt; implements KeyValueIterator&lt;Windowed&lt;K&gt;, V&gt; {
+
+    private final KeyValueIterator&lt;Windowed&lt;Bytes&gt;, byte[]&gt; iter;
+    private final Sensor sensor;
+    private final StreamsMetrics metrics;
+    private final StateSerdes&lt;K, V&gt; serdes;
+    private final long startNs;
+    private final Time time;
+
+    MeteredWindowedKeyValueIterator(final KeyValueIterator&lt;Windowed&lt;Bytes&gt;, byte[]&gt; iter,
+                                    final Sensor sensor,
+                                    final StreamsMetrics metrics,
+                                    final StateSerdes&lt;K, V&gt; serdes,
+<span class="fc" id="L41">                                    final Time time) {</span>
+<span class="fc" id="L42">        this.iter = iter;</span>
+<span class="fc" id="L43">        this.sensor = sensor;</span>
+<span class="fc" id="L44">        this.metrics = metrics;</span>
+<span class="fc" id="L45">        this.serdes = serdes;</span>
+<span class="fc" id="L46">        this.startNs = time.nanoseconds();</span>
+<span class="fc" id="L47">        this.time = time;</span>
+<span class="fc" id="L48">    }</span>
+
+    @Override
+    public boolean hasNext() {
+<span class="fc" id="L52">        return iter.hasNext();</span>
+    }
+
+    @Override
+    public KeyValue&lt;Windowed&lt;K&gt;, V&gt; next() {
+<span class="fc" id="L57">        final KeyValue&lt;Windowed&lt;Bytes&gt;, byte[]&gt; next = iter.next();</span>
+<span class="fc" id="L58">        return KeyValue.pair(windowedKey(next.key), serdes.valueFrom(next.value));</span>
+    }
+
+    private Windowed&lt;K&gt; windowedKey(final Windowed&lt;Bytes&gt; bytesKey) {
+<span class="fc" id="L62">        final K key = serdes.keyFrom(bytesKey.key().get());</span>
+<span class="fc" id="L63">        return new Windowed&lt;&gt;(key, bytesKey.window());</span>
+    }
+
+    @Override
+    public void close() {
+        try {
+<span class="fc" id="L69">            iter.close();</span>
+        } finally {
+<span class="fc" id="L71">            sensor.record(time.nanoseconds() - startNs);</span>
+        }
+<span class="fc" id="L73">    }</span>
+
+    @Override
+    public Windowed&lt;K&gt; peekNextKey() {
+<span class="fc" id="L77">        return windowedKey(iter.peekNextKey());</span>
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

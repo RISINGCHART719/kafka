@@ -1,0 +1,102 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>PartitionGrouper.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">streams</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.streams.processor.internals</a> &gt; <span class="el_source">PartitionGrouper.java</span></div><h1>PartitionGrouper.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.streams.processor.internals;
+
+import org.apache.kafka.common.Cluster;
+import org.apache.kafka.common.PartitionInfo;
+import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.streams.errors.StreamsException;
+import org.apache.kafka.streams.processor.TaskId;
+import org.apache.kafka.streams.processor.internals.TopologyMetadata.Subtopology;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * Groups partitions by the partition id.
+ *
+ * Join operations requires that topics of the joining entities are copartitoned, i.e., being partitioned by the same key and having the same
+ * number of partitions. Copartitioning is ensured by having the same number of partitions on
+ * joined topics, and by using the serialization and Producer's default partitioner.
+ */
+<span class="fc" id="L43">public class PartitionGrouper {</span>
+
+<span class="fc" id="L45">    private static final Logger log = LoggerFactory.getLogger(PartitionGrouper.class);</span>
+    /**
+     * Generate tasks with the assigned topic partitions.
+     *
+     * @param topicGroups   group of topics that need to be joined together
+     * @param metadata      metadata of the consuming cluster
+     * @return The map from generated task ids to the assigned partitions
+     */
+    public Map&lt;TaskId, Set&lt;TopicPartition&gt;&gt; partitionGroups(final Map&lt;Subtopology, Set&lt;String&gt;&gt; topicGroups, final Cluster metadata) {
+<span class="fc" id="L54">        final Map&lt;TaskId, Set&lt;TopicPartition&gt;&gt; groups = new HashMap&lt;&gt;();</span>
+
+<span class="fc bfc" id="L56" title="All 2 branches covered.">        for (final Map.Entry&lt;Subtopology, Set&lt;String&gt;&gt; entry : topicGroups.entrySet()) {</span>
+<span class="fc" id="L57">            final Subtopology subtopology = entry.getKey();</span>
+<span class="fc" id="L58">            final Set&lt;String&gt; topicGroup = entry.getValue();</span>
+
+<span class="fc" id="L60">            final int maxNumPartitions = maxNumPartitions(metadata, topicGroup);</span>
+
+<span class="fc bfc" id="L62" title="All 2 branches covered.">            for (int partitionId = 0; partitionId &lt; maxNumPartitions; partitionId++) {</span>
+<span class="fc" id="L63">                final Set&lt;TopicPartition&gt; group = new HashSet&lt;&gt;(topicGroup.size());</span>
+
+<span class="fc bfc" id="L65" title="All 2 branches covered.">                for (final String topic : topicGroup) {</span>
+<span class="fc" id="L66">                    final List&lt;PartitionInfo&gt; partitions = metadata.partitionsForTopic(topic);</span>
+<span class="pc bpc" id="L67" title="1 of 2 branches missed.">                    if (partitionId &lt; partitions.size()) {</span>
+<span class="fc" id="L68">                        group.add(new TopicPartition(topic, partitionId));</span>
+                    }
+<span class="fc" id="L70">                }</span>
+<span class="fc" id="L71">                groups.put(new TaskId(subtopology.nodeGroupId, partitionId, subtopology.namedTopology), Collections.unmodifiableSet(group));</span>
+            }
+<span class="fc" id="L73">        }</span>
+
+<span class="fc" id="L75">        return Collections.unmodifiableMap(groups);</span>
+    }
+
+    /**
+     * @throws StreamsException if no metadata can be received for a topic
+     */
+    protected int maxNumPartitions(final Cluster metadata, final Set&lt;String&gt; topics) {
+<span class="fc" id="L82">        int maxNumPartitions = 0;</span>
+<span class="fc bfc" id="L83" title="All 2 branches covered.">        for (final String topic : topics) {</span>
+<span class="fc" id="L84">            final List&lt;PartitionInfo&gt; partitions = metadata.partitionsForTopic(topic);</span>
+<span class="pc bpc" id="L85" title="1 of 2 branches missed.">            if (partitions.isEmpty()) {</span>
+<span class="nc" id="L86">                log.error(&quot;Empty partitions for topic {}&quot;, topic);</span>
+<span class="nc" id="L87">                throw new RuntimeException(&quot;Empty partitions for topic &quot; + topic);</span>
+            }
+
+<span class="fc" id="L90">            final int numPartitions = partitions.size();</span>
+<span class="pc bpc" id="L91" title="1 of 2 branches missed.">            if (numPartitions &gt; maxNumPartitions) {</span>
+<span class="fc" id="L92">                maxNumPartitions = numPartitions;</span>
+            }
+<span class="fc" id="L94">        }</span>
+<span class="fc" id="L95">        return maxNumPartitions;</span>
+    }
+
+}
+
+
+
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

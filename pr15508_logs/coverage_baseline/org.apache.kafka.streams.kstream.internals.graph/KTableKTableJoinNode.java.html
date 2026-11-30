@@ -1,0 +1,234 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>KTableKTableJoinNode.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">streams</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.streams.kstream.internals.graph</a> &gt; <span class="el_source">KTableKTableJoinNode.java</span></div><h1>KTableKTableJoinNode.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.kafka.streams.kstream.internals.graph;
+
+import org.apache.kafka.common.serialization.Serde;
+import org.apache.kafka.streams.kstream.internals.Change;
+import org.apache.kafka.streams.kstream.internals.KTableKTableJoinMerger;
+import org.apache.kafka.streams.processor.internals.InternalTopologyBuilder;
+import org.apache.kafka.streams.state.StoreBuilder;
+import org.apache.kafka.streams.state.TimestampedKeyValueStore;
+
+import java.util.Arrays;
+import java.util.Properties;
+
+/**
+ * Too much specific information to generalize so the KTable-KTable join requires a specific node.
+ */
+public class KTableKTableJoinNode&lt;K, V1, V2, VR&gt; extends BaseJoinProcessorNode&lt;K, Change&lt;V1&gt;, Change&lt;V2&gt;, Change&lt;VR&gt;&gt; {
+
+    private final Serde&lt;K&gt; keySerde;
+    private final Serde&lt;VR&gt; valueSerde;
+    private final String[] joinThisStoreNames;
+    private final String[] joinOtherStoreNames;
+    private final StoreBuilder&lt;TimestampedKeyValueStore&lt;K, VR&gt;&gt; storeBuilder;
+
+    KTableKTableJoinNode(final String nodeName,
+                         final ProcessorParameters&lt;K, Change&lt;V1&gt;, ?, ?&gt; joinThisProcessorParameters,
+                         final ProcessorParameters&lt;K, Change&lt;V2&gt;, ?, ?&gt; joinOtherProcessorParameters,
+                         final ProcessorParameters&lt;K, Change&lt;VR&gt;, ?, ?&gt; joinMergeProcessorParameters,
+                         final String thisJoinSide,
+                         final String otherJoinSide,
+                         final Serde&lt;K&gt; keySerde,
+                         final Serde&lt;VR&gt; valueSerde,
+                         final String[] joinThisStoreNames,
+                         final String[] joinOtherStoreNames,
+                         final StoreBuilder&lt;TimestampedKeyValueStore&lt;K, VR&gt;&gt; storeBuilder) {
+
+<span class="fc" id="L53">        super(nodeName,</span>
+            null,
+            joinThisProcessorParameters,
+            joinOtherProcessorParameters,
+            joinMergeProcessorParameters,
+            thisJoinSide,
+            otherJoinSide);
+
+<span class="fc" id="L61">        this.keySerde = keySerde;</span>
+<span class="fc" id="L62">        this.valueSerde = valueSerde;</span>
+<span class="fc" id="L63">        this.joinThisStoreNames = joinThisStoreNames;</span>
+<span class="fc" id="L64">        this.joinOtherStoreNames = joinOtherStoreNames;</span>
+<span class="fc" id="L65">        this.storeBuilder = storeBuilder;</span>
+<span class="fc" id="L66">    }</span>
+
+    public Serde&lt;K&gt; keySerde() {
+<span class="fc" id="L69">        return keySerde;</span>
+    }
+
+    public Serde&lt;VR&gt; valueSerde() {
+<span class="fc" id="L73">        return valueSerde;</span>
+    }
+
+    public String[] joinThisStoreNames() {
+<span class="nc" id="L77">        return joinThisStoreNames;</span>
+    }
+
+    public String[] joinOtherStoreNames() {
+<span class="nc" id="L81">        return joinOtherStoreNames;</span>
+    }
+
+    public String queryableStoreName() {
+<span class="fc" id="L85">        return mergeProcessorParameters().kTableKTableJoinMergerProcessorSupplier().getQueryableName();</span>
+    }
+
+    /**
+     * The supplier which provides processor with KTable-KTable join merge functionality.
+     */
+    @SuppressWarnings(&quot;unchecked&quot;)
+    public KTableKTableJoinMerger&lt;K, VR&gt; joinMerger() {
+<span class="fc" id="L93">        final KTableKTableJoinMerger&lt;K, Change&lt;VR&gt;&gt; merger =</span>
+<span class="fc" id="L94">            mergeProcessorParameters().kTableKTableJoinMergerProcessorSupplier();</span>
+        // this incorrect cast should be corrected by the end of the KIP-478 implementation
+<span class="fc" id="L96">        return (KTableKTableJoinMerger&lt;K, VR&gt;) merger;</span>
+    }
+
+    @Override
+    public void writeToTopology(final InternalTopologyBuilder topologyBuilder, final Properties props) {
+<span class="fc" id="L101">        final String thisProcessorName = thisProcessorParameters().processorName();</span>
+<span class="fc" id="L102">        final String otherProcessorName = otherProcessorParameters().processorName();</span>
+<span class="fc" id="L103">        final String mergeProcessorName = mergeProcessorParameters().processorName();</span>
+
+<span class="fc" id="L105">        topologyBuilder.addProcessor(</span>
+            thisProcessorName,
+<span class="fc" id="L107">            thisProcessorParameters().processorSupplier(),</span>
+<span class="fc" id="L108">            thisJoinSideNodeName());</span>
+
+<span class="fc" id="L110">        topologyBuilder.addProcessor(</span>
+            otherProcessorName,
+<span class="fc" id="L112">            otherProcessorParameters().processorSupplier(),</span>
+<span class="fc" id="L113">            otherJoinSideNodeName());</span>
+
+<span class="fc" id="L115">        topologyBuilder.addProcessor(</span>
+            mergeProcessorName,
+<span class="fc" id="L117">            mergeProcessorParameters().processorSupplier(),</span>
+            thisProcessorName,
+            otherProcessorName);
+
+<span class="fc" id="L121">        topologyBuilder.connectProcessorAndStateStores(thisProcessorName, joinOtherStoreNames);</span>
+<span class="fc" id="L122">        topologyBuilder.connectProcessorAndStateStores(otherProcessorName, joinThisStoreNames);</span>
+
+<span class="fc bfc" id="L124" title="All 2 branches covered.">        if (storeBuilder != null) {</span>
+<span class="fc" id="L125">            topologyBuilder.addStateStore(storeBuilder, mergeProcessorName);</span>
+        }
+<span class="fc" id="L127">    }</span>
+
+    @Override
+    public String toString() {
+<span class="nc" id="L131">        return &quot;KTableKTableJoinNode{&quot; +</span>
+<span class="nc" id="L132">            &quot;joinThisStoreNames=&quot; + Arrays.toString(joinThisStoreNames()) +</span>
+<span class="nc" id="L133">            &quot;, joinOtherStoreNames=&quot; + Arrays.toString(joinOtherStoreNames()) +</span>
+<span class="nc" id="L134">            &quot;} &quot; + super.toString();</span>
+    }
+
+    public static &lt;K, V1, V2, VR&gt; KTableKTableJoinNodeBuilder&lt;K, V1, V2, VR&gt; kTableKTableJoinNodeBuilder() {
+<span class="fc" id="L138">        return new KTableKTableJoinNodeBuilder&lt;&gt;();</span>
+    }
+
+    public static final class KTableKTableJoinNodeBuilder&lt;K, V1, V2, VR&gt; {
+        private String nodeName;
+        private ProcessorParameters&lt;K, Change&lt;V1&gt;, ?, ?&gt; joinThisProcessorParameters;
+        private ProcessorParameters&lt;K, Change&lt;V2&gt;, ?, ?&gt; joinOtherProcessorParameters;
+        private String thisJoinSide;
+        private String otherJoinSide;
+        private Serde&lt;K&gt; keySerde;
+        private Serde&lt;VR&gt; valueSerde;
+        private String[] joinThisStoreNames;
+        private String[] joinOtherStoreNames;
+        private String queryableStoreName;
+        private StoreBuilder&lt;TimestampedKeyValueStore&lt;K, VR&gt;&gt; storeBuilder;
+
+        private KTableKTableJoinNodeBuilder() {
+        }
+
+        public KTableKTableJoinNodeBuilder&lt;K, V1, V2, VR&gt; withNodeName(final String nodeName) {
+<span class="fc" id="L158">            this.nodeName = nodeName;</span>
+<span class="fc" id="L159">            return this;</span>
+        }
+
+        public KTableKTableJoinNodeBuilder&lt;K, V1, V2, VR&gt; withJoinThisProcessorParameters(final ProcessorParameters&lt;K, Change&lt;V1&gt;, ?, ?&gt; joinThisProcessorParameters) {
+<span class="fc" id="L163">            this.joinThisProcessorParameters = joinThisProcessorParameters;</span>
+<span class="fc" id="L164">            return this;</span>
+        }
+
+        public KTableKTableJoinNodeBuilder&lt;K, V1, V2, VR&gt; withJoinOtherProcessorParameters(final ProcessorParameters&lt;K, Change&lt;V2&gt;, ?, ?&gt; joinOtherProcessorParameters) {
+<span class="fc" id="L168">            this.joinOtherProcessorParameters = joinOtherProcessorParameters;</span>
+<span class="fc" id="L169">            return this;</span>
+        }
+
+        public KTableKTableJoinNodeBuilder&lt;K, V1, V2, VR&gt; withThisJoinSideNodeName(final String thisJoinSide) {
+<span class="fc" id="L173">            this.thisJoinSide = thisJoinSide;</span>
+<span class="fc" id="L174">            return this;</span>
+        }
+
+        public KTableKTableJoinNodeBuilder&lt;K, V1, V2, VR&gt; withOtherJoinSideNodeName(final String otherJoinSide) {
+<span class="fc" id="L178">            this.otherJoinSide = otherJoinSide;</span>
+<span class="fc" id="L179">            return this;</span>
+        }
+
+        public KTableKTableJoinNodeBuilder&lt;K, V1, V2, VR&gt; withKeySerde(final Serde&lt;K&gt; keySerde) {
+<span class="fc" id="L183">            this.keySerde = keySerde;</span>
+<span class="fc" id="L184">            return this;</span>
+        }
+
+        public KTableKTableJoinNodeBuilder&lt;K, V1, V2, VR&gt; withValueSerde(final Serde&lt;VR&gt; valueSerde) {
+<span class="fc" id="L188">            this.valueSerde = valueSerde;</span>
+<span class="fc" id="L189">            return this;</span>
+        }
+
+        public KTableKTableJoinNodeBuilder&lt;K, V1, V2, VR&gt; withJoinThisStoreNames(final String[] joinThisStoreNames) {
+<span class="fc" id="L193">            this.joinThisStoreNames = joinThisStoreNames;</span>
+<span class="fc" id="L194">            return this;</span>
+        }
+
+        public KTableKTableJoinNodeBuilder&lt;K, V1, V2, VR&gt; withJoinOtherStoreNames(final String[] joinOtherStoreNames) {
+<span class="fc" id="L198">            this.joinOtherStoreNames = joinOtherStoreNames;</span>
+<span class="fc" id="L199">            return this;</span>
+        }
+
+        public KTableKTableJoinNodeBuilder&lt;K, V1, V2, VR&gt; withQueryableStoreName(final String queryableStoreName) {
+<span class="fc" id="L203">            this.queryableStoreName = queryableStoreName;</span>
+<span class="fc" id="L204">            return this;</span>
+        }
+
+        public KTableKTableJoinNodeBuilder&lt;K, V1, V2, VR&gt; withStoreBuilder(final StoreBuilder&lt;TimestampedKeyValueStore&lt;K, VR&gt;&gt; storeBuilder) {
+<span class="fc" id="L208">            this.storeBuilder = storeBuilder;</span>
+<span class="fc" id="L209">            return this;</span>
+        }
+
+        public KTableKTableJoinNode&lt;K, V1, V2, VR&gt; build() {
+<span class="fc" id="L213">            return new KTableKTableJoinNode&lt;&gt;(</span>
+                nodeName,
+                joinThisProcessorParameters,
+                joinOtherProcessorParameters,
+                new ProcessorParameters&lt;&gt;(
+<span class="fc" id="L218">                    KTableKTableJoinMerger.of(</span>
+<span class="fc" id="L219">                        joinThisProcessorParameters.kTableProcessorSupplier(),</span>
+<span class="fc" id="L220">                        joinOtherProcessorParameters.kTableProcessorSupplier(),</span>
+                        queryableStoreName),
+                    nodeName),
+                thisJoinSide,
+                otherJoinSide,
+                keySerde,
+                valueSerde,
+                joinThisStoreNames,
+                joinOtherStoreNames,
+                storeBuilder
+            );
+        }
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

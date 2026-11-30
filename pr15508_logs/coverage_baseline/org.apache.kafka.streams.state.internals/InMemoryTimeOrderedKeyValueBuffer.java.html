@@ -1,0 +1,567 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>InMemoryTimeOrderedKeyValueBuffer.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">streams</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.streams.state.internals</a> &gt; <span class="el_source">InMemoryTimeOrderedKeyValueBuffer.java</span></div><h1>InMemoryTimeOrderedKeyValueBuffer.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.streams.state.internals;
+
+import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.kafka.common.header.Header;
+import org.apache.kafka.common.header.internals.RecordHeader;
+import org.apache.kafka.common.header.internals.RecordHeaders;
+import org.apache.kafka.common.metrics.Sensor;
+import org.apache.kafka.common.serialization.ByteArraySerializer;
+import org.apache.kafka.common.serialization.BytesSerializer;
+import org.apache.kafka.common.serialization.Serde;
+import org.apache.kafka.common.utils.Bytes;
+import org.apache.kafka.streams.kstream.internals.Change;
+import org.apache.kafka.streams.kstream.internals.FullChangeSerde;
+import org.apache.kafka.streams.processor.ProcessorContext;
+import org.apache.kafka.streams.processor.StateStore;
+import org.apache.kafka.streams.processor.StateStoreContext;
+import org.apache.kafka.streams.processor.internals.InternalProcessorContext;
+import org.apache.kafka.streams.processor.internals.ProcessorContextUtils;
+import org.apache.kafka.streams.processor.internals.ProcessorRecordContext;
+import org.apache.kafka.streams.processor.internals.ProcessorStateManager;
+import org.apache.kafka.streams.processor.internals.RecordBatchingStateRestoreCallback;
+import org.apache.kafka.streams.processor.internals.RecordCollector;
+import org.apache.kafka.streams.processor.internals.RecordQueue;
+import org.apache.kafka.streams.processor.internals.SerdeGetter;
+import org.apache.kafka.streams.processor.internals.metrics.StreamsMetricsImpl;
+import org.apache.kafka.streams.state.StoreBuilder;
+import org.apache.kafka.streams.state.ValueAndTimestamp;
+import org.apache.kafka.streams.state.internals.TimeOrderedKeyValueBufferChangelogDeserializationHelper.DeserializationResult;
+import org.apache.kafka.streams.state.internals.metrics.StateStoreMetrics;
+
+import java.nio.ByteBuffer;
+import java.util.Arrays;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Iterator;
+import java.util.Map;
+import java.util.NoSuchElementException;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
+
+import static java.util.Objects.requireNonNull;
+import static org.apache.kafka.streams.state.internals.TimeOrderedKeyValueBufferChangelogDeserializationHelper.deserializeV0;
+import static org.apache.kafka.streams.state.internals.TimeOrderedKeyValueBufferChangelogDeserializationHelper.deserializeV1;
+import static org.apache.kafka.streams.state.internals.TimeOrderedKeyValueBufferChangelogDeserializationHelper.deserializeV3;
+import static org.apache.kafka.streams.state.internals.TimeOrderedKeyValueBufferChangelogDeserializationHelper.duckTypeV2;
+
+public final class InMemoryTimeOrderedKeyValueBuffer&lt;K, V&gt; implements TimeOrderedKeyValueBuffer&lt;K, V&gt; {
+<span class="fc" id="L68">    private static final BytesSerializer KEY_SERIALIZER = new BytesSerializer();</span>
+<span class="fc" id="L69">    private static final ByteArraySerializer VALUE_SERIALIZER = new ByteArraySerializer();</span>
+<span class="fc" id="L70">    private static final byte[] V_1_CHANGELOG_HEADER_VALUE = {(byte) 1};</span>
+<span class="fc" id="L71">    private static final byte[] V_2_CHANGELOG_HEADER_VALUE = {(byte) 2};</span>
+<span class="fc" id="L72">    private static final byte[] V_3_CHANGELOG_HEADER_VALUE = {(byte) 3};</span>
+<span class="fc" id="L73">    static final RecordHeaders CHANGELOG_HEADERS =</span>
+        new RecordHeaders(new Header[] {new RecordHeader(&quot;v&quot;, V_3_CHANGELOG_HEADER_VALUE)});
+    private static final String METRIC_SCOPE = &quot;in-memory-suppression&quot;;
+
+<span class="fc" id="L77">    private final Map&lt;Bytes, BufferKey&gt; index = new HashMap&lt;&gt;();</span>
+<span class="fc" id="L78">    private final TreeMap&lt;BufferKey, BufferValue&gt; sortedMap = new TreeMap&lt;&gt;();</span>
+
+<span class="fc" id="L80">    private final Set&lt;Bytes&gt; dirtyKeys = new HashSet&lt;&gt;();</span>
+    private final String storeName;
+    private final boolean loggingEnabled;
+
+    private Serde&lt;K&gt; keySerde;
+    private FullChangeSerde&lt;V&gt; valueSerde;
+
+<span class="fc" id="L87">    private long memBufferSize = 0L;</span>
+<span class="fc" id="L88">    private long minTimestamp = Long.MAX_VALUE;</span>
+    private InternalProcessorContext context;
+    private String changelogTopic;
+    private Sensor bufferSizeSensor;
+    private Sensor bufferCountSensor;
+    private StreamsMetricsImpl streamsMetrics;
+    private String taskId;
+
+    private volatile boolean open;
+
+    private int partition;
+
+    public static class Builder&lt;K, V&gt; implements StoreBuilder&lt;InMemoryTimeOrderedKeyValueBuffer&lt;K, V&gt;&gt; {
+
+        private final String storeName;
+        private final Serde&lt;K&gt; keySerde;
+        private final Serde&lt;V&gt; valueSerde;
+<span class="fc" id="L105">        private boolean loggingEnabled = true;</span>
+<span class="fc" id="L106">        private Map&lt;String, String&gt; logConfig = new HashMap&lt;&gt;();</span>
+
+<span class="fc" id="L108">        public Builder(final String storeName, final Serde&lt;K&gt; keySerde, final Serde&lt;V&gt; valueSerde) {</span>
+<span class="fc" id="L109">            this.storeName = storeName;</span>
+<span class="fc" id="L110">            this.keySerde = keySerde;</span>
+<span class="fc" id="L111">            this.valueSerde = valueSerde;</span>
+<span class="fc" id="L112">        }</span>
+
+        /**
+         * As of 2.1, there's no way for users to directly interact with the buffer,
+         * so this method is implemented solely to be called by Streams (which
+         * it will do based on the {@code cache.max.bytes.buffering} config.
+         * &lt;p&gt;
+         * It's currently a no-op.
+         */
+        @Override
+        public StoreBuilder&lt;InMemoryTimeOrderedKeyValueBuffer&lt;K, V&gt;&gt; withCachingEnabled() {
+<span class="nc" id="L123">            return this;</span>
+        }
+
+        /**
+         * As of 2.1, there's no way for users to directly interact with the buffer,
+         * so this method is implemented solely to be called by Streams (which
+         * it will do based on the {@code cache.max.bytes.buffering} config.
+         * &lt;p&gt;
+         * It's currently a no-op.
+         */
+        @Override
+        public StoreBuilder&lt;InMemoryTimeOrderedKeyValueBuffer&lt;K, V&gt;&gt; withCachingDisabled() {
+<span class="nc" id="L135">            return this;</span>
+        }
+
+        @Override
+        public StoreBuilder&lt;InMemoryTimeOrderedKeyValueBuffer&lt;K, V&gt;&gt; withLoggingEnabled(final Map&lt;String, String&gt; config) {
+<span class="nc" id="L140">            logConfig = config;</span>
+<span class="nc" id="L141">            return this;</span>
+        }
+
+        @Override
+        public StoreBuilder&lt;InMemoryTimeOrderedKeyValueBuffer&lt;K, V&gt;&gt; withLoggingDisabled() {
+<span class="fc" id="L146">            loggingEnabled = false;</span>
+<span class="fc" id="L147">            return this;</span>
+        }
+
+        @Override
+        public InMemoryTimeOrderedKeyValueBuffer&lt;K, V&gt; build() {
+<span class="fc" id="L152">            return new InMemoryTimeOrderedKeyValueBuffer&lt;&gt;(storeName, loggingEnabled, keySerde, valueSerde);</span>
+        }
+
+        @Override
+        public Map&lt;String, String&gt; logConfig() {
+<span class="nc bnc" id="L157" title="All 2 branches missed.">            return loggingEnabled() ? Collections.unmodifiableMap(logConfig) : Collections.emptyMap();</span>
+        }
+
+        @Override
+        public boolean loggingEnabled() {
+<span class="nc" id="L162">            return loggingEnabled;</span>
+        }
+
+        @Override
+        public String name() {
+<span class="nc" id="L167">            return storeName;</span>
+        }
+    }
+
+    private InMemoryTimeOrderedKeyValueBuffer(final String storeName,
+                                              final boolean loggingEnabled,
+                                              final Serde&lt;K&gt; keySerde,
+<span class="fc" id="L174">                                              final Serde&lt;V&gt; valueSerde) {</span>
+<span class="fc" id="L175">        this.storeName = storeName;</span>
+<span class="fc" id="L176">        this.loggingEnabled = loggingEnabled;</span>
+<span class="fc" id="L177">        this.keySerde = keySerde;</span>
+<span class="fc" id="L178">        this.valueSerde = FullChangeSerde.wrap(valueSerde);</span>
+<span class="fc" id="L179">    }</span>
+
+    @Override
+    public String name() {
+<span class="fc" id="L183">        return storeName;</span>
+    }
+
+
+    @Override
+    public boolean persistent() {
+<span class="nc" id="L189">        return false;</span>
+    }
+
+    @SuppressWarnings(&quot;unchecked&quot;)
+    @Override
+    public void setSerdesIfNull(final SerdeGetter getter) {
+<span class="pc bpc" id="L195" title="1 of 2 branches missed.">        keySerde = keySerde == null ? (Serde&lt;K&gt;) getter.keySerde() : keySerde;</span>
+<span class="pc bpc" id="L196" title="1 of 2 branches missed.">        valueSerde = valueSerde == null ? FullChangeSerde.wrap((Serde&lt;V&gt;) getter.valueSerde()) : valueSerde;</span>
+<span class="fc" id="L197">    }</span>
+
+    @Deprecated
+    @Override
+    public void init(final ProcessorContext context, final StateStore root) {
+<span class="nc" id="L202">        this.context = ProcessorContextUtils.asInternalProcessorContext(context);</span>
+<span class="nc" id="L203">        init(root);</span>
+<span class="nc" id="L204">    }</span>
+
+    @Override
+    public void init(final StateStoreContext context, final StateStore root) {
+<span class="fc" id="L208">        this.context = ProcessorContextUtils.asInternalProcessorContext(context);</span>
+<span class="fc" id="L209">        init(root);</span>
+<span class="fc" id="L210">    }</span>
+
+    private void init(final StateStore root) {
+<span class="fc" id="L213">        taskId = context.taskId().toString();</span>
+<span class="fc" id="L214">        streamsMetrics = context.metrics();</span>
+
+<span class="fc" id="L216">        bufferSizeSensor = StateStoreMetrics.suppressionBufferSizeSensor(</span>
+            taskId,
+            METRIC_SCOPE,
+            storeName,
+            streamsMetrics
+        );
+<span class="fc" id="L222">        bufferCountSensor = StateStoreMetrics.suppressionBufferCountSensor(</span>
+            taskId,
+            METRIC_SCOPE,
+            storeName,
+            streamsMetrics
+        );
+
+<span class="fc" id="L229">        context.register(root, (RecordBatchingStateRestoreCallback) this::restoreBatch);</span>
+<span class="fc" id="L230">        changelogTopic = ProcessorStateManager.storeChangelogTopic(context.applicationId(), storeName);</span>
+<span class="fc" id="L231">        updateBufferMetrics();</span>
+<span class="fc" id="L232">        open = true;</span>
+<span class="fc" id="L233">        partition = context.taskId().partition();</span>
+<span class="fc" id="L234">    }</span>
+
+    @Override
+    public boolean isOpen() {
+<span class="nc" id="L238">        return open;</span>
+    }
+
+    @Override
+    public void close() {
+<span class="nc" id="L243">        open = false;</span>
+<span class="nc" id="L244">        index.clear();</span>
+<span class="nc" id="L245">        sortedMap.clear();</span>
+<span class="nc" id="L246">        dirtyKeys.clear();</span>
+<span class="nc" id="L247">        memBufferSize = 0;</span>
+<span class="nc" id="L248">        minTimestamp = Long.MAX_VALUE;</span>
+<span class="nc" id="L249">        updateBufferMetrics();</span>
+<span class="nc" id="L250">        streamsMetrics.removeAllStoreLevelSensorsAndMetrics(taskId, storeName);</span>
+<span class="nc" id="L251">    }</span>
+
+    @Override
+    public void flush() {
+<span class="nc bnc" id="L255" title="All 2 branches missed.">        if (loggingEnabled) {</span>
+            // counting on this getting called before the record collector's flush
+<span class="nc bnc" id="L257" title="All 2 branches missed.">            for (final Bytes key : dirtyKeys) {</span>
+
+<span class="nc" id="L259">                final BufferKey bufferKey = index.get(key);</span>
+
+<span class="nc bnc" id="L261" title="All 2 branches missed.">                if (bufferKey == null) {</span>
+                    // The record was evicted from the buffer. Send a tombstone.
+<span class="nc" id="L263">                    logTombstone(key);</span>
+                } else {
+<span class="nc" id="L265">                    final BufferValue value = sortedMap.get(bufferKey);</span>
+
+<span class="nc" id="L267">                    logValue(key, bufferKey, value);</span>
+                }
+<span class="nc" id="L269">            }</span>
+<span class="nc" id="L270">            dirtyKeys.clear();</span>
+        }
+<span class="nc" id="L272">    }</span>
+
+    private void logValue(final Bytes key, final BufferKey bufferKey, final BufferValue value) {
+
+<span class="nc" id="L276">        final int sizeOfBufferTime = Long.BYTES;</span>
+<span class="nc" id="L277">        final ByteBuffer buffer = value.serialize(sizeOfBufferTime);</span>
+<span class="nc" id="L278">        buffer.putLong(bufferKey.time());</span>
+<span class="nc" id="L279">        final byte[] array = buffer.array();</span>
+<span class="nc" id="L280">        ((RecordCollector.Supplier) context).recordCollector().send(</span>
+            changelogTopic,
+            key,
+            array,
+            CHANGELOG_HEADERS,
+<span class="nc" id="L285">            partition,</span>
+            null,
+            KEY_SERIALIZER,
+            VALUE_SERIALIZER
+        );
+<span class="nc" id="L290">    }</span>
+
+    private void logTombstone(final Bytes key) {
+<span class="nc" id="L293">        ((RecordCollector.Supplier) context).recordCollector().send(</span>
+            changelogTopic,
+            key,
+            null,
+            null,
+<span class="nc" id="L298">            partition,</span>
+            null,
+            KEY_SERIALIZER,
+            VALUE_SERIALIZER
+        );
+<span class="nc" id="L303">    }</span>
+
+    private void restoreBatch(final Collection&lt;ConsumerRecord&lt;byte[], byte[]&gt;&gt; batch) {
+<span class="nc bnc" id="L306" title="All 2 branches missed.">        for (final ConsumerRecord&lt;byte[], byte[]&gt; record : batch) {</span>
+<span class="nc bnc" id="L307" title="All 2 branches missed.">            if (record.partition() != partition) {</span>
+<span class="nc" id="L308">                throw new IllegalStateException(</span>
+<span class="nc" id="L309">                    String.format(</span>
+                        &quot;record partition [%d] is being restored by the wrong suppress partition [%d]&quot;,
+<span class="nc" id="L311">                        record.partition(),</span>
+<span class="nc" id="L312">                        partition</span>
+                    )
+                );
+            }
+<span class="nc" id="L316">            final Bytes key = Bytes.wrap(record.key());</span>
+<span class="nc bnc" id="L317" title="All 2 branches missed.">            if (record.value() == null) {</span>
+                // This was a tombstone. Delete the record.
+<span class="nc" id="L319">                final BufferKey bufferKey = index.remove(key);</span>
+<span class="nc bnc" id="L320" title="All 2 branches missed.">                if (bufferKey != null) {</span>
+<span class="nc" id="L321">                    final BufferValue removed = sortedMap.remove(bufferKey);</span>
+<span class="nc bnc" id="L322" title="All 2 branches missed.">                    if (removed != null) {</span>
+<span class="nc" id="L323">                        memBufferSize -= computeRecordSize(bufferKey.key(), removed);</span>
+                    }
+<span class="nc bnc" id="L325" title="All 2 branches missed.">                    if (bufferKey.time() == minTimestamp) {</span>
+<span class="nc bnc" id="L326" title="All 2 branches missed.">                        minTimestamp = sortedMap.isEmpty() ? Long.MAX_VALUE : sortedMap.firstKey().time();</span>
+                    }
+                }
+<span class="nc" id="L329">            } else {</span>
+<span class="nc" id="L330">                final Header versionHeader = record.headers().lastHeader(&quot;v&quot;);</span>
+<span class="nc bnc" id="L331" title="All 2 branches missed.">                if (versionHeader == null) {</span>
+                    // Version 0:
+                    // value:
+                    //  - buffer time
+                    //  - old value
+                    //  - new value
+<span class="nc bnc" id="L337" title="All 2 branches missed.">                    final byte[] previousBufferedValue = index.containsKey(key)</span>
+<span class="nc" id="L338">                        ? internalPriorValueForBuffered(key)</span>
+<span class="nc" id="L339">                        : null;</span>
+<span class="nc" id="L340">                    final DeserializationResult deserializationResult = deserializeV0(record, key, previousBufferedValue);</span>
+<span class="nc" id="L341">                    cleanPut(deserializationResult.time(), deserializationResult.key(), deserializationResult.bufferValue());</span>
+<span class="nc bnc" id="L342" title="All 2 branches missed.">                } else if (Arrays.equals(versionHeader.value(), V_3_CHANGELOG_HEADER_VALUE)) {</span>
+                    // Version 3:
+                    // value:
+                    //  - record context
+                    //  - prior value
+                    //  - old value
+                    //  - new value
+                    //  - buffer time
+<span class="nc" id="L350">                    final DeserializationResult deserializationResult = deserializeV3(record, key);</span>
+<span class="nc" id="L351">                    cleanPut(deserializationResult.time(), deserializationResult.key(), deserializationResult.bufferValue());</span>
+
+<span class="nc bnc" id="L353" title="All 2 branches missed.">                } else if (Arrays.equals(versionHeader.value(), V_2_CHANGELOG_HEADER_VALUE)) {</span>
+                    // Version 2:
+                    // value:
+                    //  - record context
+                    //  - old value
+                    //  - new value
+                    //  - prior value
+                    //  - buffer time
+                    // NOTE: 2.4.0, 2.4.1, and 2.5.0 actually encode Version 3 formatted data,
+                    // but still set the Version 2 flag, so to deserialize, we have to duck type.
+<span class="nc" id="L363">                    final DeserializationResult deserializationResult = duckTypeV2(record, key);</span>
+<span class="nc" id="L364">                    cleanPut(deserializationResult.time(), deserializationResult.key(), deserializationResult.bufferValue());</span>
+<span class="nc bnc" id="L365" title="All 2 branches missed.">                } else if (Arrays.equals(versionHeader.value(), V_1_CHANGELOG_HEADER_VALUE)) {</span>
+                    // Version 1:
+                    // value:
+                    //  - buffer time
+                    //  - record context
+                    //  - old value
+                    //  - new value
+<span class="nc bnc" id="L372" title="All 2 branches missed.">                    final byte[] previousBufferedValue = index.containsKey(key)</span>
+<span class="nc" id="L373">                        ? internalPriorValueForBuffered(key)</span>
+<span class="nc" id="L374">                        : null;</span>
+<span class="nc" id="L375">                    final DeserializationResult deserializationResult = deserializeV1(record, key, previousBufferedValue);</span>
+<span class="nc" id="L376">                    cleanPut(deserializationResult.time(), deserializationResult.key(), deserializationResult.bufferValue());</span>
+<span class="nc" id="L377">                } else {</span>
+<span class="nc" id="L378">                    throw new IllegalArgumentException(&quot;Restoring apparently invalid changelog record: &quot; + record);</span>
+                }
+            }
+<span class="nc" id="L381">        }</span>
+<span class="nc" id="L382">        updateBufferMetrics();</span>
+<span class="nc" id="L383">    }</span>
+
+
+    @Override
+    public void evictWhile(final Supplier&lt;Boolean&gt; predicate,
+                           final Consumer&lt;Eviction&lt;K, V&gt;&gt; callback) {
+<span class="fc" id="L389">        final Iterator&lt;Map.Entry&lt;BufferKey, BufferValue&gt;&gt; delegate = sortedMap.entrySet().iterator();</span>
+<span class="fc" id="L390">        int evictions = 0;</span>
+
+<span class="fc bfc" id="L392" title="All 2 branches covered.">        if (predicate.get()) {</span>
+<span class="fc" id="L393">            Map.Entry&lt;BufferKey, BufferValue&gt; next = null;</span>
+<span class="pc bpc" id="L394" title="1 of 2 branches missed.">            if (delegate.hasNext()) {</span>
+<span class="fc" id="L395">                next = delegate.next();</span>
+            }
+
+            // predicate being true means we read one record, call the callback, and then remove it
+<span class="pc bpc" id="L399" title="1 of 4 branches missed.">            while (next != null &amp;&amp; predicate.get()) {</span>
+<span class="pc bpc" id="L400" title="1 of 2 branches missed.">                if (next.getKey().time() != minTimestamp) {</span>
+<span class="nc" id="L401">                    throw new IllegalStateException(</span>
+                        &quot;minTimestamp [&quot; + minTimestamp + &quot;] did not match the actual min timestamp [&quot; +
+<span class="nc" id="L403">                            next.getKey().time() + &quot;]&quot;</span>
+                    );
+                }
+<span class="fc" id="L406">                final K key = keySerde.deserializer().deserialize(changelogTopic, next.getKey().key().get());</span>
+<span class="fc" id="L407">                final BufferValue bufferValue = next.getValue();</span>
+<span class="fc" id="L408">                final Change&lt;V&gt; value = valueSerde.deserializeParts(</span>
+                    changelogTopic,
+<span class="fc" id="L410">                    new Change&lt;&gt;(bufferValue.newValue(), bufferValue.oldValue())</span>
+                );
+<span class="fc" id="L412">                callback.accept(new Eviction&lt;&gt;(key, value, bufferValue.context()));</span>
+
+<span class="fc" id="L414">                delegate.remove();</span>
+<span class="fc" id="L415">                index.remove(next.getKey().key());</span>
+
+<span class="fc" id="L417">                dirtyKeys.add(next.getKey().key());</span>
+
+<span class="fc" id="L419">                memBufferSize -= computeRecordSize(next.getKey().key(), bufferValue);</span>
+
+                // peek at the next record so we can update the minTimestamp
+<span class="pc bpc" id="L422" title="1 of 2 branches missed.">                if (delegate.hasNext()) {</span>
+<span class="fc" id="L423">                    next = delegate.next();</span>
+<span class="pc bpc" id="L424" title="1 of 2 branches missed.">                    minTimestamp = next == null ? Long.MAX_VALUE : next.getKey().time();</span>
+                } else {
+<span class="nc" id="L426">                    next = null;</span>
+<span class="nc" id="L427">                    minTimestamp = Long.MAX_VALUE;</span>
+                }
+
+<span class="fc" id="L430">                evictions++;</span>
+<span class="fc" id="L431">            }</span>
+        }
+<span class="fc bfc" id="L433" title="All 2 branches covered.">        if (evictions &gt; 0) {</span>
+<span class="fc" id="L434">            updateBufferMetrics();</span>
+        }
+<span class="fc" id="L436">    }</span>
+
+    @Override
+    public Maybe&lt;ValueAndTimestamp&lt;V&gt;&gt; priorValueForBuffered(final K key) {
+<span class="nc" id="L440">        final Bytes serializedKey = Bytes.wrap(keySerde.serializer().serialize(changelogTopic, key));</span>
+<span class="nc bnc" id="L441" title="All 2 branches missed.">        if (index.containsKey(serializedKey)) {</span>
+<span class="nc" id="L442">            final byte[] serializedValue = internalPriorValueForBuffered(serializedKey);</span>
+
+<span class="nc" id="L444">            final V deserializedValue = valueSerde.innerSerde().deserializer().deserialize(</span>
+                changelogTopic,
+                serializedValue
+            );
+
+            // it's unfortunately not possible to know this, unless we materialize the suppressed result, since our only
+            // knowledge of the prior value is what the upstream processor sends us as the &quot;old value&quot; when we first
+            // buffer something.
+<span class="nc" id="L452">            return Maybe.defined(ValueAndTimestamp.make(deserializedValue, RecordQueue.UNKNOWN));</span>
+        } else {
+<span class="nc" id="L454">            return Maybe.undefined();</span>
+        }
+    }
+
+    private byte[] internalPriorValueForBuffered(final Bytes key) {
+<span class="nc" id="L459">        final BufferKey bufferKey = index.get(key);</span>
+<span class="nc bnc" id="L460" title="All 2 branches missed.">        if (bufferKey == null) {</span>
+<span class="nc" id="L461">            throw new NoSuchElementException(&quot;Key [&quot; + key + &quot;] is not in the buffer.&quot;);</span>
+        } else {
+<span class="nc" id="L463">            final BufferValue bufferValue = sortedMap.get(bufferKey);</span>
+<span class="nc" id="L464">            return bufferValue.priorValue();</span>
+        }
+    }
+
+    @Override
+    public void put(final long time,
+                    final K key,
+                    final Change&lt;V&gt; value,
+                    final ProcessorRecordContext recordContext) {
+<span class="fc" id="L473">        requireNonNull(value, &quot;value cannot be null&quot;);</span>
+<span class="fc" id="L474">        requireNonNull(recordContext, &quot;recordContext cannot be null&quot;);</span>
+
+<span class="fc" id="L476">        final Bytes serializedKey = Bytes.wrap(keySerde.serializer().serialize(changelogTopic, key));</span>
+<span class="fc" id="L477">        final Change&lt;byte[]&gt; serialChange = valueSerde.serializeParts(changelogTopic, value);</span>
+
+<span class="fc" id="L479">        final BufferValue buffered = getBuffered(serializedKey);</span>
+        final byte[] serializedPriorValue;
+<span class="pc bpc" id="L481" title="1 of 2 branches missed.">        if (buffered == null) {</span>
+<span class="fc" id="L482">            serializedPriorValue = serialChange.oldValue;</span>
+        } else {
+<span class="nc" id="L484">            serializedPriorValue = buffered.priorValue();</span>
+        }
+
+<span class="fc" id="L487">        cleanPut(</span>
+            time,
+            serializedKey,
+            new BufferValue(serializedPriorValue, serialChange.oldValue, serialChange.newValue, recordContext)
+        );
+<span class="fc" id="L492">        dirtyKeys.add(serializedKey);</span>
+<span class="fc" id="L493">        updateBufferMetrics();</span>
+<span class="fc" id="L494">    }</span>
+
+    private BufferValue getBuffered(final Bytes key) {
+<span class="fc" id="L497">        final BufferKey bufferKey = index.get(key);</span>
+<span class="pc bpc" id="L498" title="1 of 2 branches missed.">        return bufferKey == null ? null : sortedMap.get(bufferKey);</span>
+    }
+
+    private void cleanPut(final long time, final Bytes key, final BufferValue value) {
+        // non-resetting semantics:
+        // if there was a previous version of the same record,
+        // then insert the new record in the same place in the priority queue
+
+<span class="fc" id="L506">        final BufferKey previousKey = index.get(key);</span>
+<span class="pc bpc" id="L507" title="1 of 2 branches missed.">        if (previousKey == null) {</span>
+<span class="fc" id="L508">            final BufferKey nextKey = new BufferKey(time, key);</span>
+<span class="fc" id="L509">            index.put(key, nextKey);</span>
+<span class="fc" id="L510">            sortedMap.put(nextKey, value);</span>
+<span class="fc" id="L511">            minTimestamp = Math.min(minTimestamp, time);</span>
+<span class="fc" id="L512">            memBufferSize += computeRecordSize(key, value);</span>
+<span class="fc" id="L513">        } else {</span>
+<span class="nc" id="L514">            final BufferValue removedValue = sortedMap.put(previousKey, value);</span>
+<span class="nc" id="L515">            memBufferSize =</span>
+                memBufferSize
+<span class="nc" id="L517">                    + computeRecordSize(key, value)</span>
+<span class="nc bnc" id="L518" title="All 2 branches missed.">                    - (removedValue == null ? 0 : computeRecordSize(key, removedValue));</span>
+        }
+<span class="fc" id="L520">    }</span>
+
+    @Override
+    public int numRecords() {
+<span class="fc" id="L524">        return index.size();</span>
+    }
+
+    @Override
+    public long bufferSize() {
+<span class="fc" id="L529">        return memBufferSize;</span>
+    }
+
+    @Override
+    public long minTimestamp() {
+<span class="fc" id="L534">        return minTimestamp;</span>
+    }
+
+    private static long computeRecordSize(final Bytes key, final BufferValue value) {
+<span class="fc" id="L538">        long size = 0L;</span>
+<span class="fc" id="L539">        size += 8; // buffer time</span>
+<span class="fc" id="L540">        size += key.get().length;</span>
+<span class="pc bpc" id="L541" title="1 of 2 branches missed.">        if (value != null) {</span>
+<span class="fc" id="L542">            size += value.residentMemorySizeEstimate();</span>
+        }
+<span class="fc" id="L544">        return size;</span>
+    }
+
+    private void updateBufferMetrics() {
+<span class="fc" id="L548">        bufferSizeSensor.record(memBufferSize, context.currentSystemTimeMs());</span>
+<span class="fc" id="L549">        bufferCountSensor.record(index.size(), context.currentSystemTimeMs());</span>
+<span class="fc" id="L550">    }</span>
+
+    @Override
+    public String toString() {
+<span class="nc" id="L554">        return &quot;InMemoryTimeOrderedKeyValueBuffer{&quot; +</span>
+            &quot;storeName='&quot; + storeName + '\'' +
+            &quot;, changelogTopic='&quot; + changelogTopic + '\'' +
+            &quot;, open=&quot; + open +
+            &quot;, loggingEnabled=&quot; + loggingEnabled +
+            &quot;, minTimestamp=&quot; + minTimestamp +
+            &quot;, memBufferSize=&quot; + memBufferSize +
+            &quot;, \n\tdirtyKeys=&quot; + dirtyKeys +
+            &quot;, \n\tindex=&quot; + index +
+            &quot;, \n\tsortedMap=&quot; + sortedMap +
+            '}';
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

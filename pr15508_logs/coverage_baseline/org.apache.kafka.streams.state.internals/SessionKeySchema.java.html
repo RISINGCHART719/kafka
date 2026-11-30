@@ -1,0 +1,165 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>SessionKeySchema.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">streams</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.streams.state.internals</a> &gt; <span class="el_source">SessionKeySchema.java</span></div><h1>SessionKeySchema.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.streams.state.internals;
+
+import org.apache.kafka.common.serialization.Deserializer;
+import org.apache.kafka.common.serialization.Serializer;
+import org.apache.kafka.common.utils.Bytes;
+import org.apache.kafka.streams.kstream.Window;
+import org.apache.kafka.streams.kstream.Windowed;
+import org.apache.kafka.streams.kstream.internals.SessionWindow;
+
+import java.nio.ByteBuffer;
+import java.util.List;
+
+
+<span class="fc" id="L30">public class SessionKeySchema implements SegmentedBytesStore.KeySchema {</span>
+
+    private static final int TIMESTAMP_SIZE = 8;
+    private static final int SUFFIX_SIZE = 2 * TIMESTAMP_SIZE;
+<span class="fc" id="L34">    private static final byte[] MIN_SUFFIX = new byte[SUFFIX_SIZE];</span>
+
+    @Override
+    public Bytes upperRangeFixedSize(final Bytes key, final long to) {
+<span class="fc" id="L38">        final Windowed&lt;Bytes&gt; sessionKey = new Windowed&lt;&gt;(key, new SessionWindow(to, Long.MAX_VALUE));</span>
+<span class="fc" id="L39">        return SessionKeySchema.toBinary(sessionKey);</span>
+    }
+
+    @Override
+    public Bytes lowerRangeFixedSize(final Bytes key, final long from) {
+<span class="fc" id="L44">        final Windowed&lt;Bytes&gt; sessionKey = new Windowed&lt;&gt;(key, new SessionWindow(0, Math.max(0, from)));</span>
+<span class="fc" id="L45">        return SessionKeySchema.toBinary(sessionKey);</span>
+    }
+
+    @Override
+    public Bytes upperRange(final Bytes key, final long to) {
+<span class="nc" id="L50">        final byte[] maxSuffix = ByteBuffer.allocate(SUFFIX_SIZE)</span>
+            // the end timestamp can be as large as possible as long as it's larger than start time
+<span class="nc" id="L52">            .putLong(Long.MAX_VALUE)</span>
+            // this is the start timestamp
+<span class="nc" id="L54">            .putLong(to)</span>
+<span class="nc" id="L55">            .array();</span>
+<span class="nc" id="L56">        return OrderedBytes.upperRange(key, maxSuffix);</span>
+    }
+
+    @Override
+    public Bytes lowerRange(final Bytes key, final long from) {
+<span class="nc" id="L61">        return OrderedBytes.lowerRange(key, MIN_SUFFIX);</span>
+    }
+
+    @Override
+    public long segmentTimestamp(final Bytes key) {
+<span class="fc" id="L66">        return SessionKeySchema.extractEndTimestamp(key.get());</span>
+    }
+
+    @Override
+    public HasNextCondition hasNextCondition(final Bytes binaryKeyFrom, final Bytes binaryKeyTo, final long from, final long to) {
+<span class="fc" id="L71">        return iterator -&gt; {</span>
+<span class="fc bfc" id="L72" title="All 2 branches covered.">            while (iterator.hasNext()) {</span>
+<span class="fc" id="L73">                final Bytes bytes = iterator.peekNextKey();</span>
+<span class="fc" id="L74">                final Windowed&lt;Bytes&gt; windowedKey = SessionKeySchema.from(bytes);</span>
+<span class="pc bpc" id="L75" title="1 of 6 branches missed.">                if ((binaryKeyFrom == null || windowedKey.key().compareTo(binaryKeyFrom) &gt;= 0)</span>
+<span class="pc bpc" id="L76" title="1 of 2 branches missed.">                    &amp;&amp; (binaryKeyTo == null || windowedKey.key().compareTo(binaryKeyTo) &lt;= 0)</span>
+<span class="pc bpc" id="L77" title="1 of 2 branches missed.">                    &amp;&amp; windowedKey.window().end() &gt;= from</span>
+<span class="fc bfc" id="L78" title="All 2 branches covered.">                    &amp;&amp; windowedKey.window().start() &lt;= to) {</span>
+<span class="fc" id="L79">                    return true;</span>
+                }
+<span class="fc" id="L81">                iterator.next();</span>
+<span class="fc" id="L82">            }</span>
+<span class="fc" id="L83">            return false;</span>
+        };
+    }
+
+    @Override
+    public &lt;S extends Segment&gt; List&lt;S&gt; segmentsToSearch(final Segments&lt;S&gt; segments,
+                                                        final long from,
+                                                        final long to,
+                                                        final boolean forward) {
+<span class="fc" id="L92">        return segments.segments(from, Long.MAX_VALUE, forward);</span>
+    }
+
+    private static &lt;K&gt; K extractKey(final byte[] binaryKey,
+                                    final Deserializer&lt;K&gt; deserializer,
+                                    final String topic) {
+<span class="fc" id="L98">        return deserializer.deserialize(topic, extractKeyBytes(binaryKey));</span>
+    }
+
+    static byte[] extractKeyBytes(final byte[] binaryKey) {
+<span class="fc" id="L102">        final byte[] bytes = new byte[binaryKey.length - 2 * TIMESTAMP_SIZE];</span>
+<span class="fc" id="L103">        System.arraycopy(binaryKey, 0, bytes, 0, bytes.length);</span>
+<span class="fc" id="L104">        return bytes;</span>
+    }
+
+    static long extractEndTimestamp(final byte[] binaryKey) {
+<span class="fc" id="L108">        return ByteBuffer.wrap(binaryKey).getLong(binaryKey.length - 2 * TIMESTAMP_SIZE);</span>
+    }
+
+    static long extractStartTimestamp(final byte[] binaryKey) {
+<span class="nc" id="L112">        return ByteBuffer.wrap(binaryKey).getLong(binaryKey.length - TIMESTAMP_SIZE);</span>
+    }
+
+    static Window extractWindow(final byte[] binaryKey) {
+<span class="fc" id="L116">        final ByteBuffer buffer = ByteBuffer.wrap(binaryKey);</span>
+<span class="fc" id="L117">        final long start = buffer.getLong(binaryKey.length - TIMESTAMP_SIZE);</span>
+<span class="fc" id="L118">        final long end = buffer.getLong(binaryKey.length - 2 * TIMESTAMP_SIZE);</span>
+<span class="fc" id="L119">        return new SessionWindow(start, end);</span>
+    }
+
+    public static &lt;K&gt; Windowed&lt;K&gt; from(final byte[] binaryKey,
+                                       final Deserializer&lt;K&gt; keyDeserializer,
+                                       final String topic) {
+<span class="fc" id="L125">        final K key = extractKey(binaryKey, keyDeserializer, topic);</span>
+<span class="fc" id="L126">        final Window window = extractWindow(binaryKey);</span>
+<span class="fc" id="L127">        return new Windowed&lt;&gt;(key, window);</span>
+    }
+
+    public static Windowed&lt;Bytes&gt; from(final Bytes bytesKey) {
+<span class="fc" id="L131">        final byte[] binaryKey = bytesKey.get();</span>
+<span class="fc" id="L132">        final Window window = extractWindow(binaryKey);</span>
+<span class="fc" id="L133">        return new Windowed&lt;&gt;(Bytes.wrap(extractKeyBytes(binaryKey)), window);</span>
+    }
+
+    public static &lt;K&gt; Windowed&lt;K&gt; from(final Windowed&lt;Bytes&gt; keyBytes,
+                                       final Deserializer&lt;K&gt; keyDeserializer,
+                                       final String topic) {
+<span class="nc" id="L139">        final K key = keyDeserializer.deserialize(topic, keyBytes.key().get());</span>
+<span class="nc" id="L140">        return new Windowed&lt;&gt;(key, keyBytes.window());</span>
+    }
+
+    public static &lt;K&gt; byte[] toBinary(final Windowed&lt;K&gt; sessionKey,
+                                      final Serializer&lt;K&gt; serializer,
+                                      final String topic) {
+<span class="fc" id="L146">        final byte[] bytes = serializer.serialize(topic, sessionKey.key());</span>
+<span class="fc" id="L147">        return toBinary(Bytes.wrap(bytes), sessionKey.window().start(), sessionKey.window().end()).get();</span>
+    }
+
+    public static Bytes toBinary(final Windowed&lt;Bytes&gt; sessionKey) {
+<span class="fc" id="L151">        return toBinary(sessionKey.key(), sessionKey.window().start(), sessionKey.window().end());</span>
+    }
+
+    public static Bytes toBinary(final Bytes key,
+                                 final long startTime,
+                                 final long endTime) {
+<span class="fc" id="L157">        final byte[] bytes = key.get();</span>
+<span class="fc" id="L158">        final ByteBuffer buf = ByteBuffer.allocate(bytes.length + 2 * TIMESTAMP_SIZE);</span>
+<span class="fc" id="L159">        buf.put(bytes);</span>
+<span class="fc" id="L160">        buf.putLong(endTime);</span>
+<span class="fc" id="L161">        buf.putLong(startTime);</span>
+<span class="fc" id="L162">        return Bytes.wrap(buf.array());</span>
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

@@ -1,0 +1,472 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>RocksDBTimestampedStore.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">streams</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.streams.state.internals</a> &gt; <span class="el_source">RocksDBTimestampedStore.java</span></div><h1>RocksDBTimestampedStore.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.streams.state.internals;
+
+import org.apache.kafka.common.utils.AbstractIterator;
+import org.apache.kafka.common.utils.Bytes;
+import org.apache.kafka.streams.KeyValue;
+import org.apache.kafka.streams.errors.InvalidStateStoreException;
+import org.apache.kafka.streams.errors.ProcessorStateException;
+import org.apache.kafka.streams.state.KeyValueIterator;
+import org.apache.kafka.streams.state.TimestampedBytesStore;
+import org.apache.kafka.streams.state.internals.metrics.RocksDBMetricsRecorder;
+import org.rocksdb.ColumnFamilyDescriptor;
+import org.rocksdb.ColumnFamilyHandle;
+import org.rocksdb.ColumnFamilyOptions;
+import org.rocksdb.DBOptions;
+import org.rocksdb.RocksDB;
+import org.rocksdb.RocksDBException;
+import org.rocksdb.RocksIterator;
+import org.rocksdb.WriteBatch;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Comparator;
+import java.util.List;
+import java.util.NoSuchElementException;
+import java.util.Objects;
+
+import static java.util.Arrays.asList;
+import static org.apache.kafka.streams.state.TimestampedBytesStore.convertToTimestampedFormat;
+
+/**
+ * A persistent key-(value-timestamp) store based on RocksDB.
+ */
+public class RocksDBTimestampedStore extends RocksDBStore implements TimestampedBytesStore {
+<span class="nc" id="L53">    private static final Logger log = LoggerFactory.getLogger(RocksDBTimestampedStore.class);</span>
+
+    RocksDBTimestampedStore(final String name,
+                            final String metricsScope) {
+<span class="nc" id="L57">        super(name, metricsScope);</span>
+<span class="nc" id="L58">    }</span>
+
+    RocksDBTimestampedStore(final String name,
+                            final String parentDir,
+                            final RocksDBMetricsRecorder metricsRecorder) {
+<span class="nc" id="L63">        super(name, parentDir, metricsRecorder);</span>
+<span class="nc" id="L64">    }</span>
+
+    @Override
+    void openRocksDB(final DBOptions dbOptions,
+                     final ColumnFamilyOptions columnFamilyOptions) {
+<span class="nc" id="L69">        final List&lt;ColumnFamilyDescriptor&gt; columnFamilyDescriptors = asList(</span>
+            new ColumnFamilyDescriptor(RocksDB.DEFAULT_COLUMN_FAMILY, columnFamilyOptions),
+<span class="nc" id="L71">            new ColumnFamilyDescriptor(&quot;keyValueWithTimestamp&quot;.getBytes(StandardCharsets.UTF_8), columnFamilyOptions));</span>
+<span class="nc" id="L72">        final List&lt;ColumnFamilyHandle&gt; columnFamilies = new ArrayList&lt;&gt;(columnFamilyDescriptors.size());</span>
+
+        try {
+<span class="nc" id="L75">            db = RocksDB.open(dbOptions, dbDir.getAbsolutePath(), columnFamilyDescriptors, columnFamilies);</span>
+<span class="nc" id="L76">            setDbAccessor(columnFamilies.get(0), columnFamilies.get(1));</span>
+<span class="nc" id="L77">        } catch (final RocksDBException e) {</span>
+<span class="nc bnc" id="L78" title="All 2 branches missed.">            if (&quot;Column family not found: keyValueWithTimestamp&quot;.equals(e.getMessage())) {</span>
+                try {
+<span class="nc" id="L80">                    db = RocksDB.open(dbOptions, dbDir.getAbsolutePath(), columnFamilyDescriptors.subList(0, 1), columnFamilies);</span>
+<span class="nc" id="L81">                    columnFamilies.add(db.createColumnFamily(columnFamilyDescriptors.get(1)));</span>
+<span class="nc" id="L82">                } catch (final RocksDBException fatal) {</span>
+<span class="nc" id="L83">                    throw new ProcessorStateException(&quot;Error opening store &quot; + name + &quot; at location &quot; + dbDir.toString(), fatal);</span>
+<span class="nc" id="L84">                }</span>
+<span class="nc" id="L85">                setDbAccessor(columnFamilies.get(0), columnFamilies.get(1));</span>
+            } else {
+<span class="nc" id="L87">                throw new ProcessorStateException(&quot;Error opening store &quot; + name + &quot; at location &quot; + dbDir.toString(), e);</span>
+            }
+<span class="nc" id="L89">        }</span>
+<span class="nc" id="L90">    }</span>
+
+    private void setDbAccessor(final ColumnFamilyHandle noTimestampColumnFamily,
+                               final ColumnFamilyHandle withTimestampColumnFamily) {
+<span class="nc" id="L94">        final RocksIterator noTimestampsIter = db.newIterator(noTimestampColumnFamily);</span>
+<span class="nc" id="L95">        noTimestampsIter.seekToFirst();</span>
+<span class="nc bnc" id="L96" title="All 2 branches missed.">        if (noTimestampsIter.isValid()) {</span>
+<span class="nc" id="L97">            log.info(&quot;Opening store {} in upgrade mode&quot;, name);</span>
+<span class="nc" id="L98">            dbAccessor = new DualColumnFamilyAccessor(noTimestampColumnFamily, withTimestampColumnFamily);</span>
+        } else {
+<span class="nc" id="L100">            log.info(&quot;Opening store {} in regular mode&quot;, name);</span>
+<span class="nc" id="L101">            dbAccessor = new SingleColumnFamilyAccessor(withTimestampColumnFamily);</span>
+<span class="nc" id="L102">            noTimestampColumnFamily.close();</span>
+        }
+<span class="nc" id="L104">        noTimestampsIter.close();</span>
+<span class="nc" id="L105">    }</span>
+
+
+    private class DualColumnFamilyAccessor implements RocksDBAccessor {
+        private final ColumnFamilyHandle oldColumnFamily;
+        private final ColumnFamilyHandle newColumnFamily;
+
+        private DualColumnFamilyAccessor(final ColumnFamilyHandle oldColumnFamily,
+<span class="nc" id="L113">                                         final ColumnFamilyHandle newColumnFamily) {</span>
+<span class="nc" id="L114">            this.oldColumnFamily = oldColumnFamily;</span>
+<span class="nc" id="L115">            this.newColumnFamily = newColumnFamily;</span>
+<span class="nc" id="L116">        }</span>
+
+        @Override
+        public void put(final byte[] key,
+                        final byte[] valueWithTimestamp) {
+<span class="nc bnc" id="L121" title="All 2 branches missed.">            if (valueWithTimestamp == null) {</span>
+                try {
+<span class="nc" id="L123">                    db.delete(oldColumnFamily, wOptions, key);</span>
+<span class="nc" id="L124">                } catch (final RocksDBException e) {</span>
+                    // String format is happening in wrapping stores. So formatted message is thrown from wrapping stores.
+<span class="nc" id="L126">                    throw new ProcessorStateException(&quot;Error while removing key from store &quot; + name, e);</span>
+<span class="nc" id="L127">                }</span>
+                try {
+<span class="nc" id="L129">                    db.delete(newColumnFamily, wOptions, key);</span>
+<span class="nc" id="L130">                } catch (final RocksDBException e) {</span>
+                    // String format is happening in wrapping stores. So formatted message is thrown from wrapping stores.
+<span class="nc" id="L132">                    throw new ProcessorStateException(&quot;Error while removing key from store &quot; + name, e);</span>
+<span class="nc" id="L133">                }</span>
+            } else {
+                try {
+<span class="nc" id="L136">                    db.delete(oldColumnFamily, wOptions, key);</span>
+<span class="nc" id="L137">                } catch (final RocksDBException e) {</span>
+                    // String format is happening in wrapping stores. So formatted message is thrown from wrapping stores.
+<span class="nc" id="L139">                    throw new ProcessorStateException(&quot;Error while removing key from store &quot; + name, e);</span>
+<span class="nc" id="L140">                }</span>
+                try {
+<span class="nc" id="L142">                    db.put(newColumnFamily, wOptions, key, valueWithTimestamp);</span>
+<span class="nc" id="L143">                } catch (final RocksDBException e) {</span>
+                    // String format is happening in wrapping stores. So formatted message is thrown from wrapping stores.
+<span class="nc" id="L145">                    throw new ProcessorStateException(&quot;Error while putting key/value into store &quot; + name, e);</span>
+<span class="nc" id="L146">                }</span>
+            }
+<span class="nc" id="L148">        }</span>
+
+        @Override
+        public void prepareBatch(final List&lt;KeyValue&lt;Bytes, byte[]&gt;&gt; entries,
+                                 final WriteBatch batch) throws RocksDBException {
+<span class="nc bnc" id="L153" title="All 2 branches missed.">            for (final KeyValue&lt;Bytes, byte[]&gt; entry : entries) {</span>
+<span class="nc" id="L154">                Objects.requireNonNull(entry.key, &quot;key cannot be null&quot;);</span>
+<span class="nc" id="L155">                addToBatch(entry.key.get(), entry.value, batch);</span>
+<span class="nc" id="L156">            }</span>
+<span class="nc" id="L157">        }</span>
+
+        @Override
+        public byte[] get(final byte[] key) throws RocksDBException {
+<span class="nc" id="L161">            final byte[] valueWithTimestamp = db.get(newColumnFamily, key);</span>
+<span class="nc bnc" id="L162" title="All 2 branches missed.">            if (valueWithTimestamp != null) {</span>
+<span class="nc" id="L163">                return valueWithTimestamp;</span>
+            }
+
+<span class="nc" id="L166">            final byte[] plainValue = db.get(oldColumnFamily, key);</span>
+<span class="nc bnc" id="L167" title="All 2 branches missed.">            if (plainValue != null) {</span>
+<span class="nc" id="L168">                final byte[] valueWithUnknownTimestamp = convertToTimestampedFormat(plainValue);</span>
+                // this does only work, because the changelog topic contains correct data already
+                // for other format changes, we cannot take this short cut and can only migrate data
+                // from old to new store on put()
+<span class="nc" id="L172">                put(key, valueWithUnknownTimestamp);</span>
+<span class="nc" id="L173">                return valueWithUnknownTimestamp;</span>
+            }
+
+<span class="nc" id="L176">            return null;</span>
+        }
+
+        @Override
+        public byte[] getOnly(final byte[] key) throws RocksDBException {
+<span class="nc" id="L181">            final byte[] valueWithTimestamp = db.get(newColumnFamily, key);</span>
+<span class="nc bnc" id="L182" title="All 2 branches missed.">            if (valueWithTimestamp != null) {</span>
+<span class="nc" id="L183">                return valueWithTimestamp;</span>
+            }
+
+<span class="nc" id="L186">            final byte[] plainValue = db.get(oldColumnFamily, key);</span>
+<span class="nc bnc" id="L187" title="All 2 branches missed.">            if (plainValue != null) {</span>
+<span class="nc" id="L188">                return convertToTimestampedFormat(plainValue);</span>
+            }
+
+<span class="nc" id="L191">            return null;</span>
+        }
+
+        @Override
+        public KeyValueIterator&lt;Bytes, byte[]&gt; range(final Bytes from,
+                                                     final Bytes to,
+                                                     final boolean forward) {
+<span class="nc" id="L198">            return new RocksDBDualCFRangeIterator(</span>
+                name,
+<span class="nc" id="L200">                db.newIterator(newColumnFamily),</span>
+<span class="nc" id="L201">                db.newIterator(oldColumnFamily),</span>
+                from,
+                to,
+                forward,
+                true);
+        }
+
+        @Override
+        public void deleteRange(final byte[] from, final byte[] to) {
+            try {
+<span class="nc" id="L211">                db.deleteRange(oldColumnFamily, wOptions, from, to);</span>
+<span class="nc" id="L212">            } catch (final RocksDBException e) {</span>
+                // String format is happening in wrapping stores. So formatted message is thrown from wrapping stores.
+<span class="nc" id="L214">                throw new ProcessorStateException(&quot;Error while removing key from store &quot; + name, e);</span>
+<span class="nc" id="L215">            }</span>
+            try {
+<span class="nc" id="L217">                db.deleteRange(newColumnFamily, wOptions, from, to);</span>
+<span class="nc" id="L218">            } catch (final RocksDBException e) {</span>
+                // String format is happening in wrapping stores. So formatted message is thrown from wrapping stores.
+<span class="nc" id="L220">                throw new ProcessorStateException(&quot;Error while removing key from store &quot; + name, e);</span>
+<span class="nc" id="L221">            }</span>
+<span class="nc" id="L222">        }</span>
+
+        @Override
+        public KeyValueIterator&lt;Bytes, byte[]&gt; all(final boolean forward) {
+<span class="nc" id="L226">            final RocksIterator innerIterWithTimestamp = db.newIterator(newColumnFamily);</span>
+<span class="nc" id="L227">            final RocksIterator innerIterNoTimestamp = db.newIterator(oldColumnFamily);</span>
+<span class="nc bnc" id="L228" title="All 2 branches missed.">            if (forward) {</span>
+<span class="nc" id="L229">                innerIterWithTimestamp.seekToFirst();</span>
+<span class="nc" id="L230">                innerIterNoTimestamp.seekToFirst();</span>
+            } else {
+<span class="nc" id="L232">                innerIterWithTimestamp.seekToLast();</span>
+<span class="nc" id="L233">                innerIterNoTimestamp.seekToLast();</span>
+            }
+<span class="nc" id="L235">            return new RocksDBDualCFIterator(name, innerIterWithTimestamp, innerIterNoTimestamp, forward);</span>
+        }
+
+        @Override
+        public KeyValueIterator&lt;Bytes, byte[]&gt; prefixScan(final Bytes prefix) {
+<span class="nc" id="L240">            final Bytes to = Bytes.increment(prefix);</span>
+<span class="nc" id="L241">            return new RocksDBDualCFRangeIterator(</span>
+                name,
+<span class="nc" id="L243">                db.newIterator(newColumnFamily),</span>
+<span class="nc" id="L244">                db.newIterator(oldColumnFamily),</span>
+                prefix,
+                to,
+                true,
+                false
+            );
+        }
+
+        @Override
+        public long approximateNumEntries() throws RocksDBException {
+<span class="nc" id="L254">            return db.getLongProperty(oldColumnFamily, &quot;rocksdb.estimate-num-keys&quot;)</span>
+<span class="nc" id="L255">                + db.getLongProperty(newColumnFamily, &quot;rocksdb.estimate-num-keys&quot;);</span>
+        }
+
+        @Override
+        public void flush() throws RocksDBException {
+<span class="nc" id="L260">            db.flush(fOptions, oldColumnFamily);</span>
+<span class="nc" id="L261">            db.flush(fOptions, newColumnFamily);</span>
+<span class="nc" id="L262">        }</span>
+
+        @Override
+        public void prepareBatchForRestore(final Collection&lt;KeyValue&lt;byte[], byte[]&gt;&gt; records,
+                                           final WriteBatch batch) throws RocksDBException {
+<span class="nc bnc" id="L267" title="All 2 branches missed.">            for (final KeyValue&lt;byte[], byte[]&gt; record : records) {</span>
+<span class="nc" id="L268">                addToBatch(record.key, record.value, batch);</span>
+<span class="nc" id="L269">            }</span>
+<span class="nc" id="L270">        }</span>
+
+        @Override
+        public void addToBatch(final byte[] key,
+                               final byte[] value,
+                               final WriteBatch batch) throws RocksDBException {
+<span class="nc bnc" id="L276" title="All 2 branches missed.">            if (value == null) {</span>
+<span class="nc" id="L277">                batch.delete(oldColumnFamily, key);</span>
+<span class="nc" id="L278">                batch.delete(newColumnFamily, key);</span>
+            } else {
+<span class="nc" id="L280">                batch.delete(oldColumnFamily, key);</span>
+<span class="nc" id="L281">                batch.put(newColumnFamily, key, value);</span>
+            }
+<span class="nc" id="L283">        }</span>
+
+        @Override
+        public void close() {
+<span class="nc" id="L287">            oldColumnFamily.close();</span>
+<span class="nc" id="L288">            newColumnFamily.close();</span>
+<span class="nc" id="L289">        }</span>
+    }
+
+    private class RocksDBDualCFIterator extends AbstractIterator&lt;KeyValue&lt;Bytes, byte[]&gt;&gt;
+        implements KeyValueIterator&lt;Bytes, byte[]&gt; {
+
+        // RocksDB's JNI interface does not expose getters/setters that allow the
+        // comparator to be pluggable, and the default is lexicographic, so it's
+        // safe to just force lexicographic comparator here for now.
+<span class="nc" id="L298">        private final Comparator&lt;byte[]&gt; comparator = Bytes.BYTES_LEXICO_COMPARATOR;</span>
+
+        private final String storeName;
+        private final RocksIterator iterWithTimestamp;
+        private final RocksIterator iterNoTimestamp;
+        private final boolean forward;
+
+<span class="nc" id="L305">        private volatile boolean open = true;</span>
+
+        private byte[] nextWithTimestamp;
+        private byte[] nextNoTimestamp;
+        private KeyValue&lt;Bytes, byte[]&gt; next;
+
+        RocksDBDualCFIterator(final String storeName,
+                              final RocksIterator iterWithTimestamp,
+                              final RocksIterator iterNoTimestamp,
+<span class="nc" id="L314">                              final boolean forward) {</span>
+<span class="nc" id="L315">            this.iterWithTimestamp = iterWithTimestamp;</span>
+<span class="nc" id="L316">            this.iterNoTimestamp = iterNoTimestamp;</span>
+<span class="nc" id="L317">            this.storeName = storeName;</span>
+<span class="nc" id="L318">            this.forward = forward;</span>
+<span class="nc" id="L319">        }</span>
+
+        @Override
+        public synchronized boolean hasNext() {
+<span class="nc bnc" id="L323" title="All 2 branches missed.">            if (!open) {</span>
+<span class="nc" id="L324">                throw new InvalidStateStoreException(String.format(&quot;RocksDB iterator for store %s has closed&quot;, storeName));</span>
+            }
+<span class="nc" id="L326">            return super.hasNext();</span>
+        }
+
+        @Override
+        public synchronized KeyValue&lt;Bytes, byte[]&gt; next() {
+<span class="nc" id="L331">            return super.next();</span>
+        }
+
+        @Override
+        public KeyValue&lt;Bytes, byte[]&gt; makeNext() {
+<span class="nc bnc" id="L336" title="All 4 branches missed.">            if (nextNoTimestamp == null &amp;&amp; iterNoTimestamp.isValid()) {</span>
+<span class="nc" id="L337">                nextNoTimestamp = iterNoTimestamp.key();</span>
+            }
+
+<span class="nc bnc" id="L340" title="All 4 branches missed.">            if (nextWithTimestamp == null &amp;&amp; iterWithTimestamp.isValid()) {</span>
+<span class="nc" id="L341">                nextWithTimestamp = iterWithTimestamp.key();</span>
+            }
+
+<span class="nc bnc" id="L344" title="All 4 branches missed.">            if (nextNoTimestamp == null &amp;&amp; !iterNoTimestamp.isValid()) {</span>
+<span class="nc bnc" id="L345" title="All 4 branches missed.">                if (nextWithTimestamp == null &amp;&amp; !iterWithTimestamp.isValid()) {</span>
+<span class="nc" id="L346">                    return allDone();</span>
+                } else {
+<span class="nc" id="L348">                    next = KeyValue.pair(new Bytes(nextWithTimestamp), iterWithTimestamp.value());</span>
+<span class="nc" id="L349">                    nextWithTimestamp = null;</span>
+<span class="nc bnc" id="L350" title="All 2 branches missed.">                    if (forward) {</span>
+<span class="nc" id="L351">                        iterWithTimestamp.next();</span>
+                    } else {
+<span class="nc" id="L353">                        iterWithTimestamp.prev();</span>
+                    }
+                }
+            } else {
+<span class="nc bnc" id="L357" title="All 2 branches missed.">                if (nextWithTimestamp == null) {</span>
+<span class="nc" id="L358">                    next = KeyValue.pair(new Bytes(nextNoTimestamp), convertToTimestampedFormat(iterNoTimestamp.value()));</span>
+<span class="nc" id="L359">                    nextNoTimestamp = null;</span>
+<span class="nc bnc" id="L360" title="All 2 branches missed.">                    if (forward) {</span>
+<span class="nc" id="L361">                        iterNoTimestamp.next();</span>
+                    } else {
+<span class="nc" id="L363">                        iterNoTimestamp.prev();</span>
+                    }
+                } else {
+<span class="nc bnc" id="L366" title="All 2 branches missed.">                    if (forward) {</span>
+<span class="nc bnc" id="L367" title="All 2 branches missed.">                        if (comparator.compare(nextNoTimestamp, nextWithTimestamp) &lt;= 0) {</span>
+<span class="nc" id="L368">                            next = KeyValue.pair(new Bytes(nextNoTimestamp), convertToTimestampedFormat(iterNoTimestamp.value()));</span>
+<span class="nc" id="L369">                            nextNoTimestamp = null;</span>
+<span class="nc" id="L370">                            iterNoTimestamp.next();</span>
+                        } else {
+<span class="nc" id="L372">                            next = KeyValue.pair(new Bytes(nextWithTimestamp), iterWithTimestamp.value());</span>
+<span class="nc" id="L373">                            nextWithTimestamp = null;</span>
+<span class="nc" id="L374">                            iterWithTimestamp.next();</span>
+                        }
+                    } else {
+<span class="nc bnc" id="L377" title="All 2 branches missed.">                        if (comparator.compare(nextNoTimestamp, nextWithTimestamp) &gt;= 0) {</span>
+<span class="nc" id="L378">                            next = KeyValue.pair(new Bytes(nextNoTimestamp), convertToTimestampedFormat(iterNoTimestamp.value()));</span>
+<span class="nc" id="L379">                            nextNoTimestamp = null;</span>
+<span class="nc" id="L380">                            iterNoTimestamp.prev();</span>
+                        } else {
+<span class="nc" id="L382">                            next = KeyValue.pair(new Bytes(nextWithTimestamp), iterWithTimestamp.value());</span>
+<span class="nc" id="L383">                            nextWithTimestamp = null;</span>
+<span class="nc" id="L384">                            iterWithTimestamp.prev();</span>
+                        }
+                    }
+                }
+            }
+<span class="nc" id="L389">            return next;</span>
+        }
+
+        @Override
+        public synchronized void close() {
+<span class="nc" id="L394">            openIterators.remove(this);</span>
+<span class="nc" id="L395">            iterNoTimestamp.close();</span>
+<span class="nc" id="L396">            iterWithTimestamp.close();</span>
+<span class="nc" id="L397">            open = false;</span>
+<span class="nc" id="L398">        }</span>
+
+        @Override
+        public Bytes peekNextKey() {
+<span class="nc bnc" id="L402" title="All 2 branches missed.">            if (!hasNext()) {</span>
+<span class="nc" id="L403">                throw new NoSuchElementException();</span>
+            }
+<span class="nc" id="L405">            return next.key;</span>
+        }
+    }
+
+    private class RocksDBDualCFRangeIterator extends RocksDBDualCFIterator {
+        // RocksDB's JNI interface does not expose getters/setters that allow the
+        // comparator to be pluggable, and the default is lexicographic, so it's
+        // safe to just force lexicographic comparator here for now.
+<span class="nc" id="L413">        private final Comparator&lt;byte[]&gt; comparator = Bytes.BYTES_LEXICO_COMPARATOR;</span>
+        private final byte[] rawLastKey;
+        private final boolean forward;
+        private final boolean toInclusive;
+
+        RocksDBDualCFRangeIterator(final String storeName,
+                                   final RocksIterator iterWithTimestamp,
+                                   final RocksIterator iterNoTimestamp,
+                                   final Bytes from,
+                                   final Bytes to,
+                                   final boolean forward,
+<span class="nc" id="L424">                                   final boolean toInclusive) {</span>
+<span class="nc" id="L425">            super(storeName, iterWithTimestamp, iterNoTimestamp, forward);</span>
+<span class="nc" id="L426">            this.forward = forward;</span>
+<span class="nc" id="L427">            this.toInclusive = toInclusive;</span>
+<span class="nc bnc" id="L428" title="All 2 branches missed.">            if (forward) {</span>
+<span class="nc" id="L429">                iterWithTimestamp.seek(from.get());</span>
+<span class="nc" id="L430">                iterNoTimestamp.seek(from.get());</span>
+<span class="nc" id="L431">                rawLastKey = to.get();</span>
+<span class="nc bnc" id="L432" title="All 2 branches missed.">                if (rawLastKey == null) {</span>
+<span class="nc" id="L433">                    throw new NullPointerException(&quot;RocksDBDualCFRangeIterator: rawLastKey is null for key &quot; + to);</span>
+                }
+            } else {
+<span class="nc" id="L436">                iterWithTimestamp.seekForPrev(to.get());</span>
+<span class="nc" id="L437">                iterNoTimestamp.seekForPrev(to.get());</span>
+<span class="nc" id="L438">                rawLastKey = from.get();</span>
+<span class="nc bnc" id="L439" title="All 2 branches missed.">                if (rawLastKey == null) {</span>
+<span class="nc" id="L440">                    throw new NullPointerException(&quot;RocksDBDualCFRangeIterator: rawLastKey is null for key &quot; + from);</span>
+                }
+            }
+<span class="nc" id="L443">        }</span>
+
+        @Override
+        public KeyValue&lt;Bytes, byte[]&gt; makeNext() {
+<span class="nc" id="L447">            final KeyValue&lt;Bytes, byte[]&gt; next = super.makeNext();</span>
+
+<span class="nc bnc" id="L449" title="All 2 branches missed.">            if (next == null) {</span>
+<span class="nc" id="L450">                return allDone();</span>
+            } else {
+<span class="nc bnc" id="L452" title="All 2 branches missed.">                if (forward) {</span>
+
+<span class="nc bnc" id="L454" title="All 2 branches missed.">                    if (comparator.compare(next.key.get(), rawLastKey) &lt; 0) {</span>
+<span class="nc" id="L455">                        return next;</span>
+<span class="nc bnc" id="L456" title="All 2 branches missed.">                    } else if (comparator.compare(next.key.get(), rawLastKey) == 0) {</span>
+<span class="nc bnc" id="L457" title="All 2 branches missed.">                        return toInclusive ? next : allDone();</span>
+                    } else {
+<span class="nc" id="L459">                        return allDone();</span>
+                    }
+                } else {
+<span class="nc bnc" id="L462" title="All 2 branches missed.">                    if (comparator.compare(next.key.get(), rawLastKey) &gt;= 0) {</span>
+<span class="nc" id="L463">                        return next;</span>
+                    } else {
+<span class="nc" id="L465">                        return allDone();</span>
+                    }
+                }
+            }
+        }
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

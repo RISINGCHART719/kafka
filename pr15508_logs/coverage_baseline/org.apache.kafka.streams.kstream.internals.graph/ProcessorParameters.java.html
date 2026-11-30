@@ -1,0 +1,98 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>ProcessorParameters.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">streams</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.streams.kstream.internals.graph</a> &gt; <span class="el_source">ProcessorParameters.java</span></div><h1>ProcessorParameters.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.kafka.streams.kstream.internals.graph;
+
+import org.apache.kafka.streams.kstream.internals.KTableKTableJoinMerger;
+import org.apache.kafka.streams.kstream.internals.KTableProcessorSupplier;
+import org.apache.kafka.streams.kstream.internals.KTableSource;
+import org.apache.kafka.streams.processor.api.ProcessorSupplier;
+import org.apache.kafka.streams.processor.internals.ProcessorAdapter;
+
+/**
+ * Class used to represent a {@link ProcessorSupplier} and the name
+ * used to register it with the {@link org.apache.kafka.streams.processor.internals.InternalTopologyBuilder}
+ *
+ * Used by the Join nodes as there are several parameters, this abstraction helps
+ * keep the number of arguments more reasonable.
+ */
+public class ProcessorParameters&lt;KIn, VIn, KOut, VOut&gt; {
+
+    // During the transition to KIP-478, we capture arguments passed from the old API to simplify
+    // the performance of casts that we still need to perform. This will eventually be removed.
+    @SuppressWarnings(&quot;deprecation&quot;) // Old PAPI. Needs to be migrated.
+    private final org.apache.kafka.streams.processor.ProcessorSupplier&lt;KIn, VIn&gt; oldProcessorSupplier;
+    private final ProcessorSupplier&lt;KIn, VIn, KOut, VOut&gt; processorSupplier;
+    private final String processorName;
+
+    @SuppressWarnings(&quot;deprecation&quot;) // Old PAPI compatibility.
+    public ProcessorParameters(final org.apache.kafka.streams.processor.ProcessorSupplier&lt;KIn, VIn&gt; processorSupplier,
+<span class="fc" id="L44">                               final String processorName) {</span>
+<span class="fc" id="L45">        oldProcessorSupplier = processorSupplier;</span>
+<span class="fc" id="L46">        this.processorSupplier = () -&gt; ProcessorAdapter.adapt(processorSupplier.get());</span>
+<span class="fc" id="L47">        this.processorName = processorName;</span>
+<span class="fc" id="L48">    }</span>
+
+    public ProcessorParameters(final ProcessorSupplier&lt;KIn, VIn, KOut, VOut&gt; processorSupplier,
+<span class="fc" id="L51">                               final String processorName) {</span>
+<span class="fc" id="L52">        oldProcessorSupplier = null;</span>
+<span class="fc" id="L53">        this.processorSupplier = processorSupplier;</span>
+<span class="fc" id="L54">        this.processorName = processorName;</span>
+<span class="fc" id="L55">    }</span>
+
+    public ProcessorSupplier&lt;KIn, VIn, KOut, VOut&gt; processorSupplier() {
+<span class="fc" id="L58">        return processorSupplier;</span>
+    }
+
+    @SuppressWarnings(&quot;deprecation&quot;) // Old PAPI. Needs to be migrated.
+    public org.apache.kafka.streams.processor.ProcessorSupplier&lt;KIn, VIn&gt; oldProcessorSupplier() {
+<span class="fc" id="L63">        return oldProcessorSupplier;</span>
+    }
+
+    KTableSource&lt;KIn, VIn&gt; kTableSourceSupplier() {
+        // This cast always works because KTableSource hasn't been converted yet.
+<span class="fc bfc" id="L68" title="All 2 branches covered.">        return oldProcessorSupplier == null</span>
+<span class="fc" id="L69">            ? null</span>
+<span class="pc bpc" id="L70" title="1 of 2 branches missed.">            : !(oldProcessorSupplier instanceof KTableSource)</span>
+<span class="nc" id="L71">              ? null</span>
+<span class="fc" id="L72">              : (KTableSource&lt;KIn, VIn&gt;) oldProcessorSupplier;</span>
+    }
+
+    @SuppressWarnings(&quot;unchecked&quot;)
+    &lt;VR&gt; KTableProcessorSupplier&lt;KIn, VIn, VR&gt; kTableProcessorSupplier() {
+        // This cast always works because KTableProcessorSupplier hasn't been converted yet.
+<span class="fc" id="L78">        return (KTableProcessorSupplier&lt;KIn, VIn, VR&gt;) oldProcessorSupplier;</span>
+    }
+
+    @SuppressWarnings(&quot;unchecked&quot;)
+    KTableKTableJoinMerger&lt;KIn, VIn&gt; kTableKTableJoinMergerProcessorSupplier() {
+<span class="fc" id="L83">        return (KTableKTableJoinMerger&lt;KIn, VIn&gt;) oldProcessorSupplier;</span>
+    }
+
+    public String processorName() {
+<span class="fc" id="L87">        return processorName;</span>
+    }
+
+    @Override
+    public String toString() {
+<span class="nc" id="L92">        return &quot;ProcessorParameters{&quot; +</span>
+<span class="nc" id="L93">            &quot;processor class=&quot; + processorSupplier.get().getClass() +</span>
+            &quot;, processor name='&quot; + processorName + '\'' +
+            '}';
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

@@ -1,0 +1,240 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>WindowKeySchema.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">streams</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.streams.state.internals</a> &gt; <span class="el_source">WindowKeySchema.java</span></div><h1>WindowKeySchema.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.streams.state.internals;
+
+import org.apache.kafka.common.serialization.Deserializer;
+import org.apache.kafka.common.serialization.Serializer;
+import org.apache.kafka.common.utils.Bytes;
+import org.apache.kafka.streams.kstream.Window;
+import org.apache.kafka.streams.kstream.Windowed;
+import org.apache.kafka.streams.kstream.internals.TimeWindow;
+import org.apache.kafka.streams.state.StateSerdes;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.nio.ByteBuffer;
+import java.util.List;
+
+<span class="fc" id="L32">public class WindowKeySchema implements RocksDBSegmentedBytesStore.KeySchema {</span>
+
+<span class="fc" id="L34">    private static final Logger LOG = LoggerFactory.getLogger(WindowKeySchema.class);</span>
+
+    private static final int SEQNUM_SIZE = 4;
+    private static final int TIMESTAMP_SIZE = 8;
+    private static final int SUFFIX_SIZE = TIMESTAMP_SIZE + SEQNUM_SIZE;
+<span class="fc" id="L39">    private static final byte[] MIN_SUFFIX = new byte[SUFFIX_SIZE];</span>
+
+    @Override
+    public Bytes upperRange(final Bytes key, final long to) {
+<span class="fc" id="L43">        final byte[] maxSuffix = ByteBuffer.allocate(SUFFIX_SIZE)</span>
+<span class="fc" id="L44">            .putLong(to)</span>
+<span class="fc" id="L45">            .putInt(Integer.MAX_VALUE)</span>
+<span class="fc" id="L46">            .array();</span>
+
+<span class="fc" id="L48">        return OrderedBytes.upperRange(key, maxSuffix);</span>
+    }
+
+    @Override
+    public Bytes lowerRange(final Bytes key, final long from) {
+<span class="fc" id="L53">        return OrderedBytes.lowerRange(key, MIN_SUFFIX);</span>
+    }
+
+    @Override
+    public Bytes lowerRangeFixedSize(final Bytes key, final long from) {
+<span class="fc" id="L58">        return WindowKeySchema.toStoreKeyBinary(key, Math.max(0, from), 0);</span>
+    }
+
+    @Override
+    public Bytes upperRangeFixedSize(final Bytes key, final long to) {
+<span class="fc" id="L63">        return WindowKeySchema.toStoreKeyBinary(key, to, Integer.MAX_VALUE);</span>
+    }
+
+    @Override
+    public long segmentTimestamp(final Bytes key) {
+<span class="fc" id="L68">        return WindowKeySchema.extractStoreTimestamp(key.get());</span>
+    }
+
+    @Override
+    public HasNextCondition hasNextCondition(final Bytes binaryKeyFrom,
+                                             final Bytes binaryKeyTo,
+                                             final long from,
+                                             final long to) {
+<span class="fc" id="L76">        return iterator -&gt; {</span>
+<span class="fc bfc" id="L77" title="All 2 branches covered.">            while (iterator.hasNext()) {</span>
+<span class="fc" id="L78">                final Bytes bytes = iterator.peekNextKey();</span>
+<span class="fc" id="L79">                final Bytes keyBytes = Bytes.wrap(WindowKeySchema.extractStoreKeyBytes(bytes.get()));</span>
+<span class="fc" id="L80">                final long time = WindowKeySchema.extractStoreTimestamp(bytes.get());</span>
+<span class="fc bfc" id="L81" title="All 6 branches covered.">                if ((binaryKeyFrom == null || keyBytes.compareTo(binaryKeyFrom) &gt;= 0)</span>
+<span class="fc bfc" id="L82" title="All 6 branches covered.">                    &amp;&amp; (binaryKeyTo == null || keyBytes.compareTo(binaryKeyTo) &lt;= 0)</span>
+                    &amp;&amp; time &gt;= from
+                    &amp;&amp; time &lt;= to) {
+<span class="fc" id="L85">                    return true;</span>
+                }
+<span class="fc" id="L87">                iterator.next();</span>
+<span class="fc" id="L88">            }</span>
+<span class="fc" id="L89">            return false;</span>
+        };
+    }
+
+    @Override
+    public &lt;S extends Segment&gt; List&lt;S&gt; segmentsToSearch(final Segments&lt;S&gt; segments,
+                                                        final long from,
+                                                        final long to,
+                                                        final boolean forward) {
+<span class="fc" id="L98">        return segments.segments(from, to, forward);</span>
+    }
+
+    /**
+     * Safely construct a time window of the given size,
+     * taking care of bounding endMs to Long.MAX_VALUE if necessary
+     */
+    static TimeWindow timeWindowForSize(final long startMs,
+                                        final long windowSize) {
+<span class="fc" id="L107">        long endMs = startMs + windowSize;</span>
+
+<span class="fc bfc" id="L109" title="All 2 branches covered.">        if (endMs &lt; 0) {</span>
+<span class="fc" id="L110">            LOG.warn(&quot;Warning: window end time was truncated to Long.MAX&quot;);</span>
+<span class="fc" id="L111">            endMs = Long.MAX_VALUE;</span>
+        }
+<span class="fc" id="L113">        return new TimeWindow(startMs, endMs);</span>
+    }
+
+    // for pipe serdes
+
+    public static &lt;K&gt; byte[] toBinary(final Windowed&lt;K&gt; timeKey,
+                                      final Serializer&lt;K&gt; serializer,
+                                      final String topic) {
+<span class="fc" id="L121">        final byte[] bytes = serializer.serialize(topic, timeKey.key());</span>
+<span class="fc" id="L122">        final ByteBuffer buf = ByteBuffer.allocate(bytes.length + TIMESTAMP_SIZE);</span>
+<span class="fc" id="L123">        buf.put(bytes);</span>
+<span class="fc" id="L124">        buf.putLong(timeKey.window().start());</span>
+
+<span class="fc" id="L126">        return buf.array();</span>
+    }
+
+    public static &lt;K&gt; Windowed&lt;K&gt; from(final byte[] binaryKey,
+                                       final long windowSize,
+                                       final Deserializer&lt;K&gt; deserializer,
+                                       final String topic) {
+<span class="fc" id="L133">        final byte[] bytes = new byte[binaryKey.length - TIMESTAMP_SIZE];</span>
+<span class="fc" id="L134">        System.arraycopy(binaryKey, 0, bytes, 0, bytes.length);</span>
+<span class="fc" id="L135">        final K key = deserializer.deserialize(topic, bytes);</span>
+<span class="fc" id="L136">        final Window window = extractWindow(binaryKey, windowSize);</span>
+<span class="fc" id="L137">        return new Windowed&lt;&gt;(key, window);</span>
+    }
+
+    private static Window extractWindow(final byte[] binaryKey,
+                                        final long windowSize) {
+<span class="fc" id="L142">        final ByteBuffer buffer = ByteBuffer.wrap(binaryKey);</span>
+<span class="fc" id="L143">        final long start = buffer.getLong(binaryKey.length - TIMESTAMP_SIZE);</span>
+<span class="fc" id="L144">        return timeWindowForSize(start, windowSize);</span>
+    }
+
+    // for store serdes
+
+    public static Bytes toStoreKeyBinary(final Bytes key,
+                                         final long timestamp,
+                                         final int seqnum) {
+<span class="fc" id="L152">        final byte[] serializedKey = key.get();</span>
+<span class="fc" id="L153">        return toStoreKeyBinary(serializedKey, timestamp, seqnum);</span>
+    }
+
+    public static &lt;K&gt; Bytes toStoreKeyBinary(final K key,
+                                             final long timestamp,
+                                             final int seqnum,
+                                             final StateSerdes&lt;K, ?&gt; serdes) {
+<span class="nc" id="L160">        final byte[] serializedKey = serdes.rawKey(key);</span>
+<span class="nc" id="L161">        return toStoreKeyBinary(serializedKey, timestamp, seqnum);</span>
+    }
+
+    public static Bytes toStoreKeyBinary(final Windowed&lt;Bytes&gt; timeKey,
+                                         final int seqnum) {
+<span class="nc" id="L166">        final byte[] bytes = timeKey.key().get();</span>
+<span class="nc" id="L167">        return toStoreKeyBinary(bytes, timeKey.window().start(), seqnum);</span>
+    }
+
+    public static &lt;K&gt; Bytes toStoreKeyBinary(final Windowed&lt;K&gt; timeKey,
+                                             final int seqnum,
+                                             final StateSerdes&lt;K, ?&gt; serdes) {
+<span class="fc" id="L173">        final byte[] serializedKey = serdes.rawKey(timeKey.key());</span>
+<span class="fc" id="L174">        return toStoreKeyBinary(serializedKey, timeKey.window().start(), seqnum);</span>
+    }
+
+    // package private for testing
+    static Bytes toStoreKeyBinary(final byte[] serializedKey,
+                                  final long timestamp,
+                                  final int seqnum) {
+<span class="fc" id="L181">        final ByteBuffer buf = ByteBuffer.allocate(serializedKey.length + TIMESTAMP_SIZE + SEQNUM_SIZE);</span>
+<span class="fc" id="L182">        buf.put(serializedKey);</span>
+<span class="fc" id="L183">        buf.putLong(timestamp);</span>
+<span class="fc" id="L184">        buf.putInt(seqnum);</span>
+
+<span class="fc" id="L186">        return Bytes.wrap(buf.array());</span>
+    }
+
+    static byte[] extractStoreKeyBytes(final byte[] binaryKey) {
+<span class="fc" id="L190">        final byte[] bytes = new byte[binaryKey.length - TIMESTAMP_SIZE - SEQNUM_SIZE];</span>
+<span class="fc" id="L191">        System.arraycopy(binaryKey, 0, bytes, 0, bytes.length);</span>
+<span class="fc" id="L192">        return bytes;</span>
+    }
+
+    static &lt;K&gt; K extractStoreKey(final byte[] binaryKey,
+                                 final StateSerdes&lt;K, ?&gt; serdes) {
+<span class="fc" id="L197">        final byte[] bytes = new byte[binaryKey.length - TIMESTAMP_SIZE - SEQNUM_SIZE];</span>
+<span class="fc" id="L198">        System.arraycopy(binaryKey, 0, bytes, 0, bytes.length);</span>
+<span class="fc" id="L199">        return serdes.keyFrom(bytes);</span>
+    }
+
+    static long extractStoreTimestamp(final byte[] binaryKey) {
+<span class="fc" id="L203">        return ByteBuffer.wrap(binaryKey).getLong(binaryKey.length - TIMESTAMP_SIZE - SEQNUM_SIZE);</span>
+    }
+
+    static int extractStoreSequence(final byte[] binaryKey) {
+<span class="nc" id="L207">        return ByteBuffer.wrap(binaryKey).getInt(binaryKey.length - SEQNUM_SIZE);</span>
+    }
+
+    public static &lt;K&gt; Windowed&lt;K&gt; fromStoreKey(final byte[] binaryKey,
+                                               final long windowSize,
+                                               final Deserializer&lt;K&gt; deserializer,
+                                               final String topic) {
+<span class="fc" id="L214">        final K key = deserializer.deserialize(topic, extractStoreKeyBytes(binaryKey));</span>
+<span class="fc" id="L215">        final Window window = extractStoreWindow(binaryKey, windowSize);</span>
+<span class="fc" id="L216">        return new Windowed&lt;&gt;(key, window);</span>
+    }
+
+    public static &lt;K&gt; Windowed&lt;K&gt; fromStoreKey(final Windowed&lt;Bytes&gt; windowedKey,
+                                               final Deserializer&lt;K&gt; deserializer,
+                                               final String topic) {
+<span class="nc" id="L222">        final K key = deserializer.deserialize(topic, windowedKey.key().get());</span>
+<span class="nc" id="L223">        return new Windowed&lt;&gt;(key, windowedKey.window());</span>
+    }
+
+    public static Windowed&lt;Bytes&gt; fromStoreBytesKey(final byte[] binaryKey,
+                                                    final long windowSize) {
+<span class="fc" id="L228">        final Bytes key = Bytes.wrap(extractStoreKeyBytes(binaryKey));</span>
+<span class="fc" id="L229">        final Window window = extractStoreWindow(binaryKey, windowSize);</span>
+<span class="fc" id="L230">        return new Windowed&lt;&gt;(key, window);</span>
+    }
+
+    static Window extractStoreWindow(final byte[] binaryKey,
+                                     final long windowSize) {
+<span class="fc" id="L235">        final ByteBuffer buffer = ByteBuffer.wrap(binaryKey);</span>
+<span class="fc" id="L236">        final long start = buffer.getLong(binaryKey.length - TIMESTAMP_SIZE - SEQNUM_SIZE);</span>
+<span class="fc" id="L237">        return timeWindowForSize(start, windowSize);</span>
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

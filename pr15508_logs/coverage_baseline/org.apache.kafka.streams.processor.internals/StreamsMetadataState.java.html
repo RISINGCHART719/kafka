@@ -1,0 +1,345 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>StreamsMetadataState.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">streams</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.streams.processor.internals</a> &gt; <span class="el_source">StreamsMetadataState.java</span></div><h1>StreamsMetadataState.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.streams.processor.internals;
+
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Stream;
+import org.apache.kafka.common.Cluster;
+import org.apache.kafka.common.PartitionInfo;
+import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.serialization.Serializer;
+import org.apache.kafka.streams.KafkaStreams;
+import org.apache.kafka.streams.KeyQueryMetadata;
+import org.apache.kafka.streams.processor.StateStore;
+import org.apache.kafka.streams.processor.StreamPartitioner;
+import org.apache.kafka.streams.state.HostInfo;
+import org.apache.kafka.streams.StreamsMetadata;
+import org.apache.kafka.streams.state.internals.StreamsMetadataImpl;
+
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+
+
+/**
+ * Provides access to the {@link StreamsMetadata} in a KafkaStreams application. This can be used
+ * to discover the locations of {@link org.apache.kafka.streams.processor.StateStore}s
+ * in a KafkaStreams application
+ */
+public class StreamsMetadataState {
+<span class="fc" id="L49">    public static final HostInfo UNKNOWN_HOST = HostInfo.unavailable();</span>
+    private final InternalTopologyBuilder builder;
+    private final Set&lt;String&gt; globalStores;
+    private final HostInfo thisHost;
+<span class="fc" id="L53">    private List&lt;StreamsMetadata&gt; allMetadata = Collections.emptyList();</span>
+    private Cluster clusterMetadata;
+<span class="fc" id="L55">    private final AtomicReference&lt;StreamsMetadata&gt; localMetadata = new AtomicReference&lt;&gt;(null);</span>
+
+<span class="fc" id="L57">    public StreamsMetadataState(final InternalTopologyBuilder builder, final HostInfo thisHost) {</span>
+<span class="fc" id="L58">        this.builder = builder;</span>
+<span class="fc" id="L59">        this.globalStores = builder.globalStateStores().keySet();</span>
+<span class="fc" id="L60">        this.thisHost = thisHost;</span>
+<span class="fc" id="L61">    }</span>
+
+    @Override
+    public String toString() {
+<span class="nc" id="L65">        return toString(&quot;&quot;);</span>
+    }
+
+    public String toString(final String indent) {
+<span class="nc" id="L69">        final StringBuilder builder = new StringBuilder();</span>
+<span class="nc" id="L70">        builder.append(indent).append(&quot;GlobalMetadata: &quot;).append(allMetadata).append(&quot;\n&quot;);</span>
+<span class="nc" id="L71">        builder.append(indent).append(&quot;GlobalStores: &quot;).append(globalStores).append(&quot;\n&quot;);</span>
+<span class="nc" id="L72">        builder.append(indent).append(&quot;My HostInfo: &quot;).append(thisHost).append(&quot;\n&quot;);</span>
+<span class="nc" id="L73">        builder.append(indent).append(clusterMetadata).append(&quot;\n&quot;);</span>
+
+<span class="nc" id="L75">        return builder.toString();</span>
+    }
+
+    /**
+     * Get the {@link StreamsMetadata}s for the local instance in a {@link KafkaStreams application}
+     *
+     * @return the {@link StreamsMetadata}s for the local instance in a {@link KafkaStreams} application
+     */
+    public StreamsMetadata getLocalMetadata() {
+<span class="nc" id="L84">        return localMetadata.get();</span>
+    }
+
+    /**
+     * Find all of the {@link StreamsMetadata}s in a
+     * {@link KafkaStreams application}
+     *
+     * @return all the {@link StreamsMetadata}s in a {@link KafkaStreams} application
+     */
+    public Collection&lt;StreamsMetadata&gt; getAllMetadata() {
+<span class="nc" id="L94">        return Collections.unmodifiableList(allMetadata);</span>
+    }
+
+    /**
+     * Find all of the {@link StreamsMetadata}s for a given storeName
+     *
+     * @param storeName the storeName to find metadata for
+     * @return A collection of {@link StreamsMetadata} that have the provided storeName
+     */
+    public synchronized Collection&lt;StreamsMetadata&gt; getAllMetadataForStore(final String storeName) {
+<span class="nc" id="L104">        Objects.requireNonNull(storeName, &quot;storeName cannot be null&quot;);</span>
+
+<span class="nc bnc" id="L106" title="All 2 branches missed.">        if (!isInitialized()) {</span>
+<span class="nc" id="L107">            return Collections.emptyList();</span>
+        }
+
+<span class="nc bnc" id="L110" title="All 2 branches missed.">        if (globalStores.contains(storeName)) {</span>
+<span class="nc" id="L111">            return allMetadata;</span>
+        }
+
+<span class="nc" id="L114">        final Collection&lt;String&gt; sourceTopics = builder.sourceTopicsForStore(storeName);</span>
+<span class="nc bnc" id="L115" title="All 2 branches missed.">        if (sourceTopics == null) {</span>
+<span class="nc" id="L116">            return Collections.emptyList();</span>
+        }
+
+<span class="nc" id="L119">        final ArrayList&lt;StreamsMetadata&gt; results = new ArrayList&lt;&gt;();</span>
+<span class="nc bnc" id="L120" title="All 2 branches missed.">        for (final StreamsMetadata metadata : allMetadata) {</span>
+<span class="nc bnc" id="L121" title="All 4 branches missed.">            if (metadata.stateStoreNames().contains(storeName) || metadata.standbyStateStoreNames().contains(storeName)) {</span>
+<span class="nc" id="L122">                results.add(metadata);</span>
+            }
+<span class="nc" id="L124">        }</span>
+<span class="nc" id="L125">        return results;</span>
+    }
+
+    /**
+     * Find the {@link KeyQueryMetadata}s for a given storeName and key. This method will use the
+     * {@link DefaultStreamPartitioner} to locate the store. If a custom partitioner has been used
+     * please use {@link StreamsMetadataState#getKeyQueryMetadataForKey(String, Object, StreamPartitioner)} instead.
+     *
+     * Note: the key may not exist in the {@link org.apache.kafka.streams.processor.StateStore},
+     * this method provides a way of finding which {@link KeyQueryMetadata} it would exist on.
+     *
+     * @param storeName     Name of the store
+     * @param key           Key to use
+     * @param keySerializer Serializer for the key
+     * @param &lt;K&gt;           key type
+     * @return The {@link KeyQueryMetadata} for the storeName and key or {@link KeyQueryMetadata#NOT_AVAILABLE}
+     * if streams is (re-)initializing or {@code null} if the corresponding topic cannot be found,
+     * or null if no matching metadata could be found.
+     */
+    public synchronized &lt;K&gt; KeyQueryMetadata getKeyQueryMetadataForKey(final String storeName,
+                                                                       final K key,
+                                                                       final Serializer&lt;K&gt; keySerializer) {
+<span class="nc" id="L147">        Objects.requireNonNull(keySerializer, &quot;keySerializer can't be null&quot;);</span>
+<span class="nc" id="L148">        return getKeyQueryMetadataForKey(storeName,</span>
+                                         key,
+                                         new DefaultStreamPartitioner&lt;&gt;(keySerializer, clusterMetadata));
+    }
+
+    /**
+     * Find the {@link KeyQueryMetadata}s for a given storeName and key
+     *
+     * Note: the key may not exist in the {@link StateStore},this method provides a way of finding which
+     * {@link StreamsMetadata} it would exist on.
+     *
+     * @param storeName   Name of the store
+     * @param key         Key to use
+     * @param partitioner partitioner to use to find correct partition for key
+     * @param &lt;K&gt;         key type
+     * @return The {@link KeyQueryMetadata} for the storeName and key or {@link KeyQueryMetadata#NOT_AVAILABLE}
+     * if streams is (re-)initializing, or {@code null} if no matching metadata could be found.
+     */
+    public synchronized &lt;K&gt; KeyQueryMetadata getKeyQueryMetadataForKey(final String storeName,
+                                                                       final K key,
+                                                                       final StreamPartitioner&lt;? super K, ?&gt; partitioner) {
+<span class="nc" id="L169">        Objects.requireNonNull(storeName, &quot;storeName can't be null&quot;);</span>
+<span class="nc" id="L170">        Objects.requireNonNull(key, &quot;key can't be null&quot;);</span>
+<span class="nc" id="L171">        Objects.requireNonNull(partitioner, &quot;partitioner can't be null&quot;);</span>
+
+<span class="nc bnc" id="L173" title="All 2 branches missed.">        if (!isInitialized()) {</span>
+<span class="nc" id="L174">            return KeyQueryMetadata.NOT_AVAILABLE;</span>
+        }
+
+<span class="nc bnc" id="L177" title="All 2 branches missed.">        if (globalStores.contains(storeName)) {</span>
+            // global stores are on every node. if we don't have the host info
+            // for this host then just pick the first metadata
+<span class="nc bnc" id="L180" title="All 2 branches missed.">            if (thisHost.equals(UNKNOWN_HOST)) {</span>
+<span class="nc" id="L181">                return new KeyQueryMetadata(allMetadata.get(0).hostInfo(), Collections.emptySet(), -1);</span>
+            }
+<span class="nc" id="L183">            return new KeyQueryMetadata(localMetadata.get().hostInfo(), Collections.emptySet(), -1);</span>
+        }
+
+<span class="nc" id="L186">        final SourceTopicsInfo sourceTopicsInfo = getSourceTopicsInfo(storeName);</span>
+<span class="nc bnc" id="L187" title="All 2 branches missed.">        if (sourceTopicsInfo == null) {</span>
+<span class="nc" id="L188">            return null;</span>
+        }
+<span class="nc" id="L190">        return getKeyQueryMetadataForKey(storeName, key, partitioner, sourceTopicsInfo);</span>
+    }
+
+    /**
+     * Respond to changes to the HostInfo -&gt; TopicPartition mapping. Will rebuild the
+     * metadata
+     *
+     * @param activePartitionHostMap  the current mapping of {@link HostInfo} -&gt; {@link TopicPartition}s for active partitions
+     * @param standbyPartitionHostMap the current mapping of {@link HostInfo} -&gt; {@link TopicPartition}s for standby partitions
+     * @param clusterMetadata         the current clusterMetadata {@link Cluster}
+     */
+    synchronized void onChange(final Map&lt;HostInfo, Set&lt;TopicPartition&gt;&gt; activePartitionHostMap,
+                               final Map&lt;HostInfo, Set&lt;TopicPartition&gt;&gt; standbyPartitionHostMap,
+                               final Cluster clusterMetadata) {
+<span class="fc" id="L204">        this.clusterMetadata = clusterMetadata;</span>
+<span class="fc" id="L205">        rebuildMetadata(activePartitionHostMap, standbyPartitionHostMap);</span>
+<span class="fc" id="L206">    }</span>
+
+    private boolean hasPartitionsForAnyTopics(final List&lt;String&gt; topicNames, final Set&lt;TopicPartition&gt; partitionForHost) {
+<span class="nc bnc" id="L209" title="All 2 branches missed.">        for (final TopicPartition topicPartition : partitionForHost) {</span>
+<span class="nc bnc" id="L210" title="All 2 branches missed.">            if (topicNames.contains(topicPartition.topic())) {</span>
+<span class="nc" id="L211">                return true;</span>
+            }
+<span class="nc" id="L213">        }</span>
+<span class="nc" id="L214">        return false;</span>
+    }
+
+    private Set&lt;String&gt; getStoresOnHost(final Map&lt;String, List&lt;String&gt;&gt; storeToSourceTopics, final Set&lt;TopicPartition&gt; sourceTopicPartitions) {
+<span class="nc" id="L218">        final Set&lt;String&gt; storesOnHost = new HashSet&lt;&gt;();</span>
+<span class="nc bnc" id="L219" title="All 2 branches missed.">        for (final Map.Entry&lt;String, List&lt;String&gt;&gt; storeTopicEntry : storeToSourceTopics.entrySet()) {</span>
+<span class="nc" id="L220">            final List&lt;String&gt; topicsForStore = storeTopicEntry.getValue();</span>
+<span class="nc bnc" id="L221" title="All 2 branches missed.">            if (hasPartitionsForAnyTopics(topicsForStore, sourceTopicPartitions)) {</span>
+<span class="nc" id="L222">                storesOnHost.add(storeTopicEntry.getKey());</span>
+            }
+<span class="nc" id="L224">        }</span>
+<span class="nc" id="L225">        return storesOnHost;</span>
+    }
+
+
+    private void rebuildMetadata(final Map&lt;HostInfo, Set&lt;TopicPartition&gt;&gt; activePartitionHostMap,
+                                 final Map&lt;HostInfo, Set&lt;TopicPartition&gt;&gt; standbyPartitionHostMap) {
+<span class="pc bpc" id="L231" title="2 of 4 branches missed.">        if (activePartitionHostMap.isEmpty() &amp;&amp; standbyPartitionHostMap.isEmpty()) {</span>
+<span class="fc" id="L232">            allMetadata = Collections.emptyList();</span>
+<span class="fc" id="L233">            localMetadata.set(new StreamsMetadataImpl(</span>
+                thisHost,
+<span class="fc" id="L235">                Collections.emptySet(),</span>
+<span class="fc" id="L236">                Collections.emptySet(),</span>
+<span class="fc" id="L237">                Collections.emptySet(),</span>
+<span class="fc" id="L238">                Collections.emptySet()</span>
+            ));
+<span class="fc" id="L240">            return;</span>
+        }
+
+<span class="nc" id="L243">        final List&lt;StreamsMetadata&gt; rebuiltMetadata = new ArrayList&lt;&gt;();</span>
+<span class="nc" id="L244">        final Map&lt;String, List&lt;String&gt;&gt; storeToSourceTopics = builder.stateStoreNameToSourceTopics();</span>
+<span class="nc" id="L245">        Stream.concat(activePartitionHostMap.keySet().stream(), standbyPartitionHostMap.keySet().stream())</span>
+<span class="nc" id="L246">            .distinct()</span>
+<span class="nc" id="L247">            .forEach(hostInfo -&gt; {</span>
+<span class="nc" id="L248">                final Set&lt;TopicPartition&gt; activePartitionsOnHost = new HashSet&lt;&gt;();</span>
+<span class="nc" id="L249">                final Set&lt;String&gt; activeStoresOnHost = new HashSet&lt;&gt;();</span>
+<span class="nc bnc" id="L250" title="All 2 branches missed.">                if (activePartitionHostMap.containsKey(hostInfo)) {</span>
+<span class="nc" id="L251">                    activePartitionsOnHost.addAll(activePartitionHostMap.get(hostInfo));</span>
+<span class="nc" id="L252">                    activeStoresOnHost.addAll(getStoresOnHost(storeToSourceTopics, activePartitionsOnHost));</span>
+                }
+<span class="nc" id="L254">                activeStoresOnHost.addAll(globalStores);</span>
+
+<span class="nc" id="L256">                final Set&lt;TopicPartition&gt; standbyPartitionsOnHost = new HashSet&lt;&gt;();</span>
+<span class="nc" id="L257">                final Set&lt;String&gt; standbyStoresOnHost = new HashSet&lt;&gt;();</span>
+<span class="nc bnc" id="L258" title="All 2 branches missed.">                if (standbyPartitionHostMap.containsKey(hostInfo)) {</span>
+<span class="nc" id="L259">                    standbyPartitionsOnHost.addAll(standbyPartitionHostMap.get(hostInfo));</span>
+<span class="nc" id="L260">                    standbyStoresOnHost.addAll(getStoresOnHost(storeToSourceTopics, standbyPartitionsOnHost));</span>
+                }
+
+<span class="nc" id="L263">                final StreamsMetadata metadata = new StreamsMetadataImpl(</span>
+                    hostInfo,
+                    activeStoresOnHost,
+                    activePartitionsOnHost,
+                    standbyStoresOnHost,
+                    standbyPartitionsOnHost);
+<span class="nc" id="L269">                rebuiltMetadata.add(metadata);</span>
+<span class="nc bnc" id="L270" title="All 2 branches missed.">                if (hostInfo.equals(thisHost)) {</span>
+<span class="nc" id="L271">                    localMetadata.set(metadata);</span>
+                }
+<span class="nc" id="L273">            });</span>
+
+<span class="nc" id="L275">        allMetadata = rebuiltMetadata;</span>
+<span class="nc" id="L276">    }</span>
+
+    private &lt;K&gt; KeyQueryMetadata getKeyQueryMetadataForKey(final String storeName,
+                                                           final K key,
+                                                           final StreamPartitioner&lt;? super K, ?&gt; partitioner,
+                                                           final SourceTopicsInfo sourceTopicsInfo) {
+
+<span class="nc" id="L283">        final Integer partition = partitioner.partition(sourceTopicsInfo.topicWithMostPartitions, key, null, sourceTopicsInfo.maxPartitions);</span>
+<span class="nc" id="L284">        final Set&lt;TopicPartition&gt; matchingPartitions = new HashSet&lt;&gt;();</span>
+<span class="nc bnc" id="L285" title="All 2 branches missed.">        for (final String sourceTopic : sourceTopicsInfo.sourceTopics) {</span>
+<span class="nc" id="L286">            matchingPartitions.add(new TopicPartition(sourceTopic, partition));</span>
+<span class="nc" id="L287">        }</span>
+
+<span class="nc" id="L289">        HostInfo activeHost = UNKNOWN_HOST;</span>
+<span class="nc" id="L290">        final Set&lt;HostInfo&gt; standbyHosts = new HashSet&lt;&gt;();</span>
+<span class="nc bnc" id="L291" title="All 2 branches missed.">        for (final StreamsMetadata streamsMetadata : allMetadata) {</span>
+<span class="nc" id="L292">            final Set&lt;String&gt; activeStateStoreNames = streamsMetadata.stateStoreNames();</span>
+<span class="nc" id="L293">            final Set&lt;TopicPartition&gt; topicPartitions = new HashSet&lt;&gt;(streamsMetadata.topicPartitions());</span>
+<span class="nc" id="L294">            final Set&lt;String&gt; standbyStateStoreNames = streamsMetadata.standbyStateStoreNames();</span>
+<span class="nc" id="L295">            final Set&lt;TopicPartition&gt; standbyTopicPartitions = new HashSet&lt;&gt;(streamsMetadata.standbyTopicPartitions());</span>
+
+<span class="nc" id="L297">            topicPartitions.retainAll(matchingPartitions);</span>
+<span class="nc bnc" id="L298" title="All 4 branches missed.">            if (activeStateStoreNames.contains(storeName) &amp;&amp; !topicPartitions.isEmpty()) {</span>
+<span class="nc" id="L299">                activeHost = streamsMetadata.hostInfo();</span>
+            }
+
+<span class="nc" id="L302">            standbyTopicPartitions.retainAll(matchingPartitions);</span>
+<span class="nc bnc" id="L303" title="All 4 branches missed.">            if (standbyStateStoreNames.contains(storeName) &amp;&amp; !standbyTopicPartitions.isEmpty()) {</span>
+<span class="nc" id="L304">                standbyHosts.add(streamsMetadata.hostInfo());</span>
+            }
+<span class="nc" id="L306">        }</span>
+
+<span class="nc" id="L308">        return new KeyQueryMetadata(activeHost, standbyHosts, partition);</span>
+    }
+
+    private SourceTopicsInfo getSourceTopicsInfo(final String storeName) {
+<span class="nc" id="L312">        final List&lt;String&gt; sourceTopics = new ArrayList&lt;&gt;(builder.sourceTopicsForStore(storeName));</span>
+<span class="nc bnc" id="L313" title="All 2 branches missed.">        if (sourceTopics.isEmpty()) {</span>
+<span class="nc" id="L314">            return null;</span>
+        }
+<span class="nc" id="L316">        return new SourceTopicsInfo(sourceTopics);</span>
+    }
+
+    private boolean isInitialized() {
+
+<span class="nc bnc" id="L321" title="All 6 branches missed.">        return clusterMetadata != null &amp;&amp; !clusterMetadata.topics().isEmpty() &amp;&amp; localMetadata.get() != null;</span>
+    }
+
+    public String getStoreForChangelogTopic(final String topicName) {
+<span class="nc" id="L325">        return builder.getChangelogTopicToStore().get(topicName);</span>
+    }
+
+    private class SourceTopicsInfo {
+        private final List&lt;String&gt; sourceTopics;
+        private int maxPartitions;
+        private String topicWithMostPartitions;
+
+<span class="nc" id="L333">        private SourceTopicsInfo(final List&lt;String&gt; sourceTopics) {</span>
+<span class="nc" id="L334">            this.sourceTopics = sourceTopics;</span>
+<span class="nc bnc" id="L335" title="All 2 branches missed.">            for (final String topic : sourceTopics) {</span>
+<span class="nc" id="L336">                final List&lt;PartitionInfo&gt; partitions = clusterMetadata.partitionsForTopic(topic);</span>
+<span class="nc bnc" id="L337" title="All 2 branches missed.">                if (partitions.size() &gt; maxPartitions) {</span>
+<span class="nc" id="L338">                    maxPartitions = partitions.size();</span>
+<span class="nc" id="L339">                    topicWithMostPartitions = partitions.get(0).topic();</span>
+                }
+<span class="nc" id="L341">            }</span>
+<span class="nc" id="L342">        }</span>
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

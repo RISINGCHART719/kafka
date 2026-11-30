@@ -1,0 +1,112 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>SubscriptionWrapper.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">streams</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.streams.kstream.internals.foreignkeyjoin</a> &gt; <span class="el_source">SubscriptionWrapper.java</span></div><h1>SubscriptionWrapper.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.streams.kstream.internals.foreignkeyjoin;
+
+import org.apache.kafka.common.errors.UnsupportedVersionException;
+
+import java.util.Arrays;
+import java.util.Objects;
+
+
+public class SubscriptionWrapper&lt;K&gt; {
+    static final byte CURRENT_VERSION = 0;
+
+    private final long[] hash;
+    private final Instruction instruction;
+    private final byte version;
+    private final K primaryKey;
+
+<span class="nc" id="L33">    public enum Instruction {</span>
+        //Send nothing. Do not propagate.
+<span class="nc" id="L35">        DELETE_KEY_NO_PROPAGATE((byte) 0x00),</span>
+
+        //Send (k, null)
+<span class="nc" id="L38">        DELETE_KEY_AND_PROPAGATE((byte) 0x01),</span>
+
+        //(changing foreign key, but FK+Val may not exist)
+        //Send (k, fk-val) OR
+        //Send (k, null) if fk-val does not exist
+<span class="nc" id="L43">        PROPAGATE_NULL_IF_NO_FK_VAL_AVAILABLE((byte) 0x02),</span>
+
+        //(first time ever sending key)
+        //Send (k, fk-val) only if fk-val exists.
+<span class="nc" id="L47">        PROPAGATE_ONLY_IF_FK_VAL_AVAILABLE((byte) 0x03);</span>
+
+        private final byte value;
+<span class="nc" id="L50">        Instruction(final byte value) {</span>
+<span class="nc" id="L51">            this.value = value;</span>
+<span class="nc" id="L52">        }</span>
+
+        public byte getValue() {
+<span class="nc" id="L55">            return value;</span>
+        }
+
+        public static Instruction fromValue(final byte value) {
+<span class="nc bnc" id="L59" title="All 2 branches missed.">            for (final Instruction i: values()) {</span>
+<span class="nc bnc" id="L60" title="All 2 branches missed.">                if (i.value == value) {</span>
+<span class="nc" id="L61">                    return i;</span>
+                }
+            }
+<span class="nc" id="L64">            throw new IllegalArgumentException(&quot;Unknown instruction byte value = &quot; + value);</span>
+        }
+    }
+
+    public SubscriptionWrapper(final long[] hash, final Instruction instruction, final K primaryKey) {
+<span class="nc" id="L69">        this(hash, instruction, primaryKey, CURRENT_VERSION);</span>
+<span class="nc" id="L70">    }</span>
+
+<span class="nc" id="L72">    public SubscriptionWrapper(final long[] hash, final Instruction instruction, final K primaryKey, final byte version) {</span>
+<span class="nc" id="L73">        Objects.requireNonNull(instruction, &quot;instruction cannot be null. Required by downstream processor.&quot;);</span>
+<span class="nc" id="L74">        Objects.requireNonNull(primaryKey, &quot;primaryKey cannot be null. Required by downstream processor.&quot;);</span>
+<span class="nc bnc" id="L75" title="All 2 branches missed.">        if (version != CURRENT_VERSION) {</span>
+<span class="nc" id="L76">            throw new UnsupportedVersionException(&quot;SubscriptionWrapper does not support version &quot; + version);</span>
+        }
+
+<span class="nc" id="L79">        this.instruction = instruction;</span>
+<span class="nc" id="L80">        this.hash = hash;</span>
+<span class="nc" id="L81">        this.primaryKey = primaryKey;</span>
+<span class="nc" id="L82">        this.version = version;</span>
+<span class="nc" id="L83">    }</span>
+
+    public Instruction getInstruction() {
+<span class="nc" id="L86">        return instruction;</span>
+    }
+
+    public long[] getHash() {
+<span class="nc" id="L90">        return hash;</span>
+    }
+
+    public K getPrimaryKey() {
+<span class="nc" id="L94">        return primaryKey;</span>
+    }
+
+    public byte getVersion() {
+<span class="nc" id="L98">        return version;</span>
+    }
+
+    @Override
+    public String toString() {
+<span class="nc" id="L103">        return &quot;SubscriptionWrapper{&quot; +</span>
+            &quot;version=&quot; + version +
+            &quot;, primaryKey=&quot; + primaryKey +
+            &quot;, instruction=&quot; + instruction +
+<span class="nc" id="L107">            &quot;, hash=&quot; + Arrays.toString(hash) +</span>
+            '}';
+    }
+}
+
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

@@ -1,0 +1,208 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>StreamStreamJoinNode.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">streams</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.streams.kstream.internals.graph</a> &gt; <span class="el_source">StreamStreamJoinNode.java</span></div><h1>StreamStreamJoinNode.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.kafka.streams.kstream.internals.graph;
+
+import org.apache.kafka.streams.kstream.Joined;
+import org.apache.kafka.streams.kstream.ValueJoinerWithKey;
+import org.apache.kafka.streams.processor.internals.InternalTopologyBuilder;
+import org.apache.kafka.streams.state.StoreBuilder;
+import org.apache.kafka.streams.state.WindowStore;
+import org.apache.kafka.streams.state.internals.KeyAndJoinSide;
+import org.apache.kafka.streams.state.internals.LeftOrRightValue;
+
+import java.util.Optional;
+import java.util.Properties;
+
+/**
+ * Too much information to generalize, so Stream-Stream joins are represented by a specific node.
+ */
+public class StreamStreamJoinNode&lt;K, V1, V2, VR&gt; extends BaseJoinProcessorNode&lt;K, V1, V2, VR&gt; {
+    private final ProcessorParameters&lt;K, V1, ?, ?&gt; thisWindowedStreamProcessorParameters;
+    private final ProcessorParameters&lt;K, V2, ?, ?&gt; otherWindowedStreamProcessorParameters;
+    private final StoreBuilder&lt;WindowStore&lt;K, V1&gt;&gt; thisWindowStoreBuilder;
+    private final StoreBuilder&lt;WindowStore&lt;K, V2&gt;&gt; otherWindowStoreBuilder;
+    private final Optional&lt;StoreBuilder&lt;WindowStore&lt;KeyAndJoinSide&lt;K&gt;, LeftOrRightValue&lt;V1, V2&gt;&gt;&gt;&gt; outerJoinWindowStoreBuilder;
+    private final Joined&lt;K, V1, V2&gt; joined;
+    private final boolean enableSpuriousResultFix;
+
+    private StreamStreamJoinNode(final String nodeName,
+                                 final ValueJoinerWithKey&lt;? super K, ? super V1, ? super V2, ? extends VR&gt; valueJoiner,
+                                 final ProcessorParameters&lt;K, V1, ?, ?&gt; joinThisProcessorParameters,
+                                 final ProcessorParameters&lt;K, V2, ?, ?&gt; joinOtherProcessParameters,
+                                 final ProcessorParameters&lt;K, VR, ?, ?&gt; joinMergeProcessorParameters,
+                                 final ProcessorParameters&lt;K, V1, ?, ?&gt; thisWindowedStreamProcessorParameters,
+                                 final ProcessorParameters&lt;K, V2, ?, ?&gt; otherWindowedStreamProcessorParameters,
+                                 final StoreBuilder&lt;WindowStore&lt;K, V1&gt;&gt; thisWindowStoreBuilder,
+                                 final StoreBuilder&lt;WindowStore&lt;K, V2&gt;&gt; otherWindowStoreBuilder,
+                                 final Optional&lt;StoreBuilder&lt;WindowStore&lt;KeyAndJoinSide&lt;K&gt;, LeftOrRightValue&lt;V1, V2&gt;&gt;&gt;&gt; outerJoinWindowStoreBuilder,
+                                 final Joined&lt;K, V1, V2&gt; joined,
+                                 final boolean enableSpuriousResultFix) {
+
+<span class="nc" id="L56">        super(nodeName,</span>
+              valueJoiner,
+              joinThisProcessorParameters,
+              joinOtherProcessParameters,
+              joinMergeProcessorParameters,
+              null,
+              null);
+
+<span class="nc" id="L64">        this.thisWindowStoreBuilder = thisWindowStoreBuilder;</span>
+<span class="nc" id="L65">        this.otherWindowStoreBuilder = otherWindowStoreBuilder;</span>
+<span class="nc" id="L66">        this.joined = joined;</span>
+<span class="nc" id="L67">        this.thisWindowedStreamProcessorParameters = thisWindowedStreamProcessorParameters;</span>
+<span class="nc" id="L68">        this.otherWindowedStreamProcessorParameters =  otherWindowedStreamProcessorParameters;</span>
+<span class="nc" id="L69">        this.outerJoinWindowStoreBuilder = outerJoinWindowStoreBuilder;</span>
+<span class="nc" id="L70">        this.enableSpuriousResultFix = enableSpuriousResultFix;</span>
+<span class="nc" id="L71">    }</span>
+
+
+    @Override
+    public String toString() {
+<span class="nc" id="L76">        return &quot;StreamStreamJoinNode{&quot; +</span>
+               &quot;thisWindowedStreamProcessorParameters=&quot; + thisWindowedStreamProcessorParameters +
+               &quot;, otherWindowedStreamProcessorParameters=&quot; + otherWindowedStreamProcessorParameters +
+               &quot;, thisWindowStoreBuilder=&quot; + thisWindowStoreBuilder +
+               &quot;, otherWindowStoreBuilder=&quot; + otherWindowStoreBuilder +
+               &quot;, outerJoinWindowStoreBuilder=&quot; + outerJoinWindowStoreBuilder +
+               &quot;, joined=&quot; + joined +
+<span class="nc" id="L83">               &quot;} &quot; + super.toString();</span>
+    }
+
+    @SuppressWarnings(&quot;unchecked&quot;)
+    @Override
+    public void writeToTopology(final InternalTopologyBuilder topologyBuilder, final Properties props) {
+
+<span class="nc" id="L90">        final String thisProcessorName = thisProcessorParameters().processorName();</span>
+<span class="nc" id="L91">        final String otherProcessorName = otherProcessorParameters().processorName();</span>
+<span class="nc" id="L92">        final String thisWindowedStreamProcessorName = thisWindowedStreamProcessorParameters.processorName();</span>
+<span class="nc" id="L93">        final String otherWindowedStreamProcessorName = otherWindowedStreamProcessorParameters.processorName();</span>
+
+<span class="nc" id="L95">        topologyBuilder.addProcessor(thisProcessorName, thisProcessorParameters().processorSupplier(), thisWindowedStreamProcessorName);</span>
+<span class="nc" id="L96">        topologyBuilder.addProcessor(otherProcessorName, otherProcessorParameters().processorSupplier(), otherWindowedStreamProcessorName);</span>
+<span class="nc" id="L97">        topologyBuilder.addProcessor(mergeProcessorParameters().processorName(), mergeProcessorParameters().processorSupplier(), thisProcessorName, otherProcessorName);</span>
+<span class="nc" id="L98">        topologyBuilder.addStateStore(thisWindowStoreBuilder, thisWindowedStreamProcessorName, otherProcessorName);</span>
+<span class="nc" id="L99">        topologyBuilder.addStateStore(otherWindowStoreBuilder, otherWindowedStreamProcessorName, thisProcessorName);</span>
+
+<span class="nc bnc" id="L101" title="All 2 branches missed.">        if (enableSpuriousResultFix) {</span>
+<span class="nc" id="L102">            outerJoinWindowStoreBuilder.ifPresent(builder -&gt; topologyBuilder.addStateStore(builder, thisProcessorName, otherProcessorName));</span>
+        }
+<span class="nc" id="L104">    }</span>
+
+    public static &lt;K, V1, V2, VR&gt; StreamStreamJoinNodeBuilder&lt;K, V1, V2, VR&gt; streamStreamJoinNodeBuilder() {
+<span class="nc" id="L107">        return new StreamStreamJoinNodeBuilder&lt;&gt;();</span>
+    }
+
+    public static final class StreamStreamJoinNodeBuilder&lt;K, V1, V2, VR&gt; {
+
+        private String nodeName;
+        private ValueJoinerWithKey&lt;? super K, ? super V1, ? super V2, ? extends VR&gt; valueJoiner;
+        private ProcessorParameters&lt;K, V1, ?, ?&gt; joinThisProcessorParameters;
+        private ProcessorParameters&lt;K, V2, ?, ?&gt; joinOtherProcessorParameters;
+        private ProcessorParameters&lt;K, VR, ?, ?&gt; joinMergeProcessorParameters;
+        private ProcessorParameters&lt;K, V1, ?, ?&gt; thisWindowedStreamProcessorParameters;
+        private ProcessorParameters&lt;K, V2, ?, ?&gt; otherWindowedStreamProcessorParameters;
+        private StoreBuilder&lt;WindowStore&lt;K, V1&gt;&gt; thisWindowStoreBuilder;
+        private StoreBuilder&lt;WindowStore&lt;K, V2&gt;&gt; otherWindowStoreBuilder;
+        private Optional&lt;StoreBuilder&lt;WindowStore&lt;KeyAndJoinSide&lt;K&gt;, LeftOrRightValue&lt;V1, V2&gt;&gt;&gt;&gt; outerJoinWindowStoreBuilder;
+        private Joined&lt;K, V1, V2&gt; joined;
+<span class="nc" id="L123">        private boolean enableSpuriousResultFix = false;</span>
+
+<span class="nc" id="L125">        private StreamStreamJoinNodeBuilder() {</span>
+<span class="nc" id="L126">        }</span>
+
+        public StreamStreamJoinNodeBuilder&lt;K, V1, V2, VR&gt; withValueJoiner(final ValueJoinerWithKey&lt;? super K, ? super V1, ? super V2, ? extends VR&gt; valueJoiner) {
+<span class="nc" id="L129">            this.valueJoiner = valueJoiner;</span>
+<span class="nc" id="L130">            return this;</span>
+        }
+
+        public StreamStreamJoinNodeBuilder&lt;K, V1, V2, VR&gt; withJoinThisProcessorParameters(final ProcessorParameters&lt;K, V1, ?, ?&gt; joinThisProcessorParameters) {
+<span class="nc" id="L134">            this.joinThisProcessorParameters = joinThisProcessorParameters;</span>
+<span class="nc" id="L135">            return this;</span>
+        }
+
+        public StreamStreamJoinNodeBuilder&lt;K, V1, V2, VR&gt; withNodeName(final String nodeName) {
+<span class="nc" id="L139">            this.nodeName = nodeName;</span>
+<span class="nc" id="L140">            return this;</span>
+        }
+
+        public StreamStreamJoinNodeBuilder&lt;K, V1, V2, VR&gt; withJoinOtherProcessorParameters(final ProcessorParameters&lt;K, V2, ?, ?&gt; joinOtherProcessParameters) {
+<span class="nc" id="L144">            this.joinOtherProcessorParameters = joinOtherProcessParameters;</span>
+<span class="nc" id="L145">            return this;</span>
+        }
+
+        public StreamStreamJoinNodeBuilder&lt;K, V1, V2, VR&gt; withJoinMergeProcessorParameters(final ProcessorParameters&lt;K, VR, ?, ?&gt; joinMergeProcessorParameters) {
+<span class="nc" id="L149">            this.joinMergeProcessorParameters = joinMergeProcessorParameters;</span>
+<span class="nc" id="L150">            return this;</span>
+        }
+
+        public StreamStreamJoinNodeBuilder&lt;K, V1, V2, VR&gt; withThisWindowedStreamProcessorParameters(final ProcessorParameters&lt;K, V1, ?, ?&gt; thisWindowedStreamProcessorParameters) {
+<span class="nc" id="L154">            this.thisWindowedStreamProcessorParameters = thisWindowedStreamProcessorParameters;</span>
+<span class="nc" id="L155">            return this;</span>
+        }
+
+        public StreamStreamJoinNodeBuilder&lt;K, V1, V2, VR&gt; withOtherWindowedStreamProcessorParameters(
+            final ProcessorParameters&lt;K, V2, ?, ?&gt; otherWindowedStreamProcessorParameters) {
+<span class="nc" id="L160">            this.otherWindowedStreamProcessorParameters = otherWindowedStreamProcessorParameters;</span>
+<span class="nc" id="L161">            return this;</span>
+        }
+
+        public StreamStreamJoinNodeBuilder&lt;K, V1, V2, VR&gt; withThisWindowStoreBuilder(final StoreBuilder&lt;WindowStore&lt;K, V1&gt;&gt; thisWindowStoreBuilder) {
+<span class="nc" id="L165">            this.thisWindowStoreBuilder = thisWindowStoreBuilder;</span>
+<span class="nc" id="L166">            return this;</span>
+        }
+
+        public StreamStreamJoinNodeBuilder&lt;K, V1, V2, VR&gt; withOtherWindowStoreBuilder(final StoreBuilder&lt;WindowStore&lt;K, V2&gt;&gt; otherWindowStoreBuilder) {
+<span class="nc" id="L170">            this.otherWindowStoreBuilder = otherWindowStoreBuilder;</span>
+<span class="nc" id="L171">            return this;</span>
+        }
+
+        public StreamStreamJoinNodeBuilder&lt;K, V1, V2, VR&gt; withOuterJoinWindowStoreBuilder(final Optional&lt;StoreBuilder&lt;WindowStore&lt;KeyAndJoinSide&lt;K&gt;, LeftOrRightValue&lt;V1, V2&gt;&gt;&gt;&gt; outerJoinWindowStoreBuilder) {
+<span class="nc" id="L175">            this.outerJoinWindowStoreBuilder = outerJoinWindowStoreBuilder;</span>
+<span class="nc" id="L176">            return this;</span>
+        }
+
+        public StreamStreamJoinNodeBuilder&lt;K, V1, V2, VR&gt; withJoined(final Joined&lt;K, V1, V2&gt; joined) {
+<span class="nc" id="L180">            this.joined = joined;</span>
+<span class="nc" id="L181">            return this;</span>
+        }
+
+        public StreamStreamJoinNodeBuilder&lt;K, V1, V2, VR&gt; withSpuriousResultFixEnabled() {
+<span class="nc" id="L185">            this.enableSpuriousResultFix = true;</span>
+<span class="nc" id="L186">            return this;</span>
+        }
+
+        public StreamStreamJoinNode&lt;K, V1, V2, VR&gt; build() {
+
+<span class="nc" id="L191">            return new StreamStreamJoinNode&lt;&gt;(nodeName,</span>
+                                              valueJoiner,
+                                              joinThisProcessorParameters,
+                                              joinOtherProcessorParameters,
+                                              joinMergeProcessorParameters,
+                                              thisWindowedStreamProcessorParameters,
+                                              otherWindowedStreamProcessorParameters,
+                                              thisWindowStoreBuilder,
+                                              otherWindowStoreBuilder,
+                                              outerJoinWindowStoreBuilder,
+                                              joined,
+                                              enableSpuriousResultFix);
+
+
+        }
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

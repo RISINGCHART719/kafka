@@ -1,0 +1,197 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>ProcessorNode.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">streams</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.streams.processor.internals</a> &gt; <span class="el_source">ProcessorNode.java</span></div><h1>ProcessorNode.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.streams.processor.internals;
+
+import org.apache.kafka.common.utils.SystemTime;
+import org.apache.kafka.common.utils.Time;
+import org.apache.kafka.streams.errors.StreamsException;
+import org.apache.kafka.streams.processor.Punctuator;
+import org.apache.kafka.streams.processor.api.Processor;
+import org.apache.kafka.streams.processor.api.Record;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+public class ProcessorNode&lt;KIn, VIn, KOut, VOut&gt; {
+
+    private final List&lt;ProcessorNode&lt;KOut, VOut, ?, ?&gt;&gt; children;
+    private final Map&lt;String, ProcessorNode&lt;KOut, VOut, ?, ?&gt;&gt; childByName;
+
+    private final Processor&lt;KIn, VIn, KOut, VOut&gt; processor;
+    private final String name;
+    private final Time time;
+
+    public final Set&lt;String&gt; stateStores;
+
+    private InternalProcessorContext internalProcessorContext;
+    private String threadId;
+
+<span class="fc" id="L46">    private boolean closed = true;</span>
+
+    public ProcessorNode(final String name) {
+<span class="fc" id="L49">        this(name, (Processor&lt;KIn, VIn, KOut, VOut&gt;) null, null);</span>
+<span class="fc" id="L50">    }</span>
+
+    public ProcessorNode(final String name,
+                         final Processor&lt;KIn, VIn, KOut, VOut&gt; processor,
+<span class="fc" id="L54">                         final Set&lt;String&gt; stateStores) {</span>
+
+<span class="fc" id="L56">        this.name = name;</span>
+<span class="fc" id="L57">        this.processor = processor;</span>
+<span class="fc" id="L58">        this.children = new ArrayList&lt;&gt;();</span>
+<span class="fc" id="L59">        this.childByName = new HashMap&lt;&gt;();</span>
+<span class="fc" id="L60">        this.stateStores = stateStores;</span>
+<span class="fc" id="L61">        this.time = new SystemTime();</span>
+<span class="fc" id="L62">    }</span>
+
+    public ProcessorNode(final String name,
+                         @SuppressWarnings(&quot;deprecation&quot;) final org.apache.kafka.streams.processor.Processor&lt;KIn, VIn&gt; processor,
+<span class="fc" id="L66">                         final Set&lt;String&gt; stateStores) {</span>
+
+<span class="fc" id="L68">        this.name = name;</span>
+<span class="fc" id="L69">        this.processor = ProcessorAdapter.adapt(processor);</span>
+<span class="fc" id="L70">        this.children = new ArrayList&lt;&gt;();</span>
+<span class="fc" id="L71">        this.childByName = new HashMap&lt;&gt;();</span>
+<span class="fc" id="L72">        this.stateStores = stateStores;</span>
+<span class="fc" id="L73">        this.time = new SystemTime();</span>
+<span class="fc" id="L74">    }</span>
+
+    public final String name() {
+<span class="fc" id="L77">        return name;</span>
+    }
+
+    public final Processor&lt;KIn, VIn, KOut, VOut&gt; processor() {
+<span class="nc" id="L81">        return processor;</span>
+    }
+
+    public List&lt;ProcessorNode&lt;KOut, VOut, ?, ?&gt;&gt; children() {
+<span class="fc" id="L85">        return children;</span>
+    }
+
+    ProcessorNode&lt;KOut, VOut, ?, ?&gt; getChild(final String childName) {
+<span class="fc" id="L89">        return childByName.get(childName);</span>
+    }
+
+    public void addChild(final ProcessorNode&lt;KOut, VOut, ?, ?&gt; child) {
+<span class="fc" id="L93">        children.add(child);</span>
+<span class="fc" id="L94">        childByName.put(child.name, child);</span>
+<span class="fc" id="L95">    }</span>
+
+    public void init(final InternalProcessorContext&lt;KOut, VOut&gt; context) {
+<span class="pc bpc" id="L98" title="1 of 2 branches missed.">        if (!closed)</span>
+<span class="nc" id="L99">            throw new IllegalStateException(&quot;The processor is not closed&quot;);</span>
+
+        try {
+<span class="fc" id="L102">            threadId = Thread.currentThread().getName();</span>
+<span class="fc" id="L103">            internalProcessorContext = context;</span>
+<span class="fc bfc" id="L104" title="All 2 branches covered.">            if (processor != null) {</span>
+<span class="fc" id="L105">                processor.init(context);</span>
+            }
+<span class="fc" id="L107">        } catch (final Exception e) {</span>
+<span class="fc" id="L108">            throw new StreamsException(String.format(&quot;failed to initialize processor %s&quot;, name), e);</span>
+<span class="fc" id="L109">        }</span>
+
+        // revived tasks could re-initialize the topology,
+        // in which case we should reset the flag
+<span class="fc" id="L113">        closed = false;</span>
+<span class="fc" id="L114">    }</span>
+
+    public void close() {
+<span class="fc" id="L117">        throwIfClosed();</span>
+
+        try {
+<span class="fc bfc" id="L120" title="All 2 branches covered.">            if (processor != null) {</span>
+<span class="fc" id="L121">                processor.close();</span>
+            }
+<span class="fc" id="L123">            internalProcessorContext.metrics().removeAllNodeLevelSensors(</span>
+                threadId,
+<span class="fc" id="L125">                internalProcessorContext.taskId().toString(),</span>
+                name
+            );
+<span class="nc" id="L128">        } catch (final Exception e) {</span>
+<span class="nc" id="L129">            throw new StreamsException(String.format(&quot;failed to close processor %s&quot;, name), e);</span>
+<span class="fc" id="L130">        }</span>
+
+<span class="fc" id="L132">        closed = true;</span>
+<span class="fc" id="L133">    }</span>
+
+    protected void throwIfClosed() {
+<span class="pc bpc" id="L136" title="1 of 2 branches missed.">        if (closed) {</span>
+<span class="nc" id="L137">            throw new IllegalStateException(&quot;The processor is already closed&quot;);</span>
+        }
+<span class="fc" id="L139">    }</span>
+
+
+    public void process(final Record&lt;KIn, VIn&gt; record) {
+<span class="fc" id="L143">        throwIfClosed();</span>
+
+        try {
+<span class="fc" id="L146">            processor.process(record);</span>
+<span class="fc" id="L147">        } catch (final ClassCastException e) {</span>
+<span class="pc bpc" id="L148" title="1 of 2 branches missed.">            final String keyClass = record.key() == null ? &quot;unknown because key is null&quot; : record.key().getClass().getName();</span>
+<span class="pc bpc" id="L149" title="1 of 2 branches missed.">            final String valueClass = record.value() == null ? &quot;unknown because value is null&quot; : record.value().getClass().getName();</span>
+<span class="fc" id="L150">            throw new StreamsException(String.format(&quot;ClassCastException invoking Processor. Do the Processor's &quot;</span>
+                    + &quot;input types match the deserialized types? Check the Serde setup and change the default Serdes in &quot;
+                    + &quot;StreamConfig or provide correct Serdes via method parameters. Make sure the Processor can accept &quot;
+                    + &quot;the deserialized input of type key: %s, and value: %s.%n&quot;
+                    + &quot;Note that although incorrect Serdes are a common cause of error, the cast exception might have &quot;
+                    + &quot;another cause (in user code, for example). For example, if a processor wires in a store, but casts &quot;
+                    + &quot;the generics incorrectly, a class cast exception could be raised during processing, but the &quot;
+                    + &quot;cause would not be wrong Serdes.&quot;,
+                    keyClass,
+                    valueClass),
+                e);
+<span class="fc" id="L161">        }</span>
+<span class="fc" id="L162">    }</span>
+
+    public void punctuate(final long timestamp, final Punctuator punctuator) {
+<span class="nc" id="L165">        punctuator.punctuate(timestamp);</span>
+<span class="nc" id="L166">    }</span>
+
+    public boolean isTerminalNode() {
+<span class="fc" id="L169">        return children.isEmpty();</span>
+    }
+
+    /**
+     * @return a string representation of this node, useful for debugging.
+     */
+    @Override
+    public String toString() {
+<span class="nc" id="L177">        return toString(&quot;&quot;);</span>
+    }
+
+    /**
+     * @return a string representation of this node starting with the given indent, useful for debugging.
+     */
+    public String toString(final String indent) {
+<span class="nc" id="L184">        final StringBuilder sb = new StringBuilder(indent + name + &quot;:\n&quot;);</span>
+<span class="nc bnc" id="L185" title="All 4 branches missed.">        if (stateStores != null &amp;&amp; !stateStores.isEmpty()) {</span>
+<span class="nc" id="L186">            sb.append(indent).append(&quot;\tstates:\t\t[&quot;);</span>
+<span class="nc bnc" id="L187" title="All 2 branches missed.">            for (final String store : stateStores) {</span>
+<span class="nc" id="L188">                sb.append(store);</span>
+<span class="nc" id="L189">                sb.append(&quot;, &quot;);</span>
+<span class="nc" id="L190">            }</span>
+<span class="nc" id="L191">            sb.setLength(sb.length() - 2);  // remove the last comma</span>
+<span class="nc" id="L192">            sb.append(&quot;]\n&quot;);</span>
+        }
+<span class="nc" id="L194">        return sb.toString();</span>
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

@@ -1,0 +1,255 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>KGroupedStreamImpl.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">streams</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.streams.kstream.internals</a> &gt; <span class="el_source">KGroupedStreamImpl.java</span></div><h1>KGroupedStreamImpl.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.streams.kstream.internals;
+
+import org.apache.kafka.common.serialization.Serdes;
+import org.apache.kafka.common.utils.Bytes;
+import org.apache.kafka.streams.kstream.Aggregator;
+import org.apache.kafka.streams.kstream.CogroupedKStream;
+import org.apache.kafka.streams.kstream.Initializer;
+import org.apache.kafka.streams.kstream.KGroupedStream;
+import org.apache.kafka.streams.kstream.KTable;
+import org.apache.kafka.streams.kstream.Materialized;
+import org.apache.kafka.streams.kstream.Named;
+import org.apache.kafka.streams.kstream.Reducer;
+import org.apache.kafka.streams.kstream.SessionWindowedKStream;
+import org.apache.kafka.streams.kstream.SessionWindows;
+import org.apache.kafka.streams.kstream.SlidingWindows;
+import org.apache.kafka.streams.kstream.TimeWindowedKStream;
+import org.apache.kafka.streams.kstream.Window;
+import org.apache.kafka.streams.kstream.Windows;
+import org.apache.kafka.streams.kstream.internals.graph.GraphNode;
+import org.apache.kafka.streams.state.KeyValueStore;
+
+import java.util.Objects;
+import java.util.Set;
+
+class KGroupedStreamImpl&lt;K, V&gt; extends AbstractStream&lt;K, V&gt; implements KGroupedStream&lt;K, V&gt; {
+
+    static final String REDUCE_NAME = &quot;KSTREAM-REDUCE-&quot;;
+    static final String AGGREGATE_NAME = &quot;KSTREAM-AGGREGATE-&quot;;
+
+    private final GroupedStreamAggregateBuilder&lt;K, V&gt; aggregateBuilder;
+    final boolean repartitionRequired;
+    final String userProvidedRepartitionTopicName;
+
+    KGroupedStreamImpl(final String name,
+                       final Set&lt;String&gt; subTopologySourceNodes,
+                       final GroupedInternal&lt;K, V&gt; groupedInternal,
+                       final boolean repartitionRequired,
+                       final GraphNode graphNode,
+                       final InternalStreamsBuilder builder) {
+<span class="fc" id="L56">        super(name, groupedInternal.keySerde(), groupedInternal.valueSerde(), subTopologySourceNodes, graphNode, builder);</span>
+<span class="fc" id="L57">        this.repartitionRequired = repartitionRequired;</span>
+<span class="fc" id="L58">        this.userProvidedRepartitionTopicName = groupedInternal.name();</span>
+<span class="fc" id="L59">        this.aggregateBuilder = new GroupedStreamAggregateBuilder&lt;&gt;(</span>
+            builder,
+            groupedInternal,
+            repartitionRequired,
+            subTopologySourceNodes,
+            name,
+            graphNode
+        );
+<span class="fc" id="L67">    }</span>
+
+    @Override
+    public KTable&lt;K, V&gt; reduce(final Reducer&lt;V&gt; reducer) {
+<span class="nc" id="L71">        return reduce(reducer, Materialized.with(keySerde, valueSerde));</span>
+    }
+
+    @Override
+    public KTable&lt;K, V&gt; reduce(final Reducer&lt;V&gt; reducer,
+                               final Materialized&lt;K, V, KeyValueStore&lt;Bytes, byte[]&gt;&gt; materialized) {
+<span class="fc" id="L77">        return reduce(reducer, NamedInternal.empty(), materialized);</span>
+    }
+
+    @Override
+    public KTable&lt;K, V&gt; reduce(final Reducer&lt;V&gt; reducer,
+                               final Named named,
+                               final Materialized&lt;K, V, KeyValueStore&lt;Bytes, byte[]&gt;&gt; materialized) {
+<span class="fc" id="L84">        Objects.requireNonNull(reducer, &quot;reducer can't be null&quot;);</span>
+<span class="fc" id="L85">        Objects.requireNonNull(materialized, &quot;materialized can't be null&quot;);</span>
+<span class="fc" id="L86">        Objects.requireNonNull(named, &quot;name can't be null&quot;);</span>
+
+<span class="fc" id="L88">        final MaterializedInternal&lt;K, V, KeyValueStore&lt;Bytes, byte[]&gt;&gt; materializedInternal =</span>
+            new MaterializedInternal&lt;&gt;(materialized, builder, REDUCE_NAME);
+
+<span class="pc bpc" id="L91" title="1 of 2 branches missed.">        if (materializedInternal.keySerde() == null) {</span>
+<span class="nc" id="L92">            materializedInternal.withKeySerde(keySerde);</span>
+        }
+<span class="pc bpc" id="L94" title="1 of 2 branches missed.">        if (materializedInternal.valueSerde() == null) {</span>
+<span class="nc" id="L95">            materializedInternal.withValueSerde(valueSerde);</span>
+        }
+
+<span class="fc" id="L98">        final String name = new NamedInternal(named).orElseGenerateWithPrefix(builder, REDUCE_NAME);</span>
+<span class="fc" id="L99">        return doAggregate(</span>
+<span class="fc" id="L100">            new KStreamReduce&lt;&gt;(materializedInternal.storeName(), reducer),</span>
+            name,
+            materializedInternal
+        );
+    }
+
+    @Override
+    public &lt;VR&gt; KTable&lt;K, VR&gt; aggregate(final Initializer&lt;VR&gt; initializer,
+                                        final Aggregator&lt;? super K, ? super V, VR&gt; aggregator,
+                                        final Materialized&lt;K, VR, KeyValueStore&lt;Bytes, byte[]&gt;&gt; materialized) {
+<span class="fc" id="L110">        return aggregate(initializer, aggregator, NamedInternal.empty(), materialized);</span>
+    }
+
+    @Override
+    public &lt;VR&gt; KTable&lt;K, VR&gt; aggregate(final Initializer&lt;VR&gt; initializer,
+                                        final Aggregator&lt;? super K, ? super V, VR&gt; aggregator,
+                                        final Named named,
+                                        final Materialized&lt;K, VR, KeyValueStore&lt;Bytes, byte[]&gt;&gt; materialized) {
+<span class="fc" id="L118">        Objects.requireNonNull(initializer, &quot;initializer can't be null&quot;);</span>
+<span class="fc" id="L119">        Objects.requireNonNull(aggregator, &quot;aggregator can't be null&quot;);</span>
+<span class="fc" id="L120">        Objects.requireNonNull(materialized, &quot;materialized can't be null&quot;);</span>
+<span class="fc" id="L121">        Objects.requireNonNull(named, &quot;named can't be null&quot;);</span>
+
+<span class="fc" id="L123">        final MaterializedInternal&lt;K, VR, KeyValueStore&lt;Bytes, byte[]&gt;&gt; materializedInternal =</span>
+            new MaterializedInternal&lt;&gt;(materialized, builder, AGGREGATE_NAME);
+
+<span class="fc bfc" id="L126" title="All 2 branches covered.">        if (materializedInternal.keySerde() == null) {</span>
+<span class="fc" id="L127">            materializedInternal.withKeySerde(keySerde);</span>
+        }
+
+<span class="fc" id="L130">        final String name = new NamedInternal(named).orElseGenerateWithPrefix(builder, AGGREGATE_NAME);</span>
+<span class="fc" id="L131">        return doAggregate(</span>
+<span class="fc" id="L132">            new KStreamAggregate&lt;&gt;(materializedInternal.storeName(), initializer, aggregator),</span>
+            name,
+            materializedInternal
+        );
+    }
+
+    @Override
+    public &lt;VR&gt; KTable&lt;K, VR&gt; aggregate(final Initializer&lt;VR&gt; initializer,
+                                        final Aggregator&lt;? super K, ? super V, VR&gt; aggregator) {
+<span class="fc" id="L141">        return aggregate(initializer, aggregator, Materialized.with(keySerde, null));</span>
+    }
+
+    @Override
+    public KTable&lt;K, Long&gt; count() {
+<span class="fc" id="L146">        return doCount(NamedInternal.empty(), Materialized.with(keySerde, Serdes.Long()));</span>
+    }
+
+    @Override
+    public KTable&lt;K, Long&gt; count(final Named named) {
+<span class="nc" id="L151">        Objects.requireNonNull(named, &quot;named can't be null&quot;);</span>
+<span class="nc" id="L152">        return doCount(named, Materialized.with(keySerde, Serdes.Long()));</span>
+    }
+
+    @Override
+    public KTable&lt;K, Long&gt; count(final Materialized&lt;K, Long, KeyValueStore&lt;Bytes, byte[]&gt;&gt; materialized) {
+<span class="fc" id="L157">        return count(NamedInternal.empty(), materialized);</span>
+    }
+
+    @Override
+    public KTable&lt;K, Long&gt; count(final Named named, final Materialized&lt;K, Long, KeyValueStore&lt;Bytes, byte[]&gt;&gt; materialized) {
+<span class="fc" id="L162">        Objects.requireNonNull(materialized, &quot;materialized can't be null&quot;);</span>
+
+        // TODO: remove this when we do a topology-incompatible release
+        // we used to burn a topology name here, so we have to keep doing it for compatibility
+<span class="pc bpc" id="L166" title="1 of 2 branches missed.">        if (new MaterializedInternal&lt;&gt;(materialized).storeName() == null) {</span>
+<span class="fc" id="L167">            builder.newStoreName(AGGREGATE_NAME);</span>
+        }
+
+<span class="fc" id="L170">        return doCount(named, materialized);</span>
+    }
+
+    private KTable&lt;K, Long&gt; doCount(final Named named, final Materialized&lt;K, Long, KeyValueStore&lt;Bytes, byte[]&gt;&gt; materialized) {
+<span class="fc" id="L174">        final MaterializedInternal&lt;K, Long, KeyValueStore&lt;Bytes, byte[]&gt;&gt; materializedInternal =</span>
+            new MaterializedInternal&lt;&gt;(materialized, builder, AGGREGATE_NAME);
+
+<span class="fc bfc" id="L177" title="All 2 branches covered.">        if (materializedInternal.keySerde() == null) {</span>
+<span class="fc" id="L178">            materializedInternal.withKeySerde(keySerde);</span>
+        }
+<span class="pc bpc" id="L180" title="1 of 2 branches missed.">        if (materializedInternal.valueSerde() == null) {</span>
+<span class="nc" id="L181">            materializedInternal.withValueSerde(Serdes.Long());</span>
+        }
+
+<span class="fc" id="L184">        final String name = new NamedInternal(named).orElseGenerateWithPrefix(builder, AGGREGATE_NAME);</span>
+<span class="fc" id="L185">        return doAggregate(</span>
+<span class="fc" id="L186">            new KStreamAggregate&lt;&gt;(materializedInternal.storeName(), aggregateBuilder.countInitializer, aggregateBuilder.countAggregator),</span>
+            name,
+            materializedInternal);
+    }
+
+    @Override
+    public &lt;W extends Window&gt; TimeWindowedKStream&lt;K, V&gt; windowedBy(final Windows&lt;W&gt; windows) {
+
+<span class="fc" id="L194">        return new TimeWindowedKStreamImpl&lt;&gt;(</span>
+            windows,
+            builder,
+            subTopologySourceNodes,
+            name,
+            keySerde,
+            valueSerde,
+            aggregateBuilder,
+            graphNode
+        );
+    }
+
+    @Override
+    public TimeWindowedKStream&lt;K, V&gt; windowedBy(final SlidingWindows windows) {
+
+<span class="nc" id="L209">        return new SlidingWindowedKStreamImpl&lt;&gt;(</span>
+                windows,
+                builder,
+                subTopologySourceNodes,
+                name,
+                keySerde,
+                valueSerde,
+                aggregateBuilder,
+                graphNode
+        );
+    }
+
+    @Override
+    public SessionWindowedKStream&lt;K, V&gt; windowedBy(final SessionWindows windows) {
+
+<span class="fc" id="L224">        return new SessionWindowedKStreamImpl&lt;&gt;(</span>
+            windows,
+            builder,
+            subTopologySourceNodes,
+            name,
+            keySerde,
+            valueSerde,
+            aggregateBuilder,
+            graphNode
+        );
+    }
+
+    private &lt;T&gt; KTable&lt;K, T&gt; doAggregate(final KStreamAggProcessorSupplier&lt;K, K, V, T&gt; aggregateSupplier,
+                                         final String functionName,
+                                         final MaterializedInternal&lt;K, T, KeyValueStore&lt;Bytes, byte[]&gt;&gt; materializedInternal) {
+<span class="fc" id="L239">        return aggregateBuilder.build(</span>
+            new NamedInternal(functionName),
+<span class="fc" id="L241">            new TimestampedKeyValueStoreMaterializer&lt;&gt;(materializedInternal).materialize(),</span>
+            aggregateSupplier,
+<span class="fc" id="L243">            materializedInternal.queryableStoreName(),</span>
+<span class="fc" id="L244">            materializedInternal.keySerde(),</span>
+<span class="fc" id="L245">            materializedInternal.valueSerde());</span>
+    }
+
+    @Override
+    public &lt;VOut&gt; CogroupedKStream&lt;K, VOut&gt; cogroup(final Aggregator&lt;? super K, ? super V, VOut&gt; aggregator) {
+<span class="fc" id="L250">        Objects.requireNonNull(aggregator, &quot;aggregator can't be null&quot;);</span>
+<span class="fc" id="L251">        return new CogroupedKStreamImpl&lt;K, VOut&gt;(name, subTopologySourceNodes, graphNode, builder)</span>
+<span class="fc" id="L252">            .cogroup(this, aggregator);</span>
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

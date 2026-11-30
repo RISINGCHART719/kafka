@@ -1,0 +1,1528 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>KStreamImpl.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">streams</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.streams.kstream.internals</a> &gt; <span class="el_source">KStreamImpl.java</span></div><h1>KStreamImpl.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.streams.kstream.internals;
+
+import org.apache.kafka.common.serialization.Serde;
+import org.apache.kafka.common.utils.Bytes;
+import org.apache.kafka.streams.KeyValue;
+import org.apache.kafka.streams.internals.ApiUtils;
+import org.apache.kafka.streams.kstream.BranchedKStream;
+import org.apache.kafka.streams.kstream.ForeachAction;
+import org.apache.kafka.streams.kstream.GlobalKTable;
+import org.apache.kafka.streams.kstream.Grouped;
+import org.apache.kafka.streams.kstream.JoinWindows;
+import org.apache.kafka.streams.kstream.Joined;
+import org.apache.kafka.streams.kstream.KGroupedStream;
+import org.apache.kafka.streams.kstream.KStream;
+import org.apache.kafka.streams.kstream.KTable;
+import org.apache.kafka.streams.kstream.KeyValueMapper;
+import org.apache.kafka.streams.kstream.Materialized;
+import org.apache.kafka.streams.kstream.Named;
+import org.apache.kafka.streams.kstream.Predicate;
+import org.apache.kafka.streams.kstream.Printed;
+import org.apache.kafka.streams.kstream.Produced;
+import org.apache.kafka.streams.kstream.Repartitioned;
+import org.apache.kafka.streams.kstream.StreamJoined;
+import org.apache.kafka.streams.kstream.TransformerSupplier;
+import org.apache.kafka.streams.kstream.ValueJoiner;
+import org.apache.kafka.streams.kstream.ValueJoinerWithKey;
+import org.apache.kafka.streams.kstream.ValueMapper;
+import org.apache.kafka.streams.kstream.ValueMapperWithKey;
+import org.apache.kafka.streams.kstream.ValueTransformerSupplier;
+import org.apache.kafka.streams.kstream.ValueTransformerWithKeySupplier;
+import org.apache.kafka.streams.kstream.internals.graph.BaseRepartitionNode;
+import org.apache.kafka.streams.kstream.internals.graph.BaseRepartitionNode.BaseRepartitionNodeBuilder;
+import org.apache.kafka.streams.kstream.internals.graph.OptimizableRepartitionNode;
+import org.apache.kafka.streams.kstream.internals.graph.OptimizableRepartitionNode.OptimizableRepartitionNodeBuilder;
+import org.apache.kafka.streams.kstream.internals.graph.ProcessorGraphNode;
+import org.apache.kafka.streams.kstream.internals.graph.ProcessorParameters;
+import org.apache.kafka.streams.kstream.internals.graph.StatefulProcessorNode;
+import org.apache.kafka.streams.kstream.internals.graph.StreamSinkNode;
+import org.apache.kafka.streams.kstream.internals.graph.StreamTableJoinNode;
+import org.apache.kafka.streams.kstream.internals.graph.StreamToTableNode;
+import org.apache.kafka.streams.kstream.internals.graph.GraphNode;
+import org.apache.kafka.streams.kstream.internals.graph.UnoptimizableRepartitionNode;
+import org.apache.kafka.streams.kstream.internals.graph.UnoptimizableRepartitionNode.UnoptimizableRepartitionNodeBuilder;
+import org.apache.kafka.streams.processor.FailOnInvalidTimestamp;
+import org.apache.kafka.streams.processor.api.ProcessorSupplier;
+import org.apache.kafka.streams.processor.StreamPartitioner;
+import org.apache.kafka.streams.processor.TopicNameExtractor;
+import org.apache.kafka.streams.kstream.ForeachProcessor;
+import org.apache.kafka.streams.processor.internals.InternalTopicProperties;
+import org.apache.kafka.streams.processor.internals.StaticTopicNameExtractor;
+import org.apache.kafka.streams.state.KeyValueStore;
+
+import java.lang.reflect.Array;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.Objects;
+import java.util.Set;
+
+import static org.apache.kafka.streams.kstream.internals.graph.OptimizableRepartitionNode.optimizableRepartitionNodeBuilder;
+
+public class KStreamImpl&lt;K, V&gt; extends AbstractStream&lt;K, V&gt; implements KStream&lt;K, V&gt; {
+
+    static final String JOINTHIS_NAME = &quot;KSTREAM-JOINTHIS-&quot;;
+
+    static final String JOINOTHER_NAME = &quot;KSTREAM-JOINOTHER-&quot;;
+
+    static final String JOIN_NAME = &quot;KSTREAM-JOIN-&quot;;
+
+    static final String LEFTJOIN_NAME = &quot;KSTREAM-LEFTJOIN-&quot;;
+
+    static final String MERGE_NAME = &quot;KSTREAM-MERGE-&quot;;
+
+    static final String OUTERTHIS_NAME = &quot;KSTREAM-OUTERTHIS-&quot;;
+
+    static final String OUTEROTHER_NAME = &quot;KSTREAM-OUTEROTHER-&quot;;
+
+    static final String WINDOWED_NAME = &quot;KSTREAM-WINDOWED-&quot;;
+
+    static final String OUTERSHARED_NAME = &quot;KSTREAM-OUTERSHARED-&quot;;
+
+    static final String SOURCE_NAME = &quot;KSTREAM-SOURCE-&quot;;
+
+    static final String SINK_NAME = &quot;KSTREAM-SINK-&quot;;
+
+    static final String REPARTITION_TOPIC_SUFFIX = &quot;-repartition&quot;;
+
+    private static final String BRANCH_NAME = &quot;KSTREAM-BRANCH-&quot;;
+
+    private static final String BRANCHCHILD_NAME = &quot;KSTREAM-BRANCHCHILD-&quot;;
+
+    private static final String FILTER_NAME = &quot;KSTREAM-FILTER-&quot;;
+
+    private static final String PEEK_NAME = &quot;KSTREAM-PEEK-&quot;;
+
+    private static final String FLATMAP_NAME = &quot;KSTREAM-FLATMAP-&quot;;
+
+    private static final String FLATMAPVALUES_NAME = &quot;KSTREAM-FLATMAPVALUES-&quot;;
+
+    private static final String MAP_NAME = &quot;KSTREAM-MAP-&quot;;
+
+    private static final String MAPVALUES_NAME = &quot;KSTREAM-MAPVALUES-&quot;;
+
+    private static final String PROCESSOR_NAME = &quot;KSTREAM-PROCESSOR-&quot;;
+
+    private static final String PRINTING_NAME = &quot;KSTREAM-PRINTER-&quot;;
+
+    private static final String KEY_SELECT_NAME = &quot;KSTREAM-KEY-SELECT-&quot;;
+
+    private static final String TRANSFORM_NAME = &quot;KSTREAM-TRANSFORM-&quot;;
+
+    private static final String TRANSFORMVALUES_NAME = &quot;KSTREAM-TRANSFORMVALUES-&quot;;
+
+    private static final String FOREACH_NAME = &quot;KSTREAM-FOREACH-&quot;;
+
+    private static final String TO_KTABLE_NAME = &quot;KSTREAM-TOTABLE-&quot;;
+
+    private static final String REPARTITION_NAME = &quot;KSTREAM-REPARTITION-&quot;;
+
+    private final boolean repartitionRequired;
+
+    private OptimizableRepartitionNode&lt;K, V&gt; repartitionNode;
+
+    KStreamImpl(final String name,
+                final Serde&lt;K&gt; keySerde,
+                final Serde&lt;V&gt; valueSerde,
+                final Set&lt;String&gt; subTopologySourceNodes,
+                final boolean repartitionRequired,
+                final GraphNode graphNode,
+                final InternalStreamsBuilder builder) {
+<span class="fc" id="L147">        super(name, keySerde, valueSerde, subTopologySourceNodes, graphNode, builder);</span>
+<span class="fc" id="L148">        this.repartitionRequired = repartitionRequired;</span>
+<span class="fc" id="L149">    }</span>
+
+    @Override
+    public KStream&lt;K, V&gt; filter(final Predicate&lt;? super K, ? super V&gt; predicate) {
+<span class="fc" id="L153">        return filter(predicate, NamedInternal.empty());</span>
+    }
+
+    @Override
+    public KStream&lt;K, V&gt; filter(final Predicate&lt;? super K, ? super V&gt; predicate,
+                                final Named named) {
+<span class="fc" id="L159">        Objects.requireNonNull(predicate, &quot;predicate can't be null&quot;);</span>
+<span class="fc" id="L160">        Objects.requireNonNull(named, &quot;named can't be null&quot;);</span>
+
+<span class="fc" id="L162">        final String name = new NamedInternal(named).orElseGenerateWithPrefix(builder, FILTER_NAME);</span>
+<span class="fc" id="L163">        final ProcessorParameters&lt;? super K, ? super V, ?, ?&gt; processorParameters =</span>
+            new ProcessorParameters&lt;&gt;(new KStreamFilter&lt;&gt;(predicate, false), name);
+<span class="fc" id="L165">        final ProcessorGraphNode&lt;? super K, ? super V&gt; filterProcessorNode =</span>
+            new ProcessorGraphNode&lt;&gt;(name, processorParameters);
+
+<span class="fc" id="L168">        builder.addGraphNode(graphNode, filterProcessorNode);</span>
+
+<span class="fc" id="L170">        return new KStreamImpl&lt;&gt;(</span>
+            name,
+            keySerde,
+            valueSerde,
+            subTopologySourceNodes,
+            repartitionRequired,
+            filterProcessorNode,
+            builder);
+    }
+
+    @Override
+    public KStream&lt;K, V&gt; filterNot(final Predicate&lt;? super K, ? super V&gt; predicate) {
+<span class="nc" id="L182">        return filterNot(predicate, NamedInternal.empty());</span>
+    }
+
+    @Override
+    public KStream&lt;K, V&gt; filterNot(final Predicate&lt;? super K, ? super V&gt; predicate,
+                                   final Named named) {
+<span class="nc" id="L188">        Objects.requireNonNull(predicate, &quot;predicate can't be null&quot;);</span>
+<span class="nc" id="L189">        Objects.requireNonNull(named, &quot;named can't be null&quot;);</span>
+
+<span class="nc" id="L191">        final String name = new NamedInternal(named).orElseGenerateWithPrefix(builder, FILTER_NAME);</span>
+<span class="nc" id="L192">        final ProcessorParameters&lt;? super K, ? super V, ?, ?&gt; processorParameters =</span>
+            new ProcessorParameters&lt;&gt;(new KStreamFilter&lt;&gt;(predicate, true), name);
+<span class="nc" id="L194">        final ProcessorGraphNode&lt;? super K, ? super V&gt; filterNotProcessorNode =</span>
+            new ProcessorGraphNode&lt;&gt;(name, processorParameters);
+
+<span class="nc" id="L197">        builder.addGraphNode(graphNode, filterNotProcessorNode);</span>
+
+<span class="nc" id="L199">        return new KStreamImpl&lt;&gt;(</span>
+            name,
+            keySerde,
+            valueSerde,
+            subTopologySourceNodes,
+            repartitionRequired,
+            filterNotProcessorNode,
+            builder);
+    }
+
+    @Override
+    public &lt;KR&gt; KStream&lt;KR, V&gt; selectKey(final KeyValueMapper&lt;? super K, ? super V, ? extends KR&gt; mapper) {
+<span class="fc" id="L211">        return selectKey(mapper, NamedInternal.empty());</span>
+    }
+
+    @Override
+    public &lt;KR&gt; KStream&lt;KR, V&gt; selectKey(final KeyValueMapper&lt;? super K, ? super V, ? extends KR&gt; mapper,
+                                         final Named named) {
+<span class="fc" id="L217">        Objects.requireNonNull(mapper, &quot;mapper can't be null&quot;);</span>
+<span class="fc" id="L218">        Objects.requireNonNull(named, &quot;named can't be null&quot;);</span>
+
+<span class="fc" id="L220">        final ProcessorGraphNode&lt;K, V&gt; selectKeyProcessorNode = internalSelectKey(mapper, new NamedInternal(named));</span>
+<span class="fc" id="L221">        selectKeyProcessorNode.keyChangingOperation(true);</span>
+
+<span class="fc" id="L223">        builder.addGraphNode(graphNode, selectKeyProcessorNode);</span>
+
+        // key serde cannot be preserved
+<span class="fc" id="L226">        return new KStreamImpl&lt;&gt;(</span>
+<span class="fc" id="L227">            selectKeyProcessorNode.nodeName(),</span>
+            null,
+            valueSerde,
+            subTopologySourceNodes,
+            true,
+            selectKeyProcessorNode,
+            builder);
+    }
+
+    private &lt;KR&gt; ProcessorGraphNode&lt;K, V&gt; internalSelectKey(final KeyValueMapper&lt;? super K, ? super V, ? extends KR&gt; mapper,
+                                                            final NamedInternal named) {
+<span class="fc" id="L238">        final String name = named.orElseGenerateWithPrefix(builder, KEY_SELECT_NAME);</span>
+<span class="fc" id="L239">        final KStreamMap&lt;K, V, KR, V&gt; kStreamMap =</span>
+<span class="nc" id="L240">            new KStreamMap&lt;&gt;((key, value) -&gt; new KeyValue&lt;&gt;(mapper.apply(key, value), value));</span>
+<span class="fc" id="L241">        final ProcessorParameters&lt;K, V, ?, ?&gt; processorParameters = new ProcessorParameters&lt;&gt;(kStreamMap, name);</span>
+
+<span class="fc" id="L243">        return new ProcessorGraphNode&lt;&gt;(name, processorParameters);</span>
+    }
+
+    @Override
+    public &lt;KR, VR&gt; KStream&lt;KR, VR&gt; map(final KeyValueMapper&lt;? super K, ? super V, ? extends KeyValue&lt;? extends KR, ? extends VR&gt;&gt; mapper) {
+<span class="fc" id="L248">        return map(mapper, NamedInternal.empty());</span>
+    }
+
+    @Override
+    public &lt;KR, VR&gt; KStream&lt;KR, VR&gt; map(final KeyValueMapper&lt;? super K, ? super V, ? extends KeyValue&lt;? extends KR, ? extends VR&gt;&gt; mapper,
+                                        final Named named) {
+<span class="fc" id="L254">        Objects.requireNonNull(mapper, &quot;mapper can't be null&quot;);</span>
+<span class="fc" id="L255">        Objects.requireNonNull(named, &quot;named can't be null&quot;);</span>
+
+<span class="fc" id="L257">        final String name = new NamedInternal(named).orElseGenerateWithPrefix(builder, MAP_NAME);</span>
+<span class="fc" id="L258">        final ProcessorParameters&lt;? super K, ? super V, ?, ?&gt; processorParameters =</span>
+            new ProcessorParameters&lt;&gt;(new KStreamMap&lt;&gt;(mapper), name);
+<span class="fc" id="L260">        final ProcessorGraphNode&lt;? super K, ? super V&gt; mapProcessorNode =</span>
+            new ProcessorGraphNode&lt;&gt;(name, processorParameters);
+<span class="fc" id="L262">        mapProcessorNode.keyChangingOperation(true);</span>
+
+<span class="fc" id="L264">        builder.addGraphNode(graphNode, mapProcessorNode);</span>
+
+        // key and value serde cannot be preserved
+<span class="fc" id="L267">        return new KStreamImpl&lt;&gt;(</span>
+            name,
+            null,
+            null,
+            subTopologySourceNodes,
+            true,
+            mapProcessorNode,
+            builder);
+    }
+
+    @Override
+    public &lt;VR&gt; KStream&lt;K, VR&gt; mapValues(final ValueMapper&lt;? super V, ? extends VR&gt; valueMapper) {
+<span class="fc" id="L279">        return mapValues(withKey(valueMapper));</span>
+    }
+
+    @Override
+    public &lt;VR&gt; KStream&lt;K, VR&gt; mapValues(final ValueMapper&lt;? super V, ? extends VR&gt; mapper,
+                                         final Named named) {
+<span class="nc" id="L285">        return mapValues(withKey(mapper), named);</span>
+    }
+
+    @Override
+    public &lt;VR&gt; KStream&lt;K, VR&gt; mapValues(final ValueMapperWithKey&lt;? super K, ? super V, ? extends VR&gt; valueMapperWithKey) {
+<span class="fc" id="L290">        return mapValues(valueMapperWithKey, NamedInternal.empty());</span>
+    }
+
+    @Override
+    public &lt;VR&gt; KStream&lt;K, VR&gt; mapValues(final ValueMapperWithKey&lt;? super K, ? super V, ? extends VR&gt; valueMapperWithKey,
+                                         final Named named) {
+<span class="fc" id="L296">        Objects.requireNonNull(valueMapperWithKey, &quot;valueMapperWithKey can't be null&quot;);</span>
+<span class="fc" id="L297">        Objects.requireNonNull(named, &quot;named can't be null&quot;);</span>
+
+<span class="fc" id="L299">        final String name = new NamedInternal(named).orElseGenerateWithPrefix(builder, MAPVALUES_NAME);</span>
+<span class="fc" id="L300">        final ProcessorParameters&lt;? super K, ? super V, ?, ?&gt; processorParameters =</span>
+            new ProcessorParameters&lt;&gt;(new KStreamMapValues&lt;&gt;(valueMapperWithKey), name);
+<span class="fc" id="L302">        final ProcessorGraphNode&lt;? super K, ? super V&gt; mapValuesProcessorNode =</span>
+            new ProcessorGraphNode&lt;&gt;(name, processorParameters);
+<span class="fc" id="L304">        mapValuesProcessorNode.setValueChangingOperation(true);</span>
+
+<span class="fc" id="L306">        builder.addGraphNode(graphNode, mapValuesProcessorNode);</span>
+
+        // value serde cannot be preserved
+<span class="fc" id="L309">        return new KStreamImpl&lt;&gt;(</span>
+            name,
+            keySerde,
+            null,
+            subTopologySourceNodes,
+            repartitionRequired,
+            mapValuesProcessorNode,
+            builder);
+    }
+
+    @Override
+    public &lt;KR, VR&gt; KStream&lt;KR, VR&gt; flatMap(final KeyValueMapper&lt;? super K, ? super V, ? extends Iterable&lt;? extends KeyValue&lt;? extends KR, ? extends VR&gt;&gt;&gt; mapper) {
+<span class="fc" id="L321">        return flatMap(mapper, NamedInternal.empty());</span>
+    }
+
+    @Override
+    public &lt;KR, VR&gt; KStream&lt;KR, VR&gt; flatMap(final KeyValueMapper&lt;? super K, ? super V, ? extends Iterable&lt;? extends KeyValue&lt;? extends KR, ? extends VR&gt;&gt;&gt; mapper,
+                                            final Named named) {
+<span class="fc" id="L327">        Objects.requireNonNull(mapper, &quot;mapper can't be null&quot;);</span>
+<span class="fc" id="L328">        Objects.requireNonNull(named, &quot;named can't be null&quot;);</span>
+
+<span class="fc" id="L330">        final String name = new NamedInternal(named).orElseGenerateWithPrefix(builder, FLATMAP_NAME);</span>
+<span class="fc" id="L331">        final ProcessorParameters&lt;? super K, ? super V, ?, ?&gt; processorParameters =</span>
+            new ProcessorParameters&lt;&gt;(new KStreamFlatMap&lt;&gt;(mapper), name);
+<span class="fc" id="L333">        final ProcessorGraphNode&lt;? super K, ? super V&gt; flatMapNode =</span>
+            new ProcessorGraphNode&lt;&gt;(name, processorParameters);
+<span class="fc" id="L335">        flatMapNode.keyChangingOperation(true);</span>
+
+<span class="fc" id="L337">        builder.addGraphNode(graphNode, flatMapNode);</span>
+
+        // key and value serde cannot be preserved
+<span class="fc" id="L340">        return new KStreamImpl&lt;&gt;(name, null, null, subTopologySourceNodes, true, flatMapNode, builder);</span>
+    }
+
+    @Override
+    public &lt;VR&gt; KStream&lt;K, VR&gt; flatMapValues(final ValueMapper&lt;? super V, ? extends Iterable&lt;? extends VR&gt;&gt; mapper) {
+<span class="fc" id="L345">        return flatMapValues(withKey(mapper));</span>
+    }
+
+    @Override
+    public &lt;VR&gt; KStream&lt;K, VR&gt; flatMapValues(final ValueMapper&lt;? super V, ? extends Iterable&lt;? extends VR&gt;&gt; mapper,
+                                             final Named named) {
+<span class="nc" id="L351">        return flatMapValues(withKey(mapper), named);</span>
+    }
+
+    @Override
+    public &lt;VR&gt; KStream&lt;K, VR&gt; flatMapValues(final ValueMapperWithKey&lt;? super K, ? super V, ? extends Iterable&lt;? extends VR&gt;&gt; mapper) {
+<span class="fc" id="L356">        return flatMapValues(mapper, NamedInternal.empty());</span>
+    }
+
+    @Override
+    public &lt;VR&gt; KStream&lt;K, VR&gt; flatMapValues(final ValueMapperWithKey&lt;? super K, ? super V, ? extends Iterable&lt;? extends VR&gt;&gt; valueMapper,
+                                             final Named named) {
+<span class="fc" id="L362">        Objects.requireNonNull(valueMapper, &quot;valueMapper can't be null&quot;);</span>
+<span class="fc" id="L363">        Objects.requireNonNull(named, &quot;named can't be null&quot;);</span>
+
+<span class="fc" id="L365">        final String name = new NamedInternal(named).orElseGenerateWithPrefix(builder, FLATMAPVALUES_NAME);</span>
+<span class="fc" id="L366">        final ProcessorParameters&lt;? super K, ? super V, ?, ?&gt; processorParameters =</span>
+            new ProcessorParameters&lt;&gt;(new KStreamFlatMapValues&lt;&gt;(valueMapper), name);
+<span class="fc" id="L368">        final ProcessorGraphNode&lt;? super K, ? super V&gt; flatMapValuesNode =</span>
+            new ProcessorGraphNode&lt;&gt;(name, processorParameters);
+<span class="fc" id="L370">        flatMapValuesNode.setValueChangingOperation(true);</span>
+
+<span class="fc" id="L372">        builder.addGraphNode(graphNode, flatMapValuesNode);</span>
+
+        // value serde cannot be preserved
+<span class="fc" id="L375">        return new KStreamImpl&lt;&gt;(</span>
+            name,
+            keySerde,
+            null,
+            subTopologySourceNodes,
+            repartitionRequired,
+            flatMapValuesNode,
+            builder);
+    }
+
+    @Override
+    public void print(final Printed&lt;K, V&gt; printed) {
+<span class="nc" id="L387">        Objects.requireNonNull(printed, &quot;printed can't be null&quot;);</span>
+
+<span class="nc" id="L389">        final PrintedInternal&lt;K, V&gt; printedInternal = new PrintedInternal&lt;&gt;(printed);</span>
+<span class="nc" id="L390">        final String name = new NamedInternal(printedInternal.name()).orElseGenerateWithPrefix(builder, PRINTING_NAME);</span>
+<span class="nc" id="L391">        final ProcessorParameters&lt;? super K, ? super V, ?, ?&gt; processorParameters =</span>
+<span class="nc" id="L392">            new ProcessorParameters&lt;&gt;(printedInternal.build(this.name), name);</span>
+<span class="nc" id="L393">        final ProcessorGraphNode&lt;? super K, ? super V&gt; printNode =</span>
+            new ProcessorGraphNode&lt;&gt;(name, processorParameters);
+
+<span class="nc" id="L396">        builder.addGraphNode(graphNode, printNode);</span>
+<span class="nc" id="L397">    }</span>
+
+    @Override
+    public void foreach(final ForeachAction&lt;? super K, ? super V&gt; action) {
+<span class="fc" id="L401">        foreach(action, NamedInternal.empty());</span>
+<span class="fc" id="L402">    }</span>
+
+    @Override
+    public void foreach(final ForeachAction&lt;? super K, ? super V&gt; action,
+                        final Named named) {
+<span class="fc" id="L407">        Objects.requireNonNull(action, &quot;action can't be null&quot;);</span>
+<span class="fc" id="L408">        Objects.requireNonNull(named, &quot;named can't be null&quot;);</span>
+
+<span class="fc" id="L410">        final String name = new NamedInternal(named).orElseGenerateWithPrefix(builder, FOREACH_NAME);</span>
+<span class="fc" id="L411">        final ProcessorParameters&lt;? super K, ? super V, ?, ?&gt; processorParameters =</span>
+<span class="fc" id="L412">            new ProcessorParameters&lt;&gt;(() -&gt; new ForeachProcessor&lt;&gt;(action), name);</span>
+<span class="fc" id="L413">        final ProcessorGraphNode&lt;? super K, ? super V&gt; foreachNode =</span>
+            new ProcessorGraphNode&lt;&gt;(name, processorParameters);
+
+<span class="fc" id="L416">        builder.addGraphNode(graphNode, foreachNode);</span>
+<span class="fc" id="L417">    }</span>
+
+    @Override
+    public KStream&lt;K, V&gt; peek(final ForeachAction&lt;? super K, ? super V&gt; action) {
+<span class="fc" id="L421">        return peek(action, NamedInternal.empty());</span>
+    }
+
+    @Override
+    public KStream&lt;K, V&gt; peek(final ForeachAction&lt;? super K, ? super V&gt; action,
+                              final Named named) {
+<span class="fc" id="L427">        Objects.requireNonNull(action, &quot;action can't be null&quot;);</span>
+<span class="fc" id="L428">        Objects.requireNonNull(named, &quot;named can't be null&quot;);</span>
+
+<span class="fc" id="L430">        final String name = new NamedInternal(named).orElseGenerateWithPrefix(builder, PEEK_NAME);</span>
+<span class="fc" id="L431">        final ProcessorParameters&lt;? super K, ? super V, ?, ?&gt; processorParameters =</span>
+            new ProcessorParameters&lt;&gt;(new KStreamPeek&lt;&gt;(action), name);
+<span class="fc" id="L433">        final ProcessorGraphNode&lt;? super K, ? super V&gt; peekNode =</span>
+            new ProcessorGraphNode&lt;&gt;(name, processorParameters);
+
+<span class="fc" id="L436">        builder.addGraphNode(graphNode, peekNode);</span>
+
+<span class="fc" id="L438">        return new KStreamImpl&lt;&gt;(</span>
+            name,
+            keySerde,
+            valueSerde,
+            subTopologySourceNodes,
+            repartitionRequired,
+            peekNode,
+            builder);
+    }
+
+    @Deprecated
+    @Override
+    @SuppressWarnings(&quot;unchecked&quot;)
+    public KStream&lt;K, V&gt;[] branch(final Predicate&lt;? super K, ? super V&gt;... predicates) {
+<span class="fc" id="L452">        return doBranch(NamedInternal.empty(), predicates);</span>
+    }
+
+    @Deprecated
+    @Override
+    @SuppressWarnings(&quot;unchecked&quot;)
+    public KStream&lt;K, V&gt;[] branch(final Named named,
+                                  final Predicate&lt;? super K, ? super V&gt;... predicates) {
+<span class="nc" id="L460">        Objects.requireNonNull(named, &quot;named can't be null&quot;);</span>
+<span class="nc" id="L461">        return doBranch(new NamedInternal(named), predicates);</span>
+    }
+
+    @SuppressWarnings({&quot;unchecked&quot;, &quot;rawtypes&quot;})
+    private KStream&lt;K, V&gt;[] doBranch(final NamedInternal named,
+                                     final Predicate&lt;? super K, ? super V&gt;... predicates) {
+<span class="fc" id="L467">        Objects.requireNonNull(predicates, &quot;predicates can't be a null array&quot;);</span>
+<span class="pc bpc" id="L468" title="1 of 2 branches missed.">        if (predicates.length == 0) {</span>
+<span class="nc" id="L469">            throw new IllegalArgumentException(&quot;branch() requires at least one predicate&quot;);</span>
+        }
+<span class="fc bfc" id="L471" title="All 2 branches covered.">        for (final Predicate&lt;? super K, ? super V&gt; predicate : predicates) {</span>
+<span class="fc" id="L472">            Objects.requireNonNull(predicate, &quot;predicates can't be null&quot;);</span>
+        }
+
+<span class="fc" id="L475">        final String branchName = named.orElseGenerateWithPrefix(builder, BRANCH_NAME);</span>
+<span class="fc" id="L476">        final String[] childNames = new String[predicates.length];</span>
+<span class="fc bfc" id="L477" title="All 2 branches covered.">        for (int i = 0; i &lt; predicates.length; i++) {</span>
+<span class="fc" id="L478">            childNames[i] = named.suffixWithOrElseGet(&quot;-predicate-&quot; + i, builder, BRANCHCHILD_NAME);</span>
+        }
+
+<span class="fc" id="L481">        final ProcessorParameters processorParameters =</span>
+<span class="fc" id="L482">            new ProcessorParameters&lt;&gt;(new KStreamBranch(Arrays.asList(predicates.clone()),</span>
+<span class="fc" id="L483">                    Arrays.asList(childNames)), branchName);</span>
+<span class="fc" id="L484">        final ProcessorGraphNode&lt;K, V&gt; branchNode =</span>
+            new ProcessorGraphNode&lt;&gt;(branchName, processorParameters);
+
+<span class="fc" id="L487">        builder.addGraphNode(graphNode, branchNode);</span>
+
+<span class="fc" id="L489">        final KStream&lt;K, V&gt;[] branchChildren = (KStream&lt;K, V&gt;[]) Array.newInstance(KStream.class, predicates.length);</span>
+<span class="fc bfc" id="L490" title="All 2 branches covered.">        for (int i = 0; i &lt; predicates.length; i++) {</span>
+<span class="fc" id="L491">            final ProcessorParameters innerProcessorParameters =</span>
+                new ProcessorParameters&lt;&gt;(new PassThrough&lt;K, V&gt;(), childNames[i]);
+<span class="fc" id="L493">            final ProcessorGraphNode&lt;K, V&gt; branchChildNode =</span>
+                new ProcessorGraphNode&lt;&gt;(childNames[i], innerProcessorParameters);
+
+<span class="fc" id="L496">            builder.addGraphNode(branchNode, branchChildNode);</span>
+<span class="fc" id="L497">            branchChildren[i] = new KStreamImpl&lt;&gt;(childNames[i], keySerde, valueSerde, subTopologySourceNodes, repartitionRequired, branchChildNode, builder);</span>
+        }
+
+<span class="fc" id="L500">        return branchChildren;</span>
+    }
+
+    @Override
+    public BranchedKStream&lt;K, V&gt; split() {
+<span class="nc" id="L505">        return new BranchedKStreamImpl&lt;&gt;(this, repartitionRequired, NamedInternal.empty());</span>
+    }
+
+    @Override
+    public BranchedKStream&lt;K, V&gt; split(final Named named) {
+<span class="nc" id="L510">        Objects.requireNonNull(named, &quot;named can't be null&quot;);</span>
+<span class="nc" id="L511">        return new BranchedKStreamImpl&lt;&gt;(this, repartitionRequired, new NamedInternal(named));</span>
+    }
+
+    @Override
+    public KStream&lt;K, V&gt; merge(final KStream&lt;K, V&gt; stream) {
+<span class="nc" id="L516">        return merge(stream, NamedInternal.empty());</span>
+    }
+
+    @Override
+    public KStream&lt;K, V&gt; merge(final KStream&lt;K, V&gt; stream,
+                               final Named named) {
+<span class="nc" id="L522">        Objects.requireNonNull(stream, &quot;stream can't be null&quot;);</span>
+<span class="nc" id="L523">        Objects.requireNonNull(named, &quot;named can't be null&quot;);</span>
+
+<span class="nc" id="L525">        return merge(builder, stream, new NamedInternal(named));</span>
+    }
+
+    private KStream&lt;K, V&gt; merge(final InternalStreamsBuilder builder,
+                                final KStream&lt;K, V&gt; stream,
+                                final NamedInternal named) {
+<span class="nc" id="L531">        final KStreamImpl&lt;K, V&gt; streamImpl = (KStreamImpl&lt;K, V&gt;) stream;</span>
+<span class="nc bnc" id="L532" title="All 4 branches missed.">        final boolean requireRepartitioning = streamImpl.repartitionRequired || repartitionRequired;</span>
+<span class="nc" id="L533">        final String name = named.orElseGenerateWithPrefix(builder, MERGE_NAME);</span>
+<span class="nc" id="L534">        final Set&lt;String&gt; allSubTopologySourceNodes = new HashSet&lt;&gt;();</span>
+<span class="nc" id="L535">        allSubTopologySourceNodes.addAll(subTopologySourceNodes);</span>
+<span class="nc" id="L536">        allSubTopologySourceNodes.addAll(streamImpl.subTopologySourceNodes);</span>
+
+<span class="nc" id="L538">        final ProcessorParameters&lt;? super K, ? super V, ?, ?&gt; processorParameters =</span>
+            new ProcessorParameters&lt;&gt;(new PassThrough&lt;&gt;(), name);
+<span class="nc" id="L540">        final ProcessorGraphNode&lt;? super K, ? super V&gt; mergeNode =</span>
+            new ProcessorGraphNode&lt;&gt;(name, processorParameters);
+<span class="nc" id="L542">        mergeNode.setMergeNode(true);</span>
+
+<span class="nc" id="L544">        builder.addGraphNode(Arrays.asList(graphNode, streamImpl.graphNode), mergeNode);</span>
+
+        // drop the serde as we cannot safely use either one to represent both streams
+<span class="nc" id="L547">        return new KStreamImpl&lt;&gt;(</span>
+            name,
+            null,
+            null,
+            allSubTopologySourceNodes,
+            requireRepartitioning,
+            mergeNode,
+            builder);
+    }
+
+    @Deprecated
+    @Override
+    public KStream&lt;K, V&gt; through(final String topic) {
+<span class="nc" id="L560">        return through(topic, Produced.with(keySerde, valueSerde, null));</span>
+    }
+
+    @Deprecated
+    @Override
+    public KStream&lt;K, V&gt; through(final String topic,
+                                 final Produced&lt;K, V&gt; produced) {
+<span class="nc" id="L567">        Objects.requireNonNull(topic, &quot;topic can't be null&quot;);</span>
+<span class="nc" id="L568">        Objects.requireNonNull(produced, &quot;produced can't be null&quot;);</span>
+
+<span class="nc" id="L570">        final ProducedInternal&lt;K, V&gt; producedInternal = new ProducedInternal&lt;&gt;(produced);</span>
+<span class="nc bnc" id="L571" title="All 2 branches missed.">        if (producedInternal.keySerde() == null) {</span>
+<span class="nc" id="L572">            producedInternal.withKeySerde(keySerde);</span>
+        }
+<span class="nc bnc" id="L574" title="All 2 branches missed.">        if (producedInternal.valueSerde() == null) {</span>
+<span class="nc" id="L575">            producedInternal.withValueSerde(valueSerde);</span>
+        }
+<span class="nc" id="L577">        to(topic, producedInternal);</span>
+
+<span class="nc" id="L579">        return builder.stream(</span>
+<span class="nc" id="L580">            Collections.singleton(topic),</span>
+            new ConsumedInternal&lt;&gt;(
+<span class="nc" id="L582">                producedInternal.keySerde(),</span>
+<span class="nc" id="L583">                producedInternal.valueSerde(),</span>
+                new FailOnInvalidTimestamp(),
+                null
+            )
+        );
+    }
+
+    @Override
+    public KStream&lt;K, V&gt; repartition() {
+<span class="nc" id="L592">        return doRepartition(Repartitioned.as(null));</span>
+    }
+
+    @Override
+    public KStream&lt;K, V&gt; repartition(final Repartitioned&lt;K, V&gt; repartitioned) {
+<span class="nc" id="L597">        return doRepartition(repartitioned);</span>
+    }
+
+    private KStream&lt;K, V&gt; doRepartition(final Repartitioned&lt;K, V&gt; repartitioned) {
+<span class="nc" id="L601">        Objects.requireNonNull(repartitioned, &quot;repartitioned can't be null&quot;);</span>
+
+<span class="nc" id="L603">        final RepartitionedInternal&lt;K, V&gt; repartitionedInternal = new RepartitionedInternal&lt;&gt;(repartitioned);</span>
+
+<span class="nc bnc" id="L605" title="All 2 branches missed.">        final String name = repartitionedInternal.name() != null ? repartitionedInternal.name() : builder</span>
+<span class="nc" id="L606">            .newProcessorName(REPARTITION_NAME);</span>
+
+<span class="nc bnc" id="L608" title="All 2 branches missed.">        final Serde&lt;V&gt; valueSerde = repartitionedInternal.valueSerde() == null ? this.valueSerde : repartitionedInternal.valueSerde();</span>
+<span class="nc bnc" id="L609" title="All 2 branches missed.">        final Serde&lt;K&gt; keySerde = repartitionedInternal.keySerde() == null ? this.keySerde : repartitionedInternal.keySerde();</span>
+
+        final UnoptimizableRepartitionNodeBuilder&lt;K, V&gt; unoptimizableRepartitionNodeBuilder = UnoptimizableRepartitionNode
+<span class="nc" id="L612">            .unoptimizableRepartitionNodeBuilder();</span>
+
+<span class="nc" id="L614">        final InternalTopicProperties internalTopicProperties = repartitionedInternal.toInternalTopicProperties();</span>
+
+<span class="nc" id="L616">        final String repartitionSourceName = createRepartitionedSource(</span>
+            builder,
+<span class="nc" id="L618">            repartitionedInternal.keySerde(),</span>
+            valueSerde,
+            name,
+<span class="nc" id="L621">            repartitionedInternal.streamPartitioner(),</span>
+<span class="nc" id="L622">            unoptimizableRepartitionNodeBuilder.withInternalTopicProperties(internalTopicProperties)</span>
+        );
+
+<span class="nc" id="L625">        final UnoptimizableRepartitionNode&lt;K, V&gt; unoptimizableRepartitionNode = unoptimizableRepartitionNodeBuilder.build();</span>
+
+<span class="nc" id="L627">        builder.addGraphNode(graphNode, unoptimizableRepartitionNode);</span>
+
+<span class="nc" id="L629">        final Set&lt;String&gt; sourceNodes = new HashSet&lt;&gt;();</span>
+<span class="nc" id="L630">        sourceNodes.add(unoptimizableRepartitionNode.nodeName());</span>
+
+<span class="nc" id="L632">        return new KStreamImpl&lt;&gt;(</span>
+            repartitionSourceName,
+            keySerde,
+            valueSerde,
+<span class="nc" id="L636">            Collections.unmodifiableSet(sourceNodes),</span>
+            false,
+            unoptimizableRepartitionNode,
+            builder
+        );
+    }
+
+    @Override
+    public void to(final String topic) {
+<span class="fc" id="L645">        to(topic, Produced.with(keySerde, valueSerde, null));</span>
+<span class="fc" id="L646">    }</span>
+
+    @Override
+    public void to(final String topic,
+                   final Produced&lt;K, V&gt; produced) {
+<span class="fc" id="L651">        Objects.requireNonNull(topic, &quot;topic can't be null&quot;);</span>
+<span class="fc" id="L652">        Objects.requireNonNull(produced, &quot;produced can't be null&quot;);</span>
+
+<span class="fc" id="L654">        final ProducedInternal&lt;K, V&gt; producedInternal = new ProducedInternal&lt;&gt;(produced);</span>
+<span class="fc bfc" id="L655" title="All 2 branches covered.">        if (producedInternal.keySerde() == null) {</span>
+<span class="fc" id="L656">            producedInternal.withKeySerde(keySerde);</span>
+        }
+<span class="fc bfc" id="L658" title="All 2 branches covered.">        if (producedInternal.valueSerde() == null) {</span>
+<span class="fc" id="L659">            producedInternal.withValueSerde(valueSerde);</span>
+        }
+<span class="fc" id="L661">        to(new StaticTopicNameExtractor&lt;&gt;(topic), producedInternal);</span>
+<span class="fc" id="L662">    }</span>
+
+    @Override
+    public void to(final TopicNameExtractor&lt;K, V&gt; topicExtractor) {
+<span class="nc" id="L666">        to(topicExtractor, Produced.with(keySerde, valueSerde, null));</span>
+<span class="nc" id="L667">    }</span>
+
+    @Override
+    public void to(final TopicNameExtractor&lt;K, V&gt; topicExtractor,
+                   final Produced&lt;K, V&gt; produced) {
+<span class="nc" id="L672">        Objects.requireNonNull(topicExtractor, &quot;topicExtractor can't be null&quot;);</span>
+<span class="nc" id="L673">        Objects.requireNonNull(produced, &quot;produced can't be null&quot;);</span>
+
+<span class="nc" id="L675">        final ProducedInternal&lt;K, V&gt; producedInternal = new ProducedInternal&lt;&gt;(produced);</span>
+<span class="nc bnc" id="L676" title="All 2 branches missed.">        if (producedInternal.keySerde() == null) {</span>
+<span class="nc" id="L677">            producedInternal.withKeySerde(keySerde);</span>
+        }
+<span class="nc bnc" id="L679" title="All 2 branches missed.">        if (producedInternal.valueSerde() == null) {</span>
+<span class="nc" id="L680">            producedInternal.withValueSerde(valueSerde);</span>
+        }
+<span class="nc" id="L682">        to(topicExtractor, producedInternal);</span>
+<span class="nc" id="L683">    }</span>
+
+    private void to(final TopicNameExtractor&lt;K, V&gt; topicExtractor,
+                    final ProducedInternal&lt;K, V&gt; produced) {
+<span class="fc" id="L687">        final String name = new NamedInternal(produced.name()).orElseGenerateWithPrefix(builder, SINK_NAME);</span>
+<span class="fc" id="L688">        final StreamSinkNode&lt;K, V&gt; sinkNode = new StreamSinkNode&lt;&gt;(</span>
+            name,
+            topicExtractor,
+            produced
+        );
+
+<span class="fc" id="L694">        builder.addGraphNode(graphNode, sinkNode);</span>
+<span class="fc" id="L695">    }</span>
+
+    @Override
+    public KTable&lt;K, V&gt; toTable() {
+<span class="nc" id="L699">        return toTable(NamedInternal.empty(), Materialized.with(keySerde, valueSerde));</span>
+    }
+
+    @Override
+    public KTable&lt;K, V&gt; toTable(final Named named) {
+<span class="nc" id="L704">        return toTable(named, Materialized.with(keySerde, valueSerde));</span>
+    }
+
+    @Override
+    public KTable&lt;K, V&gt; toTable(final Materialized&lt;K, V, KeyValueStore&lt;Bytes, byte[]&gt;&gt; materialized) {
+<span class="nc" id="L709">        return toTable(NamedInternal.empty(), materialized);</span>
+    }
+
+    @Override
+    public KTable&lt;K, V&gt; toTable(final Named named,
+                                final Materialized&lt;K, V, KeyValueStore&lt;Bytes, byte[]&gt;&gt; materialized) {
+<span class="nc" id="L715">        Objects.requireNonNull(named, &quot;named can't be null&quot;);</span>
+<span class="nc" id="L716">        Objects.requireNonNull(materialized, &quot;materialized can't be null&quot;);</span>
+
+<span class="nc" id="L718">        final NamedInternal namedInternal = new NamedInternal(named);</span>
+<span class="nc" id="L719">        final String name = namedInternal.orElseGenerateWithPrefix(builder, TO_KTABLE_NAME);</span>
+
+<span class="nc" id="L721">        final MaterializedInternal&lt;K, V, KeyValueStore&lt;Bytes, byte[]&gt;&gt; materializedInternal =</span>
+            new MaterializedInternal&lt;&gt;(materialized, builder, TO_KTABLE_NAME);
+
+<span class="nc bnc" id="L724" title="All 2 branches missed.">        final Serde&lt;K&gt; keySerdeOverride = materializedInternal.keySerde() == null</span>
+<span class="nc" id="L725">            ? keySerde</span>
+<span class="nc" id="L726">            : materializedInternal.keySerde();</span>
+<span class="nc bnc" id="L727" title="All 2 branches missed.">        final Serde&lt;V&gt; valueSerdeOverride = materializedInternal.valueSerde() == null</span>
+<span class="nc" id="L728">            ? valueSerde</span>
+<span class="nc" id="L729">            : materializedInternal.valueSerde();</span>
+
+        final Set&lt;String&gt; subTopologySourceNodes;
+        final GraphNode tableParentNode;
+
+<span class="nc bnc" id="L734" title="All 2 branches missed.">        if (repartitionRequired) {</span>
+<span class="nc" id="L735">            final OptimizableRepartitionNodeBuilder&lt;K, V&gt; repartitionNodeBuilder = optimizableRepartitionNodeBuilder();</span>
+<span class="nc" id="L736">            final String sourceName = createRepartitionedSource(</span>
+                builder,
+                keySerdeOverride,
+                valueSerdeOverride,
+                name,
+                null,
+                repartitionNodeBuilder
+            );
+
+<span class="nc" id="L745">            tableParentNode = repartitionNodeBuilder.build();</span>
+<span class="nc" id="L746">            builder.addGraphNode(graphNode, tableParentNode);</span>
+<span class="nc" id="L747">            subTopologySourceNodes = Collections.singleton(sourceName);</span>
+<span class="nc" id="L748">        } else {</span>
+<span class="nc" id="L749">            tableParentNode = graphNode;</span>
+<span class="nc" id="L750">            subTopologySourceNodes = this.subTopologySourceNodes;</span>
+        }
+
+<span class="nc" id="L753">        final KTableSource&lt;K, V&gt; tableSource = new KTableSource&lt;&gt;(</span>
+<span class="nc" id="L754">            materializedInternal.storeName(),</span>
+<span class="nc" id="L755">            materializedInternal.queryableStoreName()</span>
+        );
+<span class="nc" id="L757">        final ProcessorParameters&lt;K, V, ?, ?&gt; processorParameters = new ProcessorParameters&lt;&gt;(tableSource, name);</span>
+<span class="nc" id="L758">        final GraphNode tableNode = new StreamToTableNode&lt;&gt;(</span>
+            name,
+            processorParameters,
+            materializedInternal
+        );
+
+<span class="nc" id="L764">        builder.addGraphNode(tableParentNode, tableNode);</span>
+
+<span class="nc" id="L766">        return new KTableImpl&lt;K, V, V&gt;(</span>
+            name,
+            keySerdeOverride,
+            valueSerdeOverride,
+            subTopologySourceNodes,
+<span class="nc" id="L771">            materializedInternal.queryableStoreName(),</span>
+            tableSource,
+            tableNode,
+            builder
+        );
+    }
+
+    @Override
+    public &lt;KR&gt; KGroupedStream&lt;KR, V&gt; groupBy(final KeyValueMapper&lt;? super K, ? super V, KR&gt; keySelector) {
+<span class="nc" id="L780">        return groupBy(keySelector, Grouped.with(null, valueSerde));</span>
+    }
+
+    @Override
+    public &lt;KR&gt; KGroupedStream&lt;KR, V&gt; groupBy(final KeyValueMapper&lt;? super K, ? super V, KR&gt; keySelector,
+                                              final Grouped&lt;KR, V&gt; grouped) {
+<span class="fc" id="L786">        Objects.requireNonNull(keySelector, &quot;keySelector can't be null&quot;);</span>
+<span class="fc" id="L787">        Objects.requireNonNull(grouped, &quot;grouped can't be null&quot;);</span>
+
+<span class="fc" id="L789">        final GroupedInternal&lt;KR, V&gt; groupedInternal = new GroupedInternal&lt;&gt;(grouped);</span>
+<span class="fc" id="L790">        final ProcessorGraphNode&lt;K, V&gt; selectKeyMapNode = internalSelectKey(keySelector, new NamedInternal(groupedInternal.name()));</span>
+<span class="fc" id="L791">        selectKeyMapNode.keyChangingOperation(true);</span>
+
+<span class="fc" id="L793">        builder.addGraphNode(graphNode, selectKeyMapNode);</span>
+
+<span class="fc" id="L795">        return new KGroupedStreamImpl&lt;&gt;(</span>
+<span class="fc" id="L796">            selectKeyMapNode.nodeName(),</span>
+            subTopologySourceNodes,
+            groupedInternal,
+            true,
+            selectKeyMapNode,
+            builder);
+    }
+
+    @Override
+    public KGroupedStream&lt;K, V&gt; groupByKey() {
+<span class="fc" id="L806">        return groupByKey(Grouped.with(keySerde, valueSerde));</span>
+    }
+
+    @Override
+    public KGroupedStream&lt;K, V&gt; groupByKey(final Grouped&lt;K, V&gt; grouped) {
+<span class="fc" id="L811">        Objects.requireNonNull(grouped, &quot;grouped can't be null&quot;);</span>
+
+<span class="fc" id="L813">        final GroupedInternal&lt;K, V&gt; groupedInternal = new GroupedInternal&lt;&gt;(grouped);</span>
+
+<span class="fc" id="L815">        return new KGroupedStreamImpl&lt;&gt;(</span>
+            name,
+            subTopologySourceNodes,
+            groupedInternal,
+            repartitionRequired,
+            graphNode,
+            builder);
+    }
+
+    @Override
+    public &lt;VO, VR&gt; KStream&lt;K, VR&gt; join(final KStream&lt;K, VO&gt; otherStream,
+                                        final ValueJoiner&lt;? super V, ? super VO, ? extends VR&gt; joiner,
+                                        final JoinWindows windows) {
+<span class="nc" id="L828">        return join(otherStream, toValueJoinerWithKey(joiner), windows);</span>
+    }
+
+    @Override
+    public &lt;VO, VR&gt; KStream&lt;K, VR&gt; join(final KStream&lt;K, VO&gt; otherStream,
+                                        final ValueJoinerWithKey&lt;? super K, ? super V, ? super VO, ? extends VR&gt; joiner,
+                                        final JoinWindows windows) {
+<span class="nc" id="L835">        return join(otherStream, joiner, windows, StreamJoined.with(null, null, null));</span>
+    }
+
+    @Override
+    public &lt;VO, VR&gt; KStream&lt;K, VR&gt; join(final KStream&lt;K, VO&gt; otherStream,
+                                        final ValueJoiner&lt;? super V, ? super VO, ? extends VR&gt; joiner,
+                                        final JoinWindows windows,
+                                        final StreamJoined&lt;K, V, VO&gt; streamJoined) {
+
+<span class="fc" id="L844">        return join(otherStream, toValueJoinerWithKey(joiner), windows, streamJoined);</span>
+    }
+
+    @Override
+    public &lt;VO, VR&gt; KStream&lt;K, VR&gt; join(final KStream&lt;K, VO&gt; otherStream,
+                                        final ValueJoinerWithKey&lt;? super K, ? super V, ? super VO, ? extends VR&gt; joiner,
+                                        final JoinWindows windows,
+                                        final StreamJoined&lt;K, V, VO&gt; streamJoined) {
+
+<span class="fc" id="L853">        return doJoin(</span>
+                otherStream,
+                joiner,
+                windows,
+                streamJoined,
+                new KStreamImplJoin(builder, false, false));
+    }
+
+    @Override
+    public &lt;VO, VR&gt; KStream&lt;K, VR&gt; leftJoin(final KStream&lt;K, VO&gt; otherStream,
+                                            final ValueJoiner&lt;? super V, ? super VO, ? extends VR&gt; joiner,
+                                            final JoinWindows windows) {
+<span class="nc" id="L865">        return leftJoin(otherStream, toValueJoinerWithKey(joiner), windows);</span>
+    }
+
+    @Override
+    public &lt;VO, VR&gt; KStream&lt;K, VR&gt; leftJoin(final KStream&lt;K, VO&gt; otherStream,
+                                            final ValueJoinerWithKey&lt;? super K, ? super V, ? super VO, ? extends VR&gt; joiner,
+                                            final JoinWindows windows) {
+<span class="nc" id="L872">        return leftJoin(otherStream, joiner, windows, StreamJoined.with(null, null, null));</span>
+    }
+
+    @Override
+    public &lt;VO, VR&gt; KStream&lt;K, VR&gt; leftJoin(final KStream&lt;K, VO&gt; otherStream,
+                                            final ValueJoiner&lt;? super V, ? super VO, ? extends VR&gt; joiner,
+                                            final JoinWindows windows,
+                                            final StreamJoined&lt;K, V, VO&gt; streamJoined) {
+<span class="nc" id="L880">        return doJoin(</span>
+            otherStream,
+<span class="nc" id="L882">            toValueJoinerWithKey(joiner),</span>
+            windows,
+            streamJoined,
+            new KStreamImplJoin(builder, true, false));
+    }
+
+    @Override
+    public &lt;VO, VR&gt; KStream&lt;K, VR&gt; leftJoin(final KStream&lt;K, VO&gt; otherStream,
+                                            final ValueJoinerWithKey&lt;? super K, ? super V, ? super VO, ? extends VR&gt; joiner,
+                                            final JoinWindows windows,
+                                            final StreamJoined&lt;K, V, VO&gt; streamJoined) {
+<span class="nc" id="L893">        return doJoin(</span>
+                otherStream,
+                joiner,
+                windows,
+                streamJoined,
+                new KStreamImplJoin(builder, true, false));
+    }
+
+    @Override
+    public &lt;VO, VR&gt; KStream&lt;K, VR&gt; outerJoin(final KStream&lt;K, VO&gt; otherStream,
+                                             final ValueJoiner&lt;? super V, ? super VO, ? extends VR&gt; joiner,
+                                             final JoinWindows windows) {
+<span class="nc" id="L905">        return outerJoin(otherStream, toValueJoinerWithKey(joiner), windows);</span>
+    }
+
+    @Override
+    public &lt;VO, VR&gt; KStream&lt;K, VR&gt; outerJoin(final KStream&lt;K, VO&gt; otherStream,
+                                             final ValueJoinerWithKey&lt;? super K, ? super V, ? super VO, ? extends VR&gt; joiner,
+                                             final JoinWindows windows) {
+<span class="nc" id="L912">        return outerJoin(otherStream, joiner, windows, StreamJoined.with(null, null, null));</span>
+    }
+
+    @Override
+    public &lt;VO, VR&gt; KStream&lt;K, VR&gt; outerJoin(final KStream&lt;K, VO&gt; otherStream,
+                                             final ValueJoiner&lt;? super V, ? super VO, ? extends VR&gt; joiner,
+                                             final JoinWindows windows,
+                                             final StreamJoined&lt;K, V, VO&gt; streamJoined) {
+
+<span class="nc" id="L921">        return outerJoin(otherStream, toValueJoinerWithKey(joiner), windows, streamJoined);</span>
+    }
+
+    @Override
+    public &lt;VO, VR&gt; KStream&lt;K, VR&gt; outerJoin(final KStream&lt;K, VO&gt; otherStream,
+                                             final ValueJoinerWithKey&lt;? super K, ? super V, ? super VO, ? extends VR&gt; joiner,
+                                             final JoinWindows windows,
+                                             final StreamJoined&lt;K, V, VO&gt; streamJoined) {
+
+<span class="nc" id="L930">        return doJoin(otherStream, joiner, windows, streamJoined, new KStreamImplJoin(builder, true, true));</span>
+    }
+
+    private &lt;VO, VR&gt; KStream&lt;K, VR&gt; doJoin(final KStream&lt;K, VO&gt; otherStream,
+                                           final ValueJoinerWithKey&lt;? super K, ? super V, ? super VO, ? extends VR&gt; joiner,
+                                           final JoinWindows windows,
+                                           final StreamJoined&lt;K, V, VO&gt; streamJoined,
+                                           final KStreamImplJoin join) {
+<span class="fc" id="L938">        Objects.requireNonNull(otherStream, &quot;otherStream can't be null&quot;);</span>
+<span class="fc" id="L939">        Objects.requireNonNull(joiner, &quot;joiner can't be null&quot;);</span>
+<span class="fc" id="L940">        Objects.requireNonNull(windows, &quot;windows can't be null&quot;);</span>
+<span class="fc" id="L941">        Objects.requireNonNull(streamJoined, &quot;streamJoined can't be null&quot;);</span>
+
+<span class="fc" id="L943">        KStreamImpl&lt;K, V&gt; joinThis = this;</span>
+<span class="fc" id="L944">        KStreamImpl&lt;K, VO&gt; joinOther = (KStreamImpl&lt;K, VO&gt;) otherStream;</span>
+
+<span class="fc" id="L946">        final StreamJoinedInternal&lt;K, V, VO&gt; streamJoinedInternal = new StreamJoinedInternal&lt;&gt;(streamJoined);</span>
+<span class="fc" id="L947">        final NamedInternal name = new NamedInternal(streamJoinedInternal.name());</span>
+<span class="fc bfc" id="L948" title="All 2 branches covered.">        if (joinThis.repartitionRequired) {</span>
+<span class="fc" id="L949">            final String joinThisName = joinThis.name;</span>
+<span class="fc" id="L950">            final String leftJoinRepartitionTopicName = name.suffixWithOrElseGet(&quot;-left&quot;, joinThisName);</span>
+<span class="fc" id="L951">            joinThis = joinThis.repartitionForJoin(leftJoinRepartitionTopicName, streamJoinedInternal.keySerde(), streamJoinedInternal.valueSerde());</span>
+        }
+
+<span class="fc bfc" id="L954" title="All 2 branches covered.">        if (joinOther.repartitionRequired) {</span>
+<span class="fc" id="L955">            final String joinOtherName = joinOther.name;</span>
+<span class="fc" id="L956">            final String rightJoinRepartitionTopicName = name.suffixWithOrElseGet(&quot;-right&quot;, joinOtherName);</span>
+<span class="fc" id="L957">            joinOther = joinOther.repartitionForJoin(rightJoinRepartitionTopicName, streamJoinedInternal.keySerde(), streamJoinedInternal.otherValueSerde());</span>
+        }
+
+<span class="fc" id="L960">        joinThis.ensureCopartitionWith(Collections.singleton(joinOther));</span>
+
+<span class="fc" id="L962">        return join.join(</span>
+            joinThis,
+            joinOther,
+            joiner,
+            windows,
+            streamJoined);
+    }
+
+    /**
+     * Repartition a stream. This is required on join operations occurring after
+     * an operation that changes the key, i.e, selectKey, map(..), flatMap(..).
+     */
+    private KStreamImpl&lt;K, V&gt; repartitionForJoin(final String repartitionName,
+                                                 final Serde&lt;K&gt; keySerdeOverride,
+                                                 final Serde&lt;V&gt; valueSerdeOverride) {
+<span class="fc bfc" id="L977" title="All 2 branches covered.">        final Serde&lt;K&gt; repartitionKeySerde = keySerdeOverride != null ? keySerdeOverride : keySerde;</span>
+<span class="fc bfc" id="L978" title="All 2 branches covered.">        final Serde&lt;V&gt; repartitionValueSerde = valueSerdeOverride != null ? valueSerdeOverride : valueSerde;</span>
+        final OptimizableRepartitionNodeBuilder&lt;K, V&gt; optimizableRepartitionNodeBuilder =
+<span class="fc" id="L980">            OptimizableRepartitionNode.optimizableRepartitionNodeBuilder();</span>
+        // we still need to create the repartitioned source each time
+        // as it increments the counter which
+        // is needed to maintain topology compatibility
+<span class="fc" id="L984">        final String repartitionedSourceName = createRepartitionedSource(</span>
+            builder,
+            repartitionKeySerde,
+            repartitionValueSerde,
+            repartitionName,
+            null,
+            optimizableRepartitionNodeBuilder);
+
+<span class="pc bpc" id="L992" title="3 of 4 branches missed.">        if (repartitionNode == null || !name.equals(repartitionName)) {</span>
+<span class="fc" id="L993">            repartitionNode = optimizableRepartitionNodeBuilder.build();</span>
+<span class="fc" id="L994">            builder.addGraphNode(graphNode, repartitionNode);</span>
+        }
+
+<span class="fc" id="L997">        return new KStreamImpl&lt;&gt;(</span>
+            repartitionedSourceName,
+            repartitionKeySerde,
+            repartitionValueSerde,
+<span class="fc" id="L1001">            Collections.singleton(repartitionedSourceName),</span>
+            false,
+            repartitionNode,
+            builder);
+    }
+
+    static &lt;K1, V1, RN extends BaseRepartitionNode&lt;K1, V1&gt;&gt; String createRepartitionedSource(final InternalStreamsBuilder builder,
+                                                                                             final Serde&lt;K1&gt; keySerde,
+                                                                                             final Serde&lt;V1&gt; valueSerde,
+                                                                                             final String repartitionTopicNamePrefix,
+                                                                                             final StreamPartitioner&lt;K1, V1&gt; streamPartitioner,
+                                                                                             final BaseRepartitionNodeBuilder&lt;K1, V1, RN&gt; baseRepartitionNodeBuilder) {
+
+<span class="fc bfc" id="L1014" title="All 2 branches covered.">        final String repartitionTopicName = repartitionTopicNamePrefix.endsWith(REPARTITION_TOPIC_SUFFIX) ?</span>
+<span class="fc" id="L1015">            repartitionTopicNamePrefix :</span>
+<span class="fc" id="L1016">            repartitionTopicNamePrefix + REPARTITION_TOPIC_SUFFIX;</span>
+
+        // Always need to generate the names to burn index counter for compatibility
+<span class="fc" id="L1019">        final String genSinkName = builder.newProcessorName(SINK_NAME);</span>
+<span class="fc" id="L1020">        final String genNullKeyFilterProcessorName = builder.newProcessorName(FILTER_NAME);</span>
+<span class="fc" id="L1021">        final String genSourceName = builder.newProcessorName(SOURCE_NAME);</span>
+
+        final String sinkName;
+        final String sourceName;
+        final String nullKeyFilterProcessorName;
+
+<span class="fc bfc" id="L1027" title="All 2 branches covered.">        if (repartitionTopicNamePrefix.matches(&quot;KSTREAM.*-[0-9]{10}&quot;)) {</span>
+<span class="fc" id="L1028">            sinkName = genSinkName;</span>
+<span class="fc" id="L1029">            sourceName = genSourceName;</span>
+<span class="fc" id="L1030">            nullKeyFilterProcessorName = genNullKeyFilterProcessorName;</span>
+        } else {
+<span class="fc" id="L1032">            sinkName = repartitionTopicName + &quot;-sink&quot;;</span>
+<span class="fc" id="L1033">            sourceName = repartitionTopicName + &quot;-source&quot;;</span>
+<span class="fc" id="L1034">            nullKeyFilterProcessorName = repartitionTopicName + &quot;-filter&quot;;</span>
+        }
+
+<span class="pc bnc" id="L1037" title="All 2 branches missed.">        final Predicate&lt;K1, V1&gt; notNullKeyPredicate = (k, v) -&gt; k != null;</span>
+<span class="fc" id="L1038">        final ProcessorParameters&lt;K1, V1, ?, ?&gt; processorParameters = new ProcessorParameters&lt;&gt;(</span>
+            new KStreamFilter&lt;&gt;(notNullKeyPredicate, false),
+            nullKeyFilterProcessorName
+        );
+
+<span class="fc" id="L1043">        baseRepartitionNodeBuilder.withKeySerde(keySerde)</span>
+<span class="fc" id="L1044">                                  .withValueSerde(valueSerde)</span>
+<span class="fc" id="L1045">                                  .withSourceName(sourceName)</span>
+<span class="fc" id="L1046">                                  .withRepartitionTopic(repartitionTopicName)</span>
+<span class="fc" id="L1047">                                  .withSinkName(sinkName)</span>
+<span class="fc" id="L1048">                                  .withProcessorParameters(processorParameters)</span>
+<span class="fc" id="L1049">                                  .withStreamPartitioner(streamPartitioner)</span>
+                                  // reusing the source name for the graph node name
+                                  // adding explicit variable as it simplifies logic
+<span class="fc" id="L1052">                                  .withNodeName(sourceName);</span>
+
+<span class="fc" id="L1054">        return sourceName;</span>
+    }
+
+    @Override
+    public &lt;VO, VR&gt; KStream&lt;K, VR&gt; join(final KTable&lt;K, VO&gt; table,
+                                        final ValueJoiner&lt;? super V, ? super VO, ? extends VR&gt; joiner) {
+<span class="nc" id="L1060">        return join(table, toValueJoinerWithKey(joiner));</span>
+    }
+
+    @Override
+    public &lt;VO, VR&gt; KStream&lt;K, VR&gt; join(final KTable&lt;K, VO&gt; table,
+                                        final ValueJoinerWithKey&lt;? super K, ? super V, ? super VO, ? extends VR&gt; joiner) {
+<span class="nc" id="L1066">        return join(table, joiner, Joined.with(null, null, null));</span>
+    }
+
+    @Override
+    public &lt;VO, VR&gt; KStream&lt;K, VR&gt; join(final KTable&lt;K, VO&gt; table,
+                                        final ValueJoiner&lt;? super V, ? super VO, ? extends VR&gt; joiner,
+                                        final Joined&lt;K, V, VO&gt; joined) {
+<span class="nc" id="L1073">        Objects.requireNonNull(table, &quot;table can't be null&quot;);</span>
+<span class="nc" id="L1074">        Objects.requireNonNull(joiner, &quot;joiner can't be null&quot;);</span>
+<span class="nc" id="L1075">        Objects.requireNonNull(joined, &quot;joined can't be null&quot;);</span>
+<span class="nc" id="L1076">        return join(table, toValueJoinerWithKey(joiner), joined);</span>
+    }
+
+    @Override
+    public &lt;VO, VR&gt; KStream&lt;K, VR&gt; join(final KTable&lt;K, VO&gt; table,
+                                        final ValueJoinerWithKey&lt;? super K, ? super V, ? super VO, ? extends VR&gt; joiner,
+                                        final Joined&lt;K, V, VO&gt; joined) {
+<span class="nc" id="L1083">        Objects.requireNonNull(table, &quot;table can't be null&quot;);</span>
+<span class="nc" id="L1084">        Objects.requireNonNull(joiner, &quot;joiner can't be null&quot;);</span>
+<span class="nc" id="L1085">        Objects.requireNonNull(joined, &quot;joined can't be null&quot;);</span>
+
+<span class="nc" id="L1087">        final JoinedInternal&lt;K, V, VO&gt; joinedInternal = new JoinedInternal&lt;&gt;(joined);</span>
+<span class="nc" id="L1088">        final String name = joinedInternal.name();</span>
+
+<span class="nc bnc" id="L1090" title="All 2 branches missed.">        if (repartitionRequired) {</span>
+<span class="nc" id="L1091">            final KStreamImpl&lt;K, V&gt; thisStreamRepartitioned = repartitionForJoin(</span>
+<span class="nc bnc" id="L1092" title="All 2 branches missed.">                    name != null ? name : this.name,</span>
+<span class="nc" id="L1093">                    joined.keySerde(),</span>
+<span class="nc" id="L1094">                    joined.valueSerde()</span>
+            );
+<span class="nc" id="L1096">            return thisStreamRepartitioned.doStreamTableJoin(table, joiner, joined, false);</span>
+        } else {
+<span class="nc" id="L1098">            return doStreamTableJoin(table, joiner, joined, false);</span>
+        }
+    }
+
+    @Override
+    public &lt;VO, VR&gt; KStream&lt;K, VR&gt; leftJoin(final KTable&lt;K, VO&gt; table, final ValueJoiner&lt;? super V, ? super VO, ? extends VR&gt; joiner) {
+<span class="nc" id="L1104">        return leftJoin(table, toValueJoinerWithKey(joiner));</span>
+    }
+
+    @Override
+    public &lt;VO, VR&gt; KStream&lt;K, VR&gt; leftJoin(final KTable&lt;K, VO&gt; table, final ValueJoinerWithKey&lt;? super K, ? super V, ? super VO, ? extends VR&gt; joiner) {
+<span class="nc" id="L1109">        return leftJoin(table, joiner, Joined.with(null, null, null));</span>
+    }
+
+    @Override
+    public &lt;VO, VR&gt; KStream&lt;K, VR&gt; leftJoin(final KTable&lt;K, VO&gt; table,
+                                            final ValueJoiner&lt;? super V, ? super VO, ? extends VR&gt; joiner,
+                                            final Joined&lt;K, V, VO&gt; joined) {
+<span class="nc" id="L1116">        Objects.requireNonNull(table, &quot;table can't be null&quot;);</span>
+<span class="nc" id="L1117">        Objects.requireNonNull(joiner, &quot;joiner can't be null&quot;);</span>
+<span class="nc" id="L1118">        Objects.requireNonNull(joined, &quot;joined can't be null&quot;);</span>
+
+<span class="nc" id="L1120">        return leftJoin(table, toValueJoinerWithKey(joiner), joined);</span>
+    }
+
+    @Override
+    public &lt;VO, VR&gt; KStream&lt;K, VR&gt; leftJoin(final KTable&lt;K, VO&gt; table,
+                                            final ValueJoinerWithKey&lt;? super K, ? super V, ? super VO, ? extends VR&gt; joiner,
+                                            final Joined&lt;K, V, VO&gt; joined) {
+<span class="nc" id="L1127">        Objects.requireNonNull(table, &quot;table can't be null&quot;);</span>
+<span class="nc" id="L1128">        Objects.requireNonNull(joiner, &quot;joiner can't be null&quot;);</span>
+<span class="nc" id="L1129">        Objects.requireNonNull(joined, &quot;joined can't be null&quot;);</span>
+<span class="nc" id="L1130">        final JoinedInternal&lt;K, V, VO&gt; joinedInternal = new JoinedInternal&lt;&gt;(joined);</span>
+<span class="nc" id="L1131">        final String name = joinedInternal.name();</span>
+
+<span class="nc bnc" id="L1133" title="All 2 branches missed.">        if (repartitionRequired) {</span>
+<span class="nc" id="L1134">            final KStreamImpl&lt;K, V&gt; thisStreamRepartitioned = repartitionForJoin(</span>
+<span class="nc bnc" id="L1135" title="All 2 branches missed.">                    name != null ? name : this.name,</span>
+<span class="nc" id="L1136">                    joined.keySerde(),</span>
+<span class="nc" id="L1137">                    joined.valueSerde()</span>
+            );
+<span class="nc" id="L1139">            return thisStreamRepartitioned.doStreamTableJoin(table, joiner, joined, true);</span>
+        } else {
+<span class="nc" id="L1141">            return doStreamTableJoin(table, joiner, joined, true);</span>
+        }
+    }
+
+    @Override
+    public &lt;KG, VG, VR&gt; KStream&lt;K, VR&gt; join(final GlobalKTable&lt;KG, VG&gt; globalTable,
+                                            final KeyValueMapper&lt;? super K, ? super V, ? extends KG&gt; keySelector,
+                                            final ValueJoiner&lt;? super V, ? super VG, ? extends VR&gt; joiner) {
+<span class="fc" id="L1149">        return join(globalTable, keySelector, toValueJoinerWithKey(joiner));</span>
+    }
+
+    @Override
+    public &lt;KG, VG, VR&gt; KStream&lt;K, VR&gt; join(final GlobalKTable&lt;KG, VG&gt; globalTable,
+                                            final KeyValueMapper&lt;? super K, ? super V, ? extends KG&gt; keySelector,
+                                            final ValueJoinerWithKey&lt;? super K, ? super V, ? super VG, ? extends VR&gt; joiner) {
+<span class="fc" id="L1156">        return globalTableJoin(globalTable, keySelector, joiner, false, NamedInternal.empty());</span>
+    }
+
+    @Override
+    public &lt;KG, VG, VR&gt; KStream&lt;K, VR&gt; join(final GlobalKTable&lt;KG, VG&gt; globalTable,
+                                            final KeyValueMapper&lt;? super K, ? super V, ? extends KG&gt; keySelector,
+                                            final ValueJoiner&lt;? super V, ? super VG, ? extends VR&gt; joiner,
+                                            final Named named) {
+<span class="nc" id="L1164">        return join(globalTable, keySelector, toValueJoinerWithKey(joiner), named);</span>
+    }
+
+    @Override
+    public &lt;KG, VG, VR&gt; KStream&lt;K, VR&gt; join(final GlobalKTable&lt;KG, VG&gt; globalTable,
+                                            final KeyValueMapper&lt;? super K, ? super V, ? extends KG&gt; keySelector,
+                                            final ValueJoinerWithKey&lt;? super K, ? super V, ? super VG, ? extends VR&gt; joiner,
+                                            final Named named) {
+<span class="nc" id="L1172">        return globalTableJoin(globalTable, keySelector, joiner, false, named);</span>
+    }
+
+    @Override
+    public &lt;KG, VG, VR&gt; KStream&lt;K, VR&gt; leftJoin(final GlobalKTable&lt;KG, VG&gt; globalTable,
+                                                final KeyValueMapper&lt;? super K, ? super V, ? extends KG&gt; keySelector,
+                                                final ValueJoiner&lt;? super V, ? super VG, ? extends VR&gt; joiner) {
+<span class="fc" id="L1179">        return leftJoin(globalTable, keySelector, toValueJoinerWithKey(joiner));</span>
+    }
+
+    @Override
+    public &lt;KG, VG, VR&gt; KStream&lt;K, VR&gt; leftJoin(final GlobalKTable&lt;KG, VG&gt; globalTable,
+                                                final KeyValueMapper&lt;? super K, ? super V, ? extends KG&gt; keySelector,
+                                                final ValueJoinerWithKey&lt;? super K, ? super V, ? super VG, ? extends VR&gt; joiner) {
+<span class="fc" id="L1186">        return globalTableJoin(globalTable, keySelector, joiner, true, NamedInternal.empty());</span>
+    }
+
+    @Override
+    public &lt;KG, VG, VR&gt; KStream&lt;K, VR&gt; leftJoin(final GlobalKTable&lt;KG, VG&gt; globalTable,
+                                                final KeyValueMapper&lt;? super K, ? super V, ? extends KG&gt; keySelector,
+                                                final ValueJoiner&lt;? super V, ? super VG, ? extends VR&gt; joiner,
+                                                final Named named) {
+<span class="nc" id="L1194">        return leftJoin(globalTable, keySelector, toValueJoinerWithKey(joiner), named);</span>
+    }
+
+    @Override
+    public &lt;KG, VG, VR&gt; KStream&lt;K, VR&gt; leftJoin(final GlobalKTable&lt;KG, VG&gt; globalTable,
+                                                final KeyValueMapper&lt;? super K, ? super V, ? extends KG&gt; keySelector,
+                                                final ValueJoinerWithKey&lt;? super K, ? super V, ? super VG, ? extends VR&gt; joiner,
+                                                final Named named) {
+<span class="nc" id="L1202">        return globalTableJoin(globalTable, keySelector, joiner, true, named);</span>
+    }
+
+    private &lt;KG, VG, VR&gt; KStream&lt;K, VR&gt; globalTableJoin(final GlobalKTable&lt;KG, VG&gt; globalTable,
+                                                        final KeyValueMapper&lt;? super K, ? super V, ? extends KG&gt; keySelector,
+                                                        final ValueJoinerWithKey&lt;? super K, ? super V, ? super VG, ? extends VR&gt; joiner,
+                                                        final boolean leftJoin,
+                                                        final Named named) {
+<span class="fc" id="L1210">        Objects.requireNonNull(globalTable, &quot;globalTable can't be null&quot;);</span>
+<span class="fc" id="L1211">        Objects.requireNonNull(keySelector, &quot;keySelector can't be null&quot;);</span>
+<span class="fc" id="L1212">        Objects.requireNonNull(joiner, &quot;joiner can't be null&quot;);</span>
+<span class="fc" id="L1213">        Objects.requireNonNull(named, &quot;named can't be null&quot;);</span>
+
+<span class="fc" id="L1215">        final KTableValueGetterSupplier&lt;KG, VG&gt; valueGetterSupplier =</span>
+<span class="fc" id="L1216">            ((GlobalKTableImpl&lt;KG, VG&gt;) globalTable).valueGetterSupplier();</span>
+<span class="fc" id="L1217">        final String name = new NamedInternal(named).orElseGenerateWithPrefix(builder, LEFTJOIN_NAME);</span>
+        // Old PAPI. Needs to be migrated.
+        @SuppressWarnings(&quot;deprecation&quot;)
+<span class="fc" id="L1220">        final org.apache.kafka.streams.processor.ProcessorSupplier&lt;K, V&gt; processorSupplier = new KStreamGlobalKTableJoin&lt;&gt;(</span>
+            valueGetterSupplier,
+            joiner,
+            keySelector,
+            leftJoin);
+<span class="fc" id="L1225">        final ProcessorParameters&lt;K, V, ?, ?&gt; processorParameters = new ProcessorParameters&lt;&gt;(processorSupplier, name);</span>
+<span class="fc" id="L1226">        final StreamTableJoinNode&lt;K, V&gt; streamTableJoinNode =</span>
+            new StreamTableJoinNode&lt;&gt;(name, processorParameters, new String[] {}, null);
+
+<span class="fc" id="L1229">        builder.addGraphNode(graphNode, streamTableJoinNode);</span>
+
+        // do not have serde for joined result
+<span class="fc" id="L1232">        return new KStreamImpl&lt;&gt;(</span>
+            name,
+            keySerde,
+            null,
+            subTopologySourceNodes,
+            repartitionRequired,
+            streamTableJoinNode,
+            builder);
+    }
+
+    @SuppressWarnings(&quot;unchecked&quot;)
+    private &lt;VO, VR&gt; KStream&lt;K, VR&gt; doStreamTableJoin(final KTable&lt;K, VO&gt; table,
+                                                      final ValueJoinerWithKey&lt;? super K, ? super V, ? super VO, ? extends VR&gt; joiner,
+                                                      final Joined&lt;K, V, VO&gt; joined,
+                                                      final boolean leftJoin) {
+<span class="nc" id="L1247">        Objects.requireNonNull(table, &quot;table can't be null&quot;);</span>
+<span class="nc" id="L1248">        Objects.requireNonNull(joiner, &quot;joiner can't be null&quot;);</span>
+
+<span class="nc" id="L1250">        final Set&lt;String&gt; allSourceNodes = ensureCopartitionWith(Collections.singleton((AbstractStream&lt;K, VO&gt;) table));</span>
+
+<span class="nc" id="L1252">        final JoinedInternal&lt;K, V, VO&gt; joinedInternal = new JoinedInternal&lt;&gt;(joined);</span>
+<span class="nc" id="L1253">        final NamedInternal renamed = new NamedInternal(joinedInternal.name());</span>
+
+<span class="nc bnc" id="L1255" title="All 2 branches missed.">        final String name = renamed.orElseGenerateWithPrefix(builder, leftJoin ? LEFTJOIN_NAME : JOIN_NAME);</span>
+        // Old PAPI. Needs to be migrated.
+        @SuppressWarnings(&quot;deprecation&quot;)
+<span class="nc" id="L1258">        final org.apache.kafka.streams.processor.ProcessorSupplier&lt;K, V&gt; processorSupplier = new KStreamKTableJoin&lt;&gt;(</span>
+<span class="nc" id="L1259">            ((KTableImpl&lt;K, ?, VO&gt;) table).valueGetterSupplier(),</span>
+            joiner,
+            leftJoin);
+
+<span class="nc" id="L1263">        final ProcessorParameters&lt;K, V, ?, ?&gt; processorParameters = new ProcessorParameters&lt;&gt;(processorSupplier, name);</span>
+<span class="nc" id="L1264">        final StreamTableJoinNode&lt;K, V&gt; streamTableJoinNode = new StreamTableJoinNode&lt;&gt;(</span>
+            name,
+            processorParameters,
+<span class="nc" id="L1267">            ((KTableImpl&lt;K, ?, VO&gt;) table).valueGetterSupplier().storeNames(),</span>
+            this.name
+        );
+
+<span class="nc" id="L1271">        builder.addGraphNode(graphNode, streamTableJoinNode);</span>
+
+        // do not have serde for joined result
+<span class="nc" id="L1274">        return new KStreamImpl&lt;&gt;(</span>
+            name,
+<span class="nc bnc" id="L1276" title="All 2 branches missed.">            joined.keySerde() != null ? joined.keySerde() : keySerde,</span>
+            null,
+            allSourceNodes,
+            false,
+            streamTableJoinNode,
+            builder);
+    }
+
+    @Override
+    public &lt;KR, VR&gt; KStream&lt;KR, VR&gt; transform(final TransformerSupplier&lt;? super K, ? super V, KeyValue&lt;KR, VR&gt;&gt; transformerSupplier,
+                                              final String... stateStoreNames) {
+<span class="nc" id="L1287">        Objects.requireNonNull(transformerSupplier, &quot;transformerSupplier can't be null&quot;);</span>
+<span class="nc" id="L1288">        final String name = builder.newProcessorName(TRANSFORM_NAME);</span>
+<span class="nc" id="L1289">        return flatTransform(new TransformerSupplierAdapter&lt;&gt;(transformerSupplier), Named.as(name), stateStoreNames);</span>
+    }
+
+    @Override
+    public &lt;KR, VR&gt; KStream&lt;KR, VR&gt; transform(final TransformerSupplier&lt;? super K, ? super V, KeyValue&lt;KR, VR&gt;&gt; transformerSupplier,
+                                              final Named named,
+                                              final String... stateStoreNames) {
+<span class="nc" id="L1296">        Objects.requireNonNull(transformerSupplier, &quot;transformerSupplier can't be null&quot;);</span>
+<span class="nc" id="L1297">        return flatTransform(new TransformerSupplierAdapter&lt;&gt;(transformerSupplier), named, stateStoreNames);</span>
+    }
+
+    @Override
+    public &lt;K1, V1&gt; KStream&lt;K1, V1&gt; flatTransform(final TransformerSupplier&lt;? super K, ? super V, Iterable&lt;KeyValue&lt;K1, V1&gt;&gt;&gt; transformerSupplier,
+                                                  final String... stateStoreNames) {
+<span class="nc" id="L1303">        Objects.requireNonNull(transformerSupplier, &quot;transformerSupplier can't be null&quot;);</span>
+<span class="nc" id="L1304">        final String name = builder.newProcessorName(TRANSFORM_NAME);</span>
+<span class="nc" id="L1305">        return flatTransform(transformerSupplier, Named.as(name), stateStoreNames);</span>
+    }
+
+    @Override
+    public &lt;K1, V1&gt; KStream&lt;K1, V1&gt; flatTransform(final TransformerSupplier&lt;? super K, ? super V, Iterable&lt;KeyValue&lt;K1, V1&gt;&gt;&gt; transformerSupplier,
+                                                  final Named named,
+                                                  final String... stateStoreNames) {
+<span class="nc" id="L1312">        Objects.requireNonNull(transformerSupplier, &quot;transformerSupplier can't be null&quot;);</span>
+<span class="nc" id="L1313">        Objects.requireNonNull(named, &quot;named can't be null&quot;);</span>
+<span class="nc" id="L1314">        Objects.requireNonNull(stateStoreNames, &quot;stateStoreNames can't be a null array&quot;);</span>
+<span class="nc" id="L1315">        ApiUtils.checkSupplier(transformerSupplier);</span>
+<span class="nc bnc" id="L1316" title="All 2 branches missed.">        for (final String stateStoreName : stateStoreNames) {</span>
+<span class="nc" id="L1317">            Objects.requireNonNull(stateStoreName, &quot;stateStoreNames can't contain `null` as store name&quot;);</span>
+        }
+
+<span class="nc" id="L1320">        final String name = new NamedInternal(named).name();</span>
+<span class="nc" id="L1321">        final StatefulProcessorNode&lt;? super K, ? super V&gt; transformNode = new StatefulProcessorNode&lt;&gt;(</span>
+            name,
+            new ProcessorParameters&lt;&gt;(new KStreamFlatTransform&lt;&gt;(transformerSupplier), name),
+            stateStoreNames);
+<span class="nc" id="L1325">        transformNode.keyChangingOperation(true);</span>
+
+<span class="nc" id="L1327">        builder.addGraphNode(graphNode, transformNode);</span>
+
+        // cannot inherit key and value serde
+<span class="nc" id="L1330">        return new KStreamImpl&lt;&gt;(</span>
+            name,
+            null,
+            null,
+            subTopologySourceNodes,
+            true,
+            transformNode,
+            builder);
+    }
+
+    @Override
+    public &lt;VR&gt; KStream&lt;K, VR&gt; transformValues(final ValueTransformerSupplier&lt;? super V, ? extends VR&gt; valueTransformerSupplier,
+                                               final String... stateStoreNames) {
+<span class="nc" id="L1343">        Objects.requireNonNull(valueTransformerSupplier, &quot;valueTransformerSupplier can't be null&quot;);</span>
+<span class="nc" id="L1344">        return doTransformValues(</span>
+<span class="nc" id="L1345">            toValueTransformerWithKeySupplier(valueTransformerSupplier),</span>
+<span class="nc" id="L1346">            NamedInternal.empty(),</span>
+            stateStoreNames);
+    }
+
+    @Override
+    public &lt;VR&gt; KStream&lt;K, VR&gt; transformValues(final ValueTransformerSupplier&lt;? super V, ? extends VR&gt; valueTransformerSupplier,
+                                               final Named named,
+                                               final String... stateStoreNames) {
+<span class="nc" id="L1354">        Objects.requireNonNull(valueTransformerSupplier, &quot;valueTransformerSupplier can't be null&quot;);</span>
+<span class="nc" id="L1355">        Objects.requireNonNull(named, &quot;named can't be null&quot;);</span>
+<span class="nc" id="L1356">        return doTransformValues(</span>
+<span class="nc" id="L1357">            toValueTransformerWithKeySupplier(valueTransformerSupplier),</span>
+            new NamedInternal(named),
+            stateStoreNames);
+    }
+
+    @Override
+    public &lt;VR&gt; KStream&lt;K, VR&gt; transformValues(final ValueTransformerWithKeySupplier&lt;? super K, ? super V, ? extends VR&gt; valueTransformerSupplier,
+                                               final String... stateStoreNames) {
+<span class="nc" id="L1365">        Objects.requireNonNull(valueTransformerSupplier, &quot;valueTransformerSupplier can't be null&quot;);</span>
+<span class="nc" id="L1366">        return doTransformValues(valueTransformerSupplier, NamedInternal.empty(), stateStoreNames);</span>
+    }
+
+    @Override
+    public &lt;VR&gt; KStream&lt;K, VR&gt; transformValues(final ValueTransformerWithKeySupplier&lt;? super K, ? super V, ? extends VR&gt; valueTransformerSupplier,
+                                               final Named named,
+                                               final String... stateStoreNames) {
+<span class="nc" id="L1373">        Objects.requireNonNull(valueTransformerSupplier, &quot;valueTransformerSupplier can't be null&quot;);</span>
+<span class="nc" id="L1374">        Objects.requireNonNull(named, &quot;named can't be null&quot;);</span>
+<span class="nc" id="L1375">        return doTransformValues(valueTransformerSupplier, new NamedInternal(named), stateStoreNames);</span>
+    }
+
+    private &lt;VR&gt; KStream&lt;K, VR&gt; doTransformValues(final ValueTransformerWithKeySupplier&lt;? super K, ? super V, ? extends VR&gt; valueTransformerWithKeySupplier,
+                                                  final NamedInternal named,
+                                                  final String... stateStoreNames) {
+<span class="nc" id="L1381">        Objects.requireNonNull(stateStoreNames, &quot;stateStoreNames can't be a null array&quot;);</span>
+<span class="nc bnc" id="L1382" title="All 2 branches missed.">        for (final String stateStoreName : stateStoreNames) {</span>
+<span class="nc" id="L1383">            Objects.requireNonNull(stateStoreName, &quot;stateStoreNames can't contain `null` as store name&quot;);</span>
+        }
+<span class="nc" id="L1385">        ApiUtils.checkSupplier(valueTransformerWithKeySupplier);</span>
+
+<span class="nc" id="L1387">        final String name = named.orElseGenerateWithPrefix(builder, TRANSFORMVALUES_NAME);</span>
+<span class="nc" id="L1388">        final StatefulProcessorNode&lt;? super K, ? super V&gt; transformNode = new StatefulProcessorNode&lt;&gt;(</span>
+            name,
+            new ProcessorParameters&lt;&gt;(new KStreamTransformValues&lt;&gt;(valueTransformerWithKeySupplier), name),
+            stateStoreNames);
+<span class="nc" id="L1392">        transformNode.setValueChangingOperation(true);</span>
+
+<span class="nc" id="L1394">        builder.addGraphNode(graphNode, transformNode);</span>
+
+        // cannot inherit value serde
+<span class="nc" id="L1397">        return new KStreamImpl&lt;&gt;(</span>
+            name,
+            keySerde,
+            null,
+            subTopologySourceNodes,
+            repartitionRequired,
+            transformNode,
+            builder);
+    }
+
+    @Override
+    public &lt;VR&gt; KStream&lt;K, VR&gt; flatTransformValues(final ValueTransformerSupplier&lt;? super V, Iterable&lt;VR&gt;&gt; valueTransformerSupplier,
+                                                   final String... stateStoreNames) {
+<span class="nc" id="L1410">        Objects.requireNonNull(valueTransformerSupplier, &quot;valueTransformerSupplier can't be null&quot;);</span>
+<span class="nc" id="L1411">        return doFlatTransformValues(</span>
+<span class="nc" id="L1412">            toValueTransformerWithKeySupplier(valueTransformerSupplier),</span>
+<span class="nc" id="L1413">            NamedInternal.empty(),</span>
+            stateStoreNames);
+    }
+
+    @Override
+    public &lt;VR&gt; KStream&lt;K, VR&gt; flatTransformValues(final ValueTransformerSupplier&lt;? super V, Iterable&lt;VR&gt;&gt; valueTransformerSupplier,
+                                                   final Named named,
+                                                   final String... stateStoreNames) {
+<span class="nc" id="L1421">        Objects.requireNonNull(valueTransformerSupplier, &quot;valueTransformerSupplier can't be null&quot;);</span>
+<span class="nc" id="L1422">        return doFlatTransformValues(</span>
+<span class="nc" id="L1423">            toValueTransformerWithKeySupplier(valueTransformerSupplier),</span>
+            named,
+            stateStoreNames);
+    }
+
+    @Override
+    public &lt;VR&gt; KStream&lt;K, VR&gt; flatTransformValues(final ValueTransformerWithKeySupplier&lt;? super K, ? super V, Iterable&lt;VR&gt;&gt; valueTransformerSupplier,
+                                                   final String... stateStoreNames) {
+<span class="nc" id="L1431">        Objects.requireNonNull(valueTransformerSupplier, &quot;valueTransformerSupplier can't be null&quot;);</span>
+<span class="nc" id="L1432">        return doFlatTransformValues(valueTransformerSupplier, NamedInternal.empty(), stateStoreNames);</span>
+    }
+
+    @Override
+    public &lt;VR&gt; KStream&lt;K, VR&gt; flatTransformValues(final ValueTransformerWithKeySupplier&lt;? super K, ? super V, Iterable&lt;VR&gt;&gt; valueTransformerSupplier,
+                                                   final Named named,
+                                                   final String... stateStoreNames) {
+<span class="nc" id="L1439">        Objects.requireNonNull(valueTransformerSupplier, &quot;valueTransformerSupplier can't be null&quot;);</span>
+<span class="nc" id="L1440">        return doFlatTransformValues(valueTransformerSupplier, named, stateStoreNames);</span>
+    }
+
+    private &lt;VR&gt; KStream&lt;K, VR&gt; doFlatTransformValues(final ValueTransformerWithKeySupplier&lt;? super K, ? super V, Iterable&lt;VR&gt;&gt; valueTransformerWithKeySupplier,
+                                                      final Named named,
+                                                      final String... stateStoreNames) {
+<span class="nc" id="L1446">        Objects.requireNonNull(stateStoreNames, &quot;stateStoreNames can't be a null array&quot;);</span>
+<span class="nc bnc" id="L1447" title="All 2 branches missed.">        for (final String stateStoreName : stateStoreNames) {</span>
+<span class="nc" id="L1448">            Objects.requireNonNull(stateStoreName, &quot;stateStoreNames can't contain `null` as store name&quot;);</span>
+        }
+<span class="nc" id="L1450">        ApiUtils.checkSupplier(valueTransformerWithKeySupplier);</span>
+
+<span class="nc" id="L1452">        final String name = new NamedInternal(named).orElseGenerateWithPrefix(builder, TRANSFORMVALUES_NAME);</span>
+<span class="nc" id="L1453">        final StatefulProcessorNode&lt;? super K, ? super V&gt; transformNode = new StatefulProcessorNode&lt;&gt;(</span>
+            name,
+            new ProcessorParameters&lt;&gt;(new KStreamFlatTransformValues&lt;&gt;(valueTransformerWithKeySupplier), name),
+            stateStoreNames);
+<span class="nc" id="L1457">        transformNode.setValueChangingOperation(true);</span>
+
+<span class="nc" id="L1459">        builder.addGraphNode(graphNode, transformNode);</span>
+
+        // cannot inherit value serde
+<span class="nc" id="L1462">        return new KStreamImpl&lt;&gt;(</span>
+            name,
+            keySerde,
+            null,
+            subTopologySourceNodes,
+            repartitionRequired,
+            transformNode,
+            builder);
+    }
+
+    @Override
+    @Deprecated
+    public void process(final org.apache.kafka.streams.processor.ProcessorSupplier&lt;? super K, ? super V&gt; processorSupplier,
+                        final String... stateStoreNames) {
+<span class="fc" id="L1476">        process(processorSupplier, Named.as(builder.newProcessorName(PROCESSOR_NAME)), stateStoreNames);</span>
+<span class="fc" id="L1477">    }</span>
+
+    @Override
+    public void process(final ProcessorSupplier&lt;? super K, ? super V, Void, Void&gt; processorSupplier,
+                        final String... stateStoreNames) {
+<span class="nc" id="L1482">        process(processorSupplier, Named.as(builder.newProcessorName(PROCESSOR_NAME)), stateStoreNames);</span>
+<span class="nc" id="L1483">    }</span>
+
+    @Override
+    @Deprecated
+    public void process(final org.apache.kafka.streams.processor.ProcessorSupplier&lt;? super K, ? super V&gt; processorSupplier,
+                        final Named named,
+                        final String... stateStoreNames) {
+<span class="fc" id="L1490">        Objects.requireNonNull(processorSupplier, &quot;processorSupplier can't be null&quot;);</span>
+<span class="fc" id="L1491">        Objects.requireNonNull(named, &quot;named can't be null&quot;);</span>
+<span class="fc" id="L1492">        Objects.requireNonNull(stateStoreNames, &quot;stateStoreNames can't be a null array&quot;);</span>
+<span class="fc" id="L1493">        ApiUtils.checkSupplier(processorSupplier);</span>
+<span class="fc bfc" id="L1494" title="All 2 branches covered.">        for (final String stateStoreName : stateStoreNames) {</span>
+<span class="fc" id="L1495">            Objects.requireNonNull(stateStoreName, &quot;stateStoreNames can't be null&quot;);</span>
+        }
+
+<span class="fc" id="L1498">        final String name = new NamedInternal(named).name();</span>
+<span class="fc" id="L1499">        final StatefulProcessorNode&lt;? super K, ? super V&gt; processNode = new StatefulProcessorNode&lt;&gt;(</span>
+            name,
+            new ProcessorParameters&lt;&gt;(processorSupplier, name),
+            stateStoreNames);
+
+<span class="fc" id="L1504">        builder.addGraphNode(graphNode, processNode);</span>
+<span class="fc" id="L1505">    }</span>
+
+    @Override
+    public void process(final ProcessorSupplier&lt;? super K, ? super V, Void, Void&gt; processorSupplier,
+                        final Named named,
+                        final String... stateStoreNames) {
+<span class="nc" id="L1511">        Objects.requireNonNull(processorSupplier, &quot;processorSupplier can't be null&quot;);</span>
+<span class="nc" id="L1512">        Objects.requireNonNull(named, &quot;named can't be null&quot;);</span>
+<span class="nc" id="L1513">        Objects.requireNonNull(stateStoreNames, &quot;stateStoreNames can't be a null array&quot;);</span>
+<span class="nc" id="L1514">        ApiUtils.checkSupplier(processorSupplier);</span>
+<span class="nc bnc" id="L1515" title="All 2 branches missed.">        for (final String stateStoreName : stateStoreNames) {</span>
+<span class="nc" id="L1516">            Objects.requireNonNull(stateStoreName, &quot;stateStoreNames can't be null&quot;);</span>
+        }
+
+<span class="nc" id="L1519">        final String name = new NamedInternal(named).name();</span>
+<span class="nc" id="L1520">        final StatefulProcessorNode&lt;? super K, ? super V&gt; processNode = new StatefulProcessorNode&lt;&gt;(</span>
+            name,
+            new ProcessorParameters&lt;&gt;(processorSupplier, name),
+            stateStoreNames);
+
+<span class="nc" id="L1525">        builder.addGraphNode(graphNode, processNode);</span>
+<span class="nc" id="L1526">    }</span>
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

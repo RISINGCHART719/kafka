@@ -1,0 +1,160 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>SubscriptionWrapperSerde.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">streams</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.streams.kstream.internals.foreignkeyjoin</a> &gt; <span class="el_source">SubscriptionWrapperSerde.java</span></div><h1>SubscriptionWrapperSerde.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.streams.kstream.internals.foreignkeyjoin;
+
+import org.apache.kafka.common.errors.UnsupportedVersionException;
+import org.apache.kafka.common.serialization.Deserializer;
+import org.apache.kafka.common.serialization.Serde;
+import org.apache.kafka.common.serialization.Serializer;
+import org.apache.kafka.streams.kstream.internals.WrappingNullableDeserializer;
+import org.apache.kafka.streams.kstream.internals.WrappingNullableSerde;
+import org.apache.kafka.streams.kstream.internals.WrappingNullableSerializer;
+import org.apache.kafka.streams.processor.internals.SerdeGetter;
+
+import java.nio.ByteBuffer;
+import java.util.function.Supplier;
+
+public class SubscriptionWrapperSerde&lt;K&gt; extends WrappingNullableSerde&lt;SubscriptionWrapper&lt;K&gt;, K, Void&gt; {
+    public SubscriptionWrapperSerde(final Supplier&lt;String&gt; primaryKeySerializationPseudoTopicSupplier,
+                                    final Serde&lt;K&gt; primaryKeySerde) {
+<span class="nc" id="L34">        super(</span>
+            new SubscriptionWrapperSerializer&lt;&gt;(primaryKeySerializationPseudoTopicSupplier,
+<span class="nc bnc" id="L36" title="All 2 branches missed.">                                                primaryKeySerde == null ? null : primaryKeySerde.serializer()),</span>
+            new SubscriptionWrapperDeserializer&lt;&gt;(primaryKeySerializationPseudoTopicSupplier,
+<span class="nc bnc" id="L38" title="All 2 branches missed.">                                                  primaryKeySerde == null ? null : primaryKeySerde.deserializer())</span>
+        );
+<span class="nc" id="L40">    }</span>
+
+    private static class SubscriptionWrapperSerializer&lt;K&gt;
+        implements Serializer&lt;SubscriptionWrapper&lt;K&gt;&gt;, WrappingNullableSerializer&lt;SubscriptionWrapper&lt;K&gt;, K, Void&gt; {
+
+        private final Supplier&lt;String&gt; primaryKeySerializationPseudoTopicSupplier;
+<span class="nc" id="L46">        private String primaryKeySerializationPseudoTopic = null;</span>
+        private Serializer&lt;K&gt; primaryKeySerializer;
+
+        SubscriptionWrapperSerializer(final Supplier&lt;String&gt; primaryKeySerializationPseudoTopicSupplier,
+<span class="nc" id="L50">                                      final Serializer&lt;K&gt; primaryKeySerializer) {</span>
+<span class="nc" id="L51">            this.primaryKeySerializationPseudoTopicSupplier = primaryKeySerializationPseudoTopicSupplier;</span>
+<span class="nc" id="L52">            this.primaryKeySerializer = primaryKeySerializer;</span>
+<span class="nc" id="L53">        }</span>
+
+        @SuppressWarnings(&quot;unchecked&quot;)
+        @Override
+        public void setIfUnset(final SerdeGetter getter) {
+<span class="nc bnc" id="L58" title="All 2 branches missed.">            if (primaryKeySerializer == null) {</span>
+<span class="nc" id="L59">                primaryKeySerializer = (Serializer&lt;K&gt;) getter.keySerde().serializer();</span>
+            }
+<span class="nc" id="L61">        }</span>
+
+        @Override
+        public byte[] serialize(final String ignored, final SubscriptionWrapper&lt;K&gt; data) {
+            //{1-bit-isHashNull}{7-bits-version}{1-byte-instruction}{Optional-16-byte-Hash}{PK-serialized}
+
+            //7-bit (0x7F) maximum for data version.
+<span class="nc bnc" id="L68" title="All 2 branches missed.">            if (Byte.compare((byte) 0x7F, data.getVersion()) &lt; 0) {</span>
+<span class="nc" id="L69">                throw new UnsupportedVersionException(&quot;SubscriptionWrapper version is larger than maximum supported 0x7F&quot;);</span>
+            }
+
+<span class="nc bnc" id="L72" title="All 2 branches missed.">            if (primaryKeySerializationPseudoTopic == null) {</span>
+<span class="nc" id="L73">                primaryKeySerializationPseudoTopic = primaryKeySerializationPseudoTopicSupplier.get();</span>
+            }
+
+<span class="nc" id="L76">            final byte[] primaryKeySerializedData = primaryKeySerializer.serialize(</span>
+                primaryKeySerializationPseudoTopic,
+<span class="nc" id="L78">                data.getPrimaryKey()</span>
+            );
+
+            final ByteBuffer buf;
+<span class="nc bnc" id="L82" title="All 2 branches missed.">            if (data.getHash() != null) {</span>
+<span class="nc" id="L83">                buf = ByteBuffer.allocate(2 + 2 * Long.BYTES + primaryKeySerializedData.length);</span>
+<span class="nc" id="L84">                buf.put(data.getVersion());</span>
+            } else {
+                //Don't store hash as it's null.
+<span class="nc" id="L87">                buf = ByteBuffer.allocate(2 + primaryKeySerializedData.length);</span>
+<span class="nc" id="L88">                buf.put((byte) (data.getVersion() | (byte) 0x80));</span>
+            }
+
+<span class="nc" id="L91">            buf.put(data.getInstruction().getValue());</span>
+<span class="nc" id="L92">            final long[] elem = data.getHash();</span>
+<span class="nc bnc" id="L93" title="All 2 branches missed.">            if (data.getHash() != null) {</span>
+<span class="nc" id="L94">                buf.putLong(elem[0]);</span>
+<span class="nc" id="L95">                buf.putLong(elem[1]);</span>
+            }
+<span class="nc" id="L97">            buf.put(primaryKeySerializedData);</span>
+<span class="nc" id="L98">            return buf.array();</span>
+        }
+
+    }
+
+    private static class SubscriptionWrapperDeserializer&lt;K&gt;
+        implements Deserializer&lt;SubscriptionWrapper&lt;K&gt;&gt;, WrappingNullableDeserializer&lt;SubscriptionWrapper&lt;K&gt;, K, Void&gt; {
+
+        private final Supplier&lt;String&gt; primaryKeySerializationPseudoTopicSupplier;
+<span class="nc" id="L107">        private String primaryKeySerializationPseudoTopic = null;</span>
+        private Deserializer&lt;K&gt; primaryKeyDeserializer;
+
+        SubscriptionWrapperDeserializer(final Supplier&lt;String&gt; primaryKeySerializationPseudoTopicSupplier,
+<span class="nc" id="L111">                                        final Deserializer&lt;K&gt; primaryKeyDeserializer) {</span>
+<span class="nc" id="L112">            this.primaryKeySerializationPseudoTopicSupplier = primaryKeySerializationPseudoTopicSupplier;</span>
+<span class="nc" id="L113">            this.primaryKeyDeserializer = primaryKeyDeserializer;</span>
+<span class="nc" id="L114">        }</span>
+
+        @SuppressWarnings(&quot;unchecked&quot;)
+        @Override
+        public void setIfUnset(final SerdeGetter getter) {
+<span class="nc bnc" id="L119" title="All 2 branches missed.">            if (primaryKeyDeserializer == null) {</span>
+<span class="nc" id="L120">                primaryKeyDeserializer = (Deserializer&lt;K&gt;) getter.keySerde().deserializer();</span>
+            }
+<span class="nc" id="L122">        }</span>
+
+        @Override
+        public SubscriptionWrapper&lt;K&gt; deserialize(final String ignored, final byte[] data) {
+            //{7-bits-version}{1-bit-isHashNull}{1-byte-instruction}{Optional-16-byte-Hash}{PK-serialized}
+<span class="nc" id="L127">            final ByteBuffer buf = ByteBuffer.wrap(data);</span>
+<span class="nc" id="L128">            final byte versionAndIsHashNull = buf.get();</span>
+<span class="nc" id="L129">            final byte version = (byte) (0x7F &amp; versionAndIsHashNull);</span>
+<span class="nc bnc" id="L130" title="All 2 branches missed.">            final boolean isHashNull = (0x80 &amp; versionAndIsHashNull) == 0x80;</span>
+<span class="nc" id="L131">            final SubscriptionWrapper.Instruction inst = SubscriptionWrapper.Instruction.fromValue(buf.get());</span>
+
+            final long[] hash;
+<span class="nc" id="L134">            int lengthSum = 2; //The first 2 bytes</span>
+<span class="nc bnc" id="L135" title="All 2 branches missed.">            if (isHashNull) {</span>
+<span class="nc" id="L136">                hash = null;</span>
+            } else {
+<span class="nc" id="L138">                hash = new long[2];</span>
+<span class="nc" id="L139">                hash[0] = buf.getLong();</span>
+<span class="nc" id="L140">                hash[1] = buf.getLong();</span>
+<span class="nc" id="L141">                lengthSum += 2 * Long.BYTES;</span>
+            }
+
+<span class="nc" id="L144">            final byte[] primaryKeyRaw = new byte[data.length - lengthSum]; //The remaining data is the serialized pk</span>
+<span class="nc" id="L145">            buf.get(primaryKeyRaw, 0, primaryKeyRaw.length);</span>
+
+<span class="nc bnc" id="L147" title="All 2 branches missed.">            if (primaryKeySerializationPseudoTopic == null) {</span>
+<span class="nc" id="L148">                primaryKeySerializationPseudoTopic = primaryKeySerializationPseudoTopicSupplier.get();</span>
+            }
+
+<span class="nc" id="L151">            final K primaryKey = primaryKeyDeserializer.deserialize(primaryKeySerializationPseudoTopic,</span>
+                                                                    primaryKeyRaw);
+
+<span class="nc" id="L154">            return new SubscriptionWrapper&lt;&gt;(hash, inst, primaryKey, version);</span>
+        }
+
+    }
+
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

@@ -1,0 +1,827 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>StreamsMetricsImpl.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">streams</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.streams.processor.internals.metrics</a> &gt; <span class="el_source">StreamsMetricsImpl.java</span></div><h1>StreamsMetricsImpl.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.streams.processor.internals.metrics;
+
+import org.apache.kafka.common.Metric;
+import org.apache.kafka.common.MetricName;
+import org.apache.kafka.common.metrics.Gauge;
+import org.apache.kafka.common.metrics.MetricConfig;
+import org.apache.kafka.common.metrics.Metrics;
+import org.apache.kafka.common.metrics.Sensor;
+import org.apache.kafka.common.metrics.Sensor.RecordingLevel;
+import org.apache.kafka.common.metrics.stats.Avg;
+import org.apache.kafka.common.metrics.stats.CumulativeCount;
+import org.apache.kafka.common.metrics.stats.CumulativeSum;
+import org.apache.kafka.common.metrics.stats.Max;
+import org.apache.kafka.common.metrics.stats.Min;
+import org.apache.kafka.common.metrics.stats.Rate;
+import org.apache.kafka.common.metrics.stats.Value;
+import org.apache.kafka.common.metrics.stats.WindowedCount;
+import org.apache.kafka.common.metrics.stats.WindowedSum;
+import org.apache.kafka.common.utils.Time;
+import org.apache.kafka.streams.StreamsMetrics;
+import org.apache.kafka.streams.state.internals.metrics.RocksDBMetricsRecordingTrigger;
+
+import java.util.Collections;
+import java.util.Deque;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.LinkedList;
+import java.util.Map;
+import java.util.Objects;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
+
+public class StreamsMetricsImpl implements StreamsMetrics {
+
+<span class="fc" id="L53">    public enum Version {</span>
+<span class="fc" id="L54">        LATEST</span>
+    }
+
+    static class ImmutableMetricValue&lt;T&gt; implements Gauge&lt;T&gt; {
+        private final T value;
+
+<span class="fc" id="L60">        public ImmutableMetricValue(final T value) {</span>
+<span class="fc" id="L61">            this.value = value;</span>
+<span class="fc" id="L62">        }</span>
+
+        @Override
+        public T value(final MetricConfig config, final long now) {
+<span class="fc" id="L66">            return value;</span>
+        }
+
+        @Override
+        public boolean equals(final Object o) {
+<span class="nc bnc" id="L71" title="All 2 branches missed.">            if (this == o) {</span>
+<span class="nc" id="L72">                return true;</span>
+            }
+<span class="nc bnc" id="L74" title="All 4 branches missed.">            if (o == null || getClass() != o.getClass()) {</span>
+<span class="nc" id="L75">                return false;</span>
+            }
+<span class="nc" id="L77">            final ImmutableMetricValue&lt;?&gt; that = (ImmutableMetricValue&lt;?&gt;) o;</span>
+<span class="nc" id="L78">            return Objects.equals(value, that.value);</span>
+        }
+
+        @Override
+        public int hashCode() {
+<span class="nc" id="L83">            return Objects.hash(value);</span>
+        }
+    }
+
+    private final Metrics metrics;
+    private final Map&lt;Sensor, Sensor&gt; parentSensors;
+    private final String clientId;
+
+    private final Version version;
+<span class="fc" id="L92">    private final Deque&lt;MetricName&gt; clientLevelMetrics = new LinkedList&lt;&gt;();</span>
+<span class="fc" id="L93">    private final Deque&lt;String&gt; clientLevelSensors = new LinkedList&lt;&gt;();</span>
+<span class="fc" id="L94">    private final Map&lt;String, Deque&lt;String&gt;&gt; threadLevelSensors = new HashMap&lt;&gt;();</span>
+<span class="fc" id="L95">    private final Map&lt;String, Deque&lt;String&gt;&gt; taskLevelSensors = new HashMap&lt;&gt;();</span>
+<span class="fc" id="L96">    private final Map&lt;String, Deque&lt;String&gt;&gt; nodeLevelSensors = new HashMap&lt;&gt;();</span>
+<span class="fc" id="L97">    private final Map&lt;String, Deque&lt;String&gt;&gt; cacheLevelSensors = new HashMap&lt;&gt;();</span>
+<span class="fc" id="L98">    private final ConcurrentMap&lt;String, Deque&lt;String&gt;&gt; storeLevelSensors = new ConcurrentHashMap&lt;&gt;();</span>
+<span class="fc" id="L99">    private final ConcurrentMap&lt;String, Deque&lt;MetricName&gt;&gt; storeLevelMetrics = new ConcurrentHashMap&lt;&gt;();</span>
+
+    private final RocksDBMetricsRecordingTrigger rocksDBMetricsRecordingTrigger;
+
+    private static final String SENSOR_PREFIX_DELIMITER = &quot;.&quot;;
+    private static final String SENSOR_NAME_DELIMITER = &quot;.s.&quot;;
+    private static final String SENSOR_TASK_LABEL = &quot;task&quot;;
+    private static final String SENSOR_NODE_LABEL = &quot;node&quot;;
+    private static final String SENSOR_CACHE_LABEL = &quot;cache&quot;;
+    private static final String SENSOR_STORE_LABEL = &quot;store&quot;;
+    private static final String SENSOR_ENTITY_LABEL = &quot;entity&quot;;
+    private static final String SENSOR_EXTERNAL_LABEL = &quot;external&quot;;
+    private static final String SENSOR_INTERNAL_LABEL = &quot;internal&quot;;
+
+    public static final String CLIENT_ID_TAG = &quot;client-id&quot;;
+    public static final String THREAD_ID_TAG = &quot;thread-id&quot;;
+    public static final String TASK_ID_TAG = &quot;task-id&quot;;
+    public static final String PROCESSOR_NODE_ID_TAG = &quot;processor-node-id&quot;;
+    public static final String STORE_ID_TAG = &quot;state-id&quot;;
+    public static final String RECORD_CACHE_ID_TAG = &quot;record-cache-id&quot;;
+
+    public static final String ROLLUP_VALUE = &quot;all&quot;;
+
+    public static final String LATENCY_SUFFIX = &quot;-latency&quot;;
+    public static final String RECORDS_SUFFIX = &quot;-records&quot;;
+    public static final String AVG_SUFFIX = &quot;-avg&quot;;
+    public static final String MAX_SUFFIX = &quot;-max&quot;;
+    public static final String MIN_SUFFIX = &quot;-min&quot;;
+    public static final String RATE_SUFFIX = &quot;-rate&quot;;
+    public static final String TOTAL_SUFFIX = &quot;-total&quot;;
+    public static final String RATIO_SUFFIX = &quot;-ratio&quot;;
+
+    public static final String GROUP_PREFIX_WO_DELIMITER = &quot;stream&quot;;
+    public static final String GROUP_PREFIX = GROUP_PREFIX_WO_DELIMITER + &quot;-&quot;;
+    public static final String GROUP_SUFFIX = &quot;-metrics&quot;;
+    public static final String CLIENT_LEVEL_GROUP = GROUP_PREFIX_WO_DELIMITER + GROUP_SUFFIX;
+    public static final String THREAD_LEVEL_GROUP = GROUP_PREFIX + &quot;thread&quot; + GROUP_SUFFIX;
+    public static final String TASK_LEVEL_GROUP = GROUP_PREFIX + &quot;task&quot; + GROUP_SUFFIX;
+    public static final String PROCESSOR_NODE_LEVEL_GROUP = GROUP_PREFIX + &quot;processor-node&quot; + GROUP_SUFFIX;
+    public static final String STATE_STORE_LEVEL_GROUP = GROUP_PREFIX + &quot;state&quot; + GROUP_SUFFIX;
+    public static final String CACHE_LEVEL_GROUP = GROUP_PREFIX + &quot;record-cache&quot; + GROUP_SUFFIX;
+
+    public static final String OPERATIONS = &quot; operations&quot;;
+    public static final String TOTAL_DESCRIPTION = &quot;The total number of &quot;;
+    public static final String RATE_DESCRIPTION = &quot;The average per-second number of &quot;;
+    public static final String AVG_LATENCY_DESCRIPTION = &quot;The average latency of &quot;;
+    public static final String MAX_LATENCY_DESCRIPTION = &quot;The maximum latency of &quot;;
+    public static final String RATE_DESCRIPTION_PREFIX = &quot;The average number of &quot;;
+    public static final String RATE_DESCRIPTION_SUFFIX = &quot; per second&quot;;
+
+    public static final String RECORD_E2E_LATENCY = &quot;record-e2e-latency&quot;;
+    public static final String RECORD_E2E_LATENCY_DESCRIPTION_SUFFIX =
+        &quot;end-to-end latency of a record, measuring by comparing the record timestamp with the &quot;
+            + &quot;system time when it has been fully processed by the node&quot;;
+    public static final String RECORD_E2E_LATENCY_AVG_DESCRIPTION = &quot;The average &quot; + RECORD_E2E_LATENCY_DESCRIPTION_SUFFIX;
+    public static final String RECORD_E2E_LATENCY_MIN_DESCRIPTION = &quot;The minimum &quot; + RECORD_E2E_LATENCY_DESCRIPTION_SUFFIX;
+    public static final String RECORD_E2E_LATENCY_MAX_DESCRIPTION = &quot;The maximum &quot; + RECORD_E2E_LATENCY_DESCRIPTION_SUFFIX;
+
+    public StreamsMetricsImpl(final Metrics metrics,
+                              final String clientId,
+                              final String builtInMetricsVersion,
+<span class="fc" id="L160">                              final Time time) {</span>
+<span class="fc" id="L161">        Objects.requireNonNull(metrics, &quot;Metrics cannot be null&quot;);</span>
+<span class="fc" id="L162">        Objects.requireNonNull(builtInMetricsVersion, &quot;Built-in metrics version cannot be null&quot;);</span>
+<span class="fc" id="L163">        this.metrics = metrics;</span>
+<span class="fc" id="L164">        this.clientId = clientId;</span>
+<span class="fc" id="L165">        version = Version.LATEST;</span>
+<span class="fc" id="L166">        rocksDBMetricsRecordingTrigger = new RocksDBMetricsRecordingTrigger(time);</span>
+
+<span class="fc" id="L168">        this.parentSensors = new HashMap&lt;&gt;();</span>
+<span class="fc" id="L169">    }</span>
+
+    public Version version() {
+<span class="nc" id="L172">        return version;</span>
+    }
+
+    public RocksDBMetricsRecordingTrigger rocksDBMetricsRecordingTrigger() {
+<span class="fc" id="L176">        return rocksDBMetricsRecordingTrigger;</span>
+    }
+
+    public &lt;T&gt; void addClientLevelImmutableMetric(final String name,
+                                                  final String description,
+                                                  final RecordingLevel recordingLevel,
+                                                  final T value) {
+<span class="fc" id="L183">        final MetricName metricName = metrics.metricName(name, CLIENT_LEVEL_GROUP, description, clientLevelTagMap());</span>
+<span class="fc" id="L184">        final MetricConfig metricConfig = new MetricConfig().recordLevel(recordingLevel);</span>
+<span class="fc" id="L185">        synchronized (clientLevelMetrics) {</span>
+<span class="fc" id="L186">            metrics.addMetric(metricName, metricConfig, new ImmutableMetricValue&lt;&gt;(value));</span>
+<span class="fc" id="L187">            clientLevelMetrics.push(metricName);</span>
+<span class="fc" id="L188">        }</span>
+<span class="fc" id="L189">    }</span>
+
+    public &lt;T&gt; void addClientLevelMutableMetric(final String name,
+                                                final String description,
+                                                final RecordingLevel recordingLevel,
+                                                final Gauge&lt;T&gt; valueProvider) {
+<span class="fc" id="L195">        final MetricName metricName = metrics.metricName(name, CLIENT_LEVEL_GROUP, description, clientLevelTagMap());</span>
+<span class="fc" id="L196">        final MetricConfig metricConfig = new MetricConfig().recordLevel(recordingLevel);</span>
+<span class="fc" id="L197">        synchronized (clientLevelMetrics) {</span>
+<span class="fc" id="L198">            metrics.addMetric(metricName, metricConfig, valueProvider);</span>
+<span class="fc" id="L199">            clientLevelMetrics.push(metricName);</span>
+<span class="fc" id="L200">        }</span>
+<span class="fc" id="L201">    }</span>
+
+    public final Sensor clientLevelSensor(final String sensorName,
+                                          final RecordingLevel recordingLevel,
+                                          final Sensor... parents) {
+<span class="fc" id="L206">        synchronized (clientLevelSensors) {</span>
+<span class="fc" id="L207">            final String fullSensorName = CLIENT_LEVEL_GROUP + SENSOR_NAME_DELIMITER + sensorName;</span>
+<span class="fc" id="L208">            final Sensor sensor = metrics.getSensor(fullSensorName);</span>
+<span class="pc bpc" id="L209" title="1 of 2 branches missed.">            if (sensor == null) {</span>
+<span class="fc" id="L210">                clientLevelSensors.push(fullSensorName);</span>
+<span class="fc" id="L211">                return metrics.sensor(fullSensorName, recordingLevel, parents);</span>
+            }
+<span class="nc" id="L213">            return sensor;</span>
+        }
+    }
+
+    public final Sensor threadLevelSensor(final String threadId,
+                                          final String sensorName,
+                                          final RecordingLevel recordingLevel,
+                                          final Sensor... parents) {
+<span class="fc" id="L221">        final String key = threadSensorPrefix(threadId);</span>
+<span class="fc" id="L222">        synchronized (threadLevelSensors) {</span>
+<span class="fc" id="L223">            return getSensors(threadLevelSensors, sensorName, key, recordingLevel, parents);</span>
+        }
+    }
+
+    private String threadSensorPrefix(final String threadId) {
+<span class="fc" id="L228">        return SENSOR_INTERNAL_LABEL + SENSOR_PREFIX_DELIMITER + threadId;</span>
+    }
+
+    public Map&lt;String, String&gt; clientLevelTagMap() {
+<span class="fc" id="L232">        final Map&lt;String, String&gt; tagMap = new LinkedHashMap&lt;&gt;();</span>
+<span class="fc" id="L233">        tagMap.put(CLIENT_ID_TAG, clientId);</span>
+<span class="fc" id="L234">        return tagMap;</span>
+    }
+
+    public Map&lt;String, String&gt; threadLevelTagMap(final String threadId) {
+<span class="fc" id="L238">        final Map&lt;String, String&gt; tagMap = new LinkedHashMap&lt;&gt;();</span>
+<span class="fc" id="L239">        tagMap.put(THREAD_ID_TAG, threadId);</span>
+<span class="fc" id="L240">        return tagMap;</span>
+    }
+
+    public final void removeAllClientLevelSensorsAndMetrics() {
+<span class="fc" id="L244">        removeAllClientLevelSensors();</span>
+<span class="fc" id="L245">        removeAllClientLevelMetrics();</span>
+<span class="fc" id="L246">    }</span>
+
+    private void removeAllClientLevelMetrics() {
+<span class="fc" id="L249">        synchronized (clientLevelMetrics) {</span>
+<span class="fc bfc" id="L250" title="All 2 branches covered.">            while (!clientLevelMetrics.isEmpty()) {</span>
+<span class="fc" id="L251">                metrics.removeMetric(clientLevelMetrics.pop());</span>
+            }
+<span class="fc" id="L253">        }</span>
+<span class="fc" id="L254">    }</span>
+
+    private void removeAllClientLevelSensors() {
+<span class="fc" id="L257">        synchronized (clientLevelSensors) {</span>
+<span class="fc bfc" id="L258" title="All 2 branches covered.">            while (!clientLevelSensors.isEmpty()) {</span>
+<span class="fc" id="L259">                metrics.removeSensor(clientLevelSensors.pop());</span>
+            }
+<span class="fc" id="L261">        }</span>
+<span class="fc" id="L262">    }</span>
+
+    public final void removeAllThreadLevelSensors(final String threadId) {
+<span class="fc" id="L265">        final String key = threadSensorPrefix(threadId);</span>
+<span class="fc" id="L266">        synchronized (threadLevelSensors) {</span>
+<span class="fc" id="L267">            final Deque&lt;String&gt; sensors = threadLevelSensors.remove(key);</span>
+<span class="fc bfc" id="L268" title="All 4 branches covered.">            while (sensors != null &amp;&amp; !sensors.isEmpty()) {</span>
+<span class="fc" id="L269">                metrics.removeSensor(sensors.pop());</span>
+            }
+<span class="fc" id="L271">        }</span>
+<span class="fc" id="L272">    }</span>
+
+    public Map&lt;String, String&gt; taskLevelTagMap(final String threadId, final String taskId) {
+<span class="fc" id="L275">        final Map&lt;String, String&gt; tagMap = threadLevelTagMap(threadId);</span>
+<span class="fc" id="L276">        tagMap.put(TASK_ID_TAG, taskId);</span>
+<span class="fc" id="L277">        return tagMap;</span>
+    }
+
+    public Map&lt;String, String&gt; nodeLevelTagMap(final String threadId,
+                                               final String taskName,
+                                               final String processorNodeName) {
+<span class="fc" id="L283">        final Map&lt;String, String&gt; tagMap = taskLevelTagMap(threadId, taskName);</span>
+<span class="fc" id="L284">        tagMap.put(PROCESSOR_NODE_ID_TAG, processorNodeName);</span>
+<span class="fc" id="L285">        return tagMap;</span>
+    }
+
+    public Map&lt;String, String&gt; storeLevelTagMap(final String taskName,
+                                                final String storeType,
+                                                final String storeName) {
+<span class="fc" id="L291">        final Map&lt;String, String&gt; tagMap = taskLevelTagMap(Thread.currentThread().getName(), taskName);</span>
+<span class="fc" id="L292">        tagMap.put(storeType + &quot;-&quot; + STORE_ID_TAG, storeName);</span>
+<span class="fc" id="L293">        return tagMap;</span>
+    }
+
+    public final Sensor taskLevelSensor(final String threadId,
+                                        final String taskId,
+                                        final String sensorName,
+                                        final RecordingLevel recordingLevel,
+                                        final Sensor... parents) {
+<span class="fc" id="L301">        final String key = taskSensorPrefix(threadId, taskId);</span>
+<span class="fc" id="L302">        synchronized (taskLevelSensors) {</span>
+<span class="fc" id="L303">            return getSensors(taskLevelSensors, sensorName, key, recordingLevel, parents);</span>
+        }
+    }
+
+    public final void removeAllTaskLevelSensors(final String threadId, final String taskId) {
+<span class="fc" id="L308">        final String key = taskSensorPrefix(threadId, taskId);</span>
+<span class="fc" id="L309">        synchronized (taskLevelSensors) {</span>
+<span class="fc" id="L310">            final Deque&lt;String&gt; sensors = taskLevelSensors.remove(key);</span>
+<span class="pc bpc" id="L311" title="1 of 4 branches missed.">            while (sensors != null &amp;&amp; !sensors.isEmpty()) {</span>
+<span class="fc" id="L312">                metrics.removeSensor(sensors.pop());</span>
+            }
+<span class="fc" id="L314">        }</span>
+<span class="fc" id="L315">    }</span>
+
+    private String taskSensorPrefix(final String threadId, final String taskId) {
+<span class="fc" id="L318">        return threadSensorPrefix(threadId) + SENSOR_PREFIX_DELIMITER + SENSOR_TASK_LABEL + SENSOR_PREFIX_DELIMITER +</span>
+            taskId;
+    }
+
+    public Sensor nodeLevelSensor(final String threadId,
+                                  final String taskId,
+                                  final String processorNodeName,
+                                  final String sensorName,
+                                  final Sensor.RecordingLevel recordingLevel,
+                                  final Sensor... parents) {
+<span class="fc" id="L328">        final String key = nodeSensorPrefix(threadId, taskId, processorNodeName);</span>
+<span class="fc" id="L329">        synchronized (nodeLevelSensors) {</span>
+<span class="fc" id="L330">            return getSensors(nodeLevelSensors, sensorName, key, recordingLevel, parents);</span>
+        }
+    }
+
+    public final void removeAllNodeLevelSensors(final String threadId,
+                                                final String taskId,
+                                                final String processorNodeName) {
+<span class="fc" id="L337">        final String key = nodeSensorPrefix(threadId, taskId, processorNodeName);</span>
+<span class="fc" id="L338">        synchronized (nodeLevelSensors) {</span>
+<span class="fc" id="L339">            final Deque&lt;String&gt; sensors = nodeLevelSensors.remove(key);</span>
+<span class="fc bfc" id="L340" title="All 4 branches covered.">            while (sensors != null &amp;&amp; !sensors.isEmpty()) {</span>
+<span class="fc" id="L341">                metrics.removeSensor(sensors.pop());</span>
+            }
+<span class="fc" id="L343">        }</span>
+<span class="fc" id="L344">    }</span>
+
+    private String nodeSensorPrefix(final String threadId, final String taskId, final String processorNodeName) {
+<span class="fc" id="L347">        return taskSensorPrefix(threadId, taskId)</span>
+            + SENSOR_PREFIX_DELIMITER + SENSOR_NODE_LABEL + SENSOR_PREFIX_DELIMITER + processorNodeName;
+    }
+
+    public Sensor cacheLevelSensor(final String threadId,
+                                   final String taskName,
+                                   final String storeName,
+                                   final String sensorName,
+                                   final Sensor.RecordingLevel recordingLevel,
+                                   final Sensor... parents) {
+<span class="fc" id="L357">        final String key = cacheSensorPrefix(threadId, taskName, storeName);</span>
+<span class="fc" id="L358">        synchronized (cacheLevelSensors) {</span>
+<span class="fc" id="L359">            return getSensors(cacheLevelSensors, sensorName, key, recordingLevel, parents);</span>
+        }
+    }
+
+    public Map&lt;String, String&gt; cacheLevelTagMap(final String threadId,
+                                                final String taskId,
+                                                final String storeName) {
+<span class="fc" id="L366">        final Map&lt;String, String&gt; tagMap = new LinkedHashMap&lt;&gt;();</span>
+<span class="fc" id="L367">        tagMap.put(THREAD_ID_TAG, threadId);</span>
+<span class="fc" id="L368">        tagMap.put(TASK_ID_TAG, taskId);</span>
+<span class="fc" id="L369">        tagMap.put(RECORD_CACHE_ID_TAG, storeName);</span>
+<span class="fc" id="L370">        return tagMap;</span>
+    }
+
+    public final void removeAllCacheLevelSensors(final String threadId, final String taskId, final String cacheName) {
+<span class="fc" id="L374">        final String key = cacheSensorPrefix(threadId, taskId, cacheName);</span>
+<span class="fc" id="L375">        synchronized (cacheLevelSensors) {</span>
+<span class="fc" id="L376">            final Deque&lt;String&gt; strings = cacheLevelSensors.remove(key);</span>
+<span class="pc bpc" id="L377" title="1 of 4 branches missed.">            while (strings != null &amp;&amp; !strings.isEmpty()) {</span>
+<span class="fc" id="L378">                metrics.removeSensor(strings.pop());</span>
+            }
+<span class="fc" id="L380">        }</span>
+<span class="fc" id="L381">    }</span>
+
+    private String cacheSensorPrefix(final String threadId, final String taskId, final String cacheName) {
+<span class="fc" id="L384">        return taskSensorPrefix(threadId, taskId)</span>
+            + SENSOR_PREFIX_DELIMITER + SENSOR_CACHE_LABEL + SENSOR_PREFIX_DELIMITER + cacheName;
+    }
+
+    public final Sensor storeLevelSensor(final String taskId,
+                                         final String storeName,
+                                         final String sensorName,
+                                         final RecordingLevel recordingLevel,
+                                         final Sensor... parents) {
+<span class="fc" id="L393">        final String key = storeSensorPrefix(Thread.currentThread().getName(), taskId, storeName);</span>
+            // since the keys in the map storeLevelSensors contain the name of the current thread and threads only
+            // access keys in which their name is contained, the value in the maps do not need to be thread safe
+            // and we can use a LinkedList here.
+            // TODO: In future, we could use thread local maps since each thread will exclusively access the set of keys
+            //  that contain its name. Similar is true for the other metric levels. Thread-level metrics need some
+            //  special attention, since they are created before the thread is constructed. The creation of those
+            //  metrics could be moved into the run() method of the thread.
+<span class="fc" id="L401">        return getSensors(storeLevelSensors, sensorName, key, recordingLevel, parents);</span>
+    }
+
+    public &lt;T&gt; void addStoreLevelMutableMetric(final String taskId,
+                                               final String metricsScope,
+                                               final String storeName,
+                                               final String name,
+                                               final String description,
+                                               final RecordingLevel recordingLevel,
+                                               final Gauge&lt;T&gt; valueProvider) {
+<span class="fc" id="L411">        final MetricName metricName = metrics.metricName(</span>
+            name,
+            STATE_STORE_LEVEL_GROUP,
+            description,
+<span class="fc" id="L415">            storeLevelTagMap(taskId, metricsScope, storeName)</span>
+        );
+<span class="fc bfc" id="L417" title="All 2 branches covered.">        if (metrics.metric(metricName) == null) {</span>
+<span class="fc" id="L418">            final MetricConfig metricConfig = new MetricConfig().recordLevel(recordingLevel);</span>
+<span class="fc" id="L419">            final String key = storeSensorPrefix(Thread.currentThread().getName(), taskId, storeName);</span>
+<span class="fc" id="L420">            metrics.addMetric(metricName, metricConfig, valueProvider);</span>
+<span class="fc" id="L421">            storeLevelMetrics.computeIfAbsent(key, ignored -&gt; new LinkedList&lt;&gt;()).push(metricName);</span>
+        }
+<span class="fc" id="L423">    }</span>
+
+    public final void removeAllStoreLevelSensorsAndMetrics(final String taskId,
+                                                           final String storeName) {
+<span class="fc" id="L427">        final String threadId = Thread.currentThread().getName();</span>
+<span class="fc" id="L428">        removeAllStoreLevelSensors(threadId, taskId, storeName);</span>
+<span class="fc" id="L429">        removeAllStoreLevelMetrics(threadId, taskId, storeName);</span>
+<span class="fc" id="L430">    }</span>
+
+    private void removeAllStoreLevelSensors(final String threadId,
+                                            final String taskId,
+                                            final String storeName) {
+<span class="fc" id="L435">        final String key = storeSensorPrefix(threadId, taskId, storeName);</span>
+<span class="fc" id="L436">        final Deque&lt;String&gt; sensors = storeLevelSensors.remove(key);</span>
+<span class="fc bfc" id="L437" title="All 4 branches covered.">        while (sensors != null &amp;&amp; !sensors.isEmpty()) {</span>
+<span class="fc" id="L438">            metrics.removeSensor(sensors.pop());</span>
+        }
+<span class="fc" id="L440">    }</span>
+
+    private void removeAllStoreLevelMetrics(final String threadId,
+                                            final String taskId,
+                                            final String storeName) {
+<span class="fc" id="L445">        final String key = storeSensorPrefix(threadId, taskId, storeName);</span>
+<span class="fc" id="L446">        final Deque&lt;MetricName&gt; metricNames = storeLevelMetrics.remove(key);</span>
+<span class="fc bfc" id="L447" title="All 4 branches covered.">        while (metricNames != null &amp;&amp; !metricNames.isEmpty()) {</span>
+<span class="fc" id="L448">            metrics.removeMetric(metricNames.pop());</span>
+        }
+<span class="fc" id="L450">    }</span>
+
+    private String storeSensorPrefix(final String threadId,
+                                     final String taskId,
+                                     final String storeName) {
+<span class="fc" id="L455">        return taskSensorPrefix(threadId, taskId)</span>
+            + SENSOR_PREFIX_DELIMITER + SENSOR_STORE_LABEL + SENSOR_PREFIX_DELIMITER + storeName;
+    }
+
+    @Override
+    public Sensor addSensor(final String name, final Sensor.RecordingLevel recordingLevel) {
+<span class="nc" id="L461">        return metrics.sensor(name, recordingLevel);</span>
+    }
+
+    @Override
+    public Sensor addSensor(final String name, final Sensor.RecordingLevel recordingLevel, final Sensor... parents) {
+<span class="nc" id="L466">        return metrics.sensor(name, recordingLevel, parents);</span>
+    }
+
+    @Override
+    public Map&lt;MetricName, ? extends Metric&gt; metrics() {
+<span class="fc" id="L471">        return Collections.unmodifiableMap(this.metrics.metrics());</span>
+    }
+
+    private Map&lt;String, String&gt; customizedTags(final String threadId,
+                                               final String scopeName,
+                                               final String entityName,
+                                               final String... tags) {
+<span class="nc" id="L478">        final Map&lt;String, String&gt; tagMap = threadLevelTagMap(threadId);</span>
+<span class="nc" id="L479">        tagMap.put(scopeName + &quot;-id&quot;, entityName);</span>
+<span class="nc bnc" id="L480" title="All 2 branches missed.">        if (tags != null) {</span>
+<span class="nc bnc" id="L481" title="All 2 branches missed.">            if ((tags.length % 2) != 0) {</span>
+<span class="nc" id="L482">                throw new IllegalArgumentException(&quot;Tags needs to be specified in key-value pairs&quot;);</span>
+            }
+<span class="nc bnc" id="L484" title="All 2 branches missed.">            for (int i = 0; i &lt; tags.length; i += 2) {</span>
+<span class="nc" id="L485">                tagMap.put(tags[i], tags[i + 1]);</span>
+            }
+        }
+<span class="nc" id="L488">        return tagMap;</span>
+    }
+
+    private Sensor customInvocationRateAndCountSensor(final String threadId,
+                                                      final String groupName,
+                                                      final String entityName,
+                                                      final String operationName,
+                                                      final Map&lt;String, String&gt; tags,
+                                                      final Sensor.RecordingLevel recordingLevel) {
+<span class="nc" id="L497">        final Sensor sensor = metrics.sensor(externalChildSensorName(threadId, operationName, entityName), recordingLevel);</span>
+<span class="nc" id="L498">        addInvocationRateAndCountToSensor(</span>
+            sensor,
+            groupName,
+            tags,
+            operationName,
+            RATE_DESCRIPTION_PREFIX + operationName + OPERATIONS + RATE_DESCRIPTION_SUFFIX,
+            TOTAL_DESCRIPTION + operationName + OPERATIONS
+        );
+<span class="nc" id="L506">        return sensor;</span>
+    }
+
+    @Override
+    public Sensor addLatencyRateTotalSensor(final String scopeName,
+                                            final String entityName,
+                                            final String operationName,
+                                            final Sensor.RecordingLevel recordingLevel,
+                                            final String... tags) {
+<span class="nc" id="L515">        final String threadId = Thread.currentThread().getName();</span>
+<span class="nc" id="L516">        final String group = groupNameFromScope(scopeName);</span>
+<span class="nc" id="L517">        final Map&lt;String, String&gt; tagMap = customizedTags(threadId, scopeName, entityName, tags);</span>
+<span class="nc" id="L518">        final Sensor sensor =</span>
+<span class="nc" id="L519">            customInvocationRateAndCountSensor(threadId, group, entityName, operationName, tagMap, recordingLevel);</span>
+<span class="nc" id="L520">        addAvgAndMaxToSensor(</span>
+            sensor,
+            group,
+            tagMap,
+            operationName + LATENCY_SUFFIX,
+            AVG_LATENCY_DESCRIPTION + operationName,
+            MAX_LATENCY_DESCRIPTION + operationName
+        );
+
+<span class="nc" id="L529">        return sensor;</span>
+    }
+
+    @Override
+    public Sensor addRateTotalSensor(final String scopeName,
+                                     final String entityName,
+                                     final String operationName,
+                                     final Sensor.RecordingLevel recordingLevel,
+                                     final String... tags) {
+<span class="nc" id="L538">        final String threadId = Thread.currentThread().getName();</span>
+<span class="nc" id="L539">        final Map&lt;String, String&gt; tagMap = customizedTags(threadId, scopeName, entityName, tags);</span>
+<span class="nc" id="L540">        return customInvocationRateAndCountSensor(</span>
+            threadId,
+<span class="nc" id="L542">            groupNameFromScope(scopeName),</span>
+            entityName,
+            operationName,
+            tagMap,
+            recordingLevel
+        );
+    }
+
+    private String externalChildSensorName(final String threadId, final String operationName, final String entityName) {
+<span class="nc" id="L551">        return SENSOR_EXTERNAL_LABEL + SENSOR_PREFIX_DELIMITER + threadId</span>
+            + SENSOR_PREFIX_DELIMITER + SENSOR_ENTITY_LABEL + SENSOR_PREFIX_DELIMITER + entityName
+            + SENSOR_NAME_DELIMITER + operationName;
+    }
+
+    public static void addAvgAndMaxToSensor(final Sensor sensor,
+                                            final String group,
+                                            final Map&lt;String, String&gt; tags,
+                                            final String operation,
+                                            final String descriptionOfAvg,
+                                            final String descriptionOfMax) {
+<span class="fc" id="L562">        sensor.add(</span>
+            new MetricName(
+                operation + AVG_SUFFIX,
+                group,
+                descriptionOfAvg,
+                tags),
+            new Avg()
+        );
+<span class="fc" id="L570">        sensor.add(</span>
+            new MetricName(
+                operation + MAX_SUFFIX,
+                group,
+                descriptionOfMax,
+                tags),
+            new Max()
+        );
+<span class="fc" id="L578">    }</span>
+
+    public static void addMinAndMaxToSensor(final Sensor sensor,
+                                            final String group,
+                                            final Map&lt;String, String&gt; tags,
+                                            final String operation,
+                                            final String descriptionOfMin,
+                                            final String descriptionOfMax) {
+<span class="nc" id="L586">        sensor.add(</span>
+            new MetricName(
+                operation + MIN_SUFFIX,
+                group,
+                descriptionOfMin,
+                tags),
+            new Min()
+        );
+
+<span class="nc" id="L595">        sensor.add(</span>
+            new MetricName(
+                operation + MAX_SUFFIX,
+                group,
+                descriptionOfMax,
+                tags),
+            new Max()
+        );
+<span class="nc" id="L603">    }</span>
+
+    public static void addAvgAndMaxLatencyToSensor(final Sensor sensor,
+                                                   final String group,
+                                                   final Map&lt;String, String&gt; tags,
+                                                   final String operation) {
+<span class="nc" id="L609">        sensor.add(</span>
+            new MetricName(
+                operation + &quot;-latency-avg&quot;,
+                group,
+                AVG_LATENCY_DESCRIPTION + operation + &quot; operation.&quot;,
+                tags),
+            new Avg()
+        );
+<span class="nc" id="L617">        sensor.add(</span>
+            new MetricName(
+                operation + &quot;-latency-max&quot;,
+                group,
+                MAX_LATENCY_DESCRIPTION + operation + &quot; operation.&quot;,
+                tags),
+            new Max()
+        );
+<span class="nc" id="L625">    }</span>
+
+    public static void addAvgAndMinAndMaxToSensor(final Sensor sensor,
+                                                  final String group,
+                                                  final Map&lt;String, String&gt; tags,
+                                                  final String operation,
+                                                  final String descriptionOfAvg,
+                                                  final String descriptionOfMin,
+                                                  final String descriptionOfMax) {
+<span class="fc" id="L634">        addAvgAndMaxToSensor(sensor, group, tags, operation, descriptionOfAvg, descriptionOfMax);</span>
+<span class="fc" id="L635">        sensor.add(</span>
+            new MetricName(
+                operation + MIN_SUFFIX,
+                group,
+                descriptionOfMin,
+                tags),
+            new Min()
+        );
+<span class="fc" id="L643">    }</span>
+
+    public static void addInvocationRateAndCountToSensor(final Sensor sensor,
+                                                         final String group,
+                                                         final Map&lt;String, String&gt; tags,
+                                                         final String operation,
+                                                         final String descriptionOfRate,
+                                                         final String descriptionOfCount) {
+<span class="fc" id="L651">        addInvocationRateToSensor(sensor, group, tags, operation, descriptionOfRate);</span>
+<span class="fc" id="L652">        sensor.add(</span>
+            new MetricName(
+                operation + TOTAL_SUFFIX,
+                group,
+                descriptionOfCount,
+                tags
+            ),
+            new CumulativeCount()
+        );
+<span class="fc" id="L661">    }</span>
+
+    public static void addInvocationRateToSensor(final Sensor sensor,
+                                                 final String group,
+                                                 final Map&lt;String, String&gt; tags,
+                                                 final String operation,
+                                                 final String descriptionOfRate) {
+<span class="fc" id="L668">        sensor.add(</span>
+            new MetricName(
+                operation + RATE_SUFFIX,
+                group,
+                descriptionOfRate,
+                tags
+            ),
+            new Rate(TimeUnit.SECONDS, new WindowedCount())
+        );
+<span class="fc" id="L677">    }</span>
+
+    public static void addInvocationRateAndCountToSensor(final Sensor sensor,
+                                                         final String group,
+                                                         final Map&lt;String, String&gt; tags,
+                                                         final String operation) {
+<span class="nc" id="L683">        addInvocationRateAndCountToSensor(</span>
+            sensor,
+            group,
+            tags,
+            operation,
+            RATE_DESCRIPTION + operation,
+            TOTAL_DESCRIPTION + operation
+        );
+<span class="nc" id="L691">    }</span>
+
+    public static void addRateOfSumAndSumMetricsToSensor(final Sensor sensor,
+                                                         final String group,
+                                                         final Map&lt;String, String&gt; tags,
+                                                         final String operation,
+                                                         final String descriptionOfRate,
+                                                         final String descriptionOfTotal) {
+<span class="fc" id="L699">        addRateOfSumMetricToSensor(sensor, group, tags, operation, descriptionOfRate);</span>
+<span class="fc" id="L700">        addSumMetricToSensor(sensor, group, tags, operation, descriptionOfTotal);</span>
+<span class="fc" id="L701">    }</span>
+
+    public static void addRateOfSumMetricToSensor(final Sensor sensor,
+                                                  final String group,
+                                                  final Map&lt;String, String&gt; tags,
+                                                  final String operation,
+                                                  final String description) {
+<span class="fc" id="L708">        sensor.add(new MetricName(operation + RATE_SUFFIX, group, description, tags),</span>
+                   new Rate(TimeUnit.SECONDS, new WindowedSum()));
+<span class="fc" id="L710">    }</span>
+
+    public static void addSumMetricToSensor(final Sensor sensor,
+                                            final String group,
+                                            final Map&lt;String, String&gt; tags,
+                                            final String operation,
+                                            final String description) {
+<span class="fc" id="L717">        addSumMetricToSensor(sensor, group, tags, operation, true, description);</span>
+<span class="fc" id="L718">    }</span>
+
+    public static void addSumMetricToSensor(final Sensor sensor,
+                                            final String group,
+                                            final Map&lt;String, String&gt; tags,
+                                            final String operation,
+                                            final boolean withSuffix,
+                                            final String description) {
+<span class="fc" id="L726">        sensor.add(</span>
+            new MetricName(
+<span class="fc bfc" id="L728" title="All 2 branches covered.">                withSuffix ? operation + TOTAL_SUFFIX : operation,</span>
+                group,
+                description,
+                tags
+            ),
+            new CumulativeSum()
+        );
+<span class="fc" id="L735">    }</span>
+
+    public static void addValueMetricToSensor(final Sensor sensor,
+                                              final String group,
+                                              final Map&lt;String, String&gt; tags,
+                                              final String name,
+                                              final String description) {
+<span class="fc" id="L742">        sensor.add(new MetricName(name, group, description, tags), new Value());</span>
+<span class="fc" id="L743">    }</span>
+
+    public static void addAvgAndSumMetricsToSensor(final Sensor sensor,
+                                                   final String group,
+                                                   final Map&lt;String, String&gt; tags,
+                                                   final String metricNamePrefix,
+                                                   final String descriptionOfAvg,
+                                                   final String descriptionOfTotal) {
+<span class="fc" id="L751">        sensor.add(new MetricName(metricNamePrefix + AVG_SUFFIX, group, descriptionOfAvg, tags), new Avg());</span>
+<span class="fc" id="L752">        sensor.add(</span>
+            new MetricName(metricNamePrefix + TOTAL_SUFFIX, group, descriptionOfTotal, tags),
+            new CumulativeSum()
+        );
+<span class="fc" id="L756">    }</span>
+
+    public static void maybeMeasureLatency(final Runnable actionToMeasure,
+                                           final Time time,
+                                           final Sensor sensor) {
+<span class="pc bpc" id="L761" title="1 of 4 branches missed.">        if (sensor.shouldRecord() &amp;&amp; sensor.hasMetrics()) {</span>
+<span class="fc" id="L762">            final long startNs = time.nanoseconds();</span>
+            try {
+<span class="fc" id="L764">                actionToMeasure.run();</span>
+            } finally {
+<span class="fc" id="L766">                sensor.record(time.nanoseconds() - startNs);</span>
+            }
+<span class="fc" id="L768">        } else {</span>
+<span class="fc" id="L769">            actionToMeasure.run();</span>
+        }
+<span class="fc" id="L771">    }</span>
+
+    public static &lt;T&gt; T maybeMeasureLatency(final Supplier&lt;T&gt; actionToMeasure,
+                                            final Time time,
+                                            final Sensor sensor) {
+<span class="pc bpc" id="L776" title="1 of 4 branches missed.">        if (sensor.shouldRecord() &amp;&amp; sensor.hasMetrics()) {</span>
+<span class="fc" id="L777">            final long startNs = time.nanoseconds();</span>
+            try {
+<span class="fc" id="L779">                return actionToMeasure.get();</span>
+            } finally {
+<span class="fc" id="L781">                sensor.record(time.nanoseconds() - startNs);</span>
+            }
+        } else {
+<span class="fc" id="L784">            return actionToMeasure.get();</span>
+        }
+    }
+
+    private Sensor getSensors(final Map&lt;String, Deque&lt;String&gt;&gt; sensors,
+                              final String sensorName,
+                              final String key,
+                              final RecordingLevel recordingLevel,
+                              final Sensor... parents) {
+<span class="fc" id="L793">        final String fullSensorName = key + SENSOR_NAME_DELIMITER + sensorName;</span>
+<span class="fc" id="L794">        final Sensor sensor = metrics.getSensor(fullSensorName);</span>
+<span class="fc bfc" id="L795" title="All 2 branches covered.">        if (sensor == null) {</span>
+<span class="fc" id="L796">            sensors.computeIfAbsent(key, ignored -&gt; new LinkedList&lt;&gt;()).push(fullSensorName);</span>
+<span class="fc" id="L797">            return metrics.sensor(fullSensorName, recordingLevel, parents);</span>
+        }
+<span class="fc" id="L799">        return sensor;</span>
+    }
+
+    /**
+     * Deletes a sensor and its parents, if any
+     */
+    @Override
+    public void removeSensor(final Sensor sensor) {
+<span class="nc" id="L807">        Objects.requireNonNull(sensor, &quot;Sensor is null&quot;);</span>
+<span class="nc" id="L808">        metrics.removeSensor(sensor.name());</span>
+
+<span class="nc" id="L810">        final Sensor parent = parentSensors.remove(sensor);</span>
+<span class="nc bnc" id="L811" title="All 2 branches missed.">        if (parent != null) {</span>
+<span class="nc" id="L812">            metrics.removeSensor(parent.name());</span>
+        }
+<span class="nc" id="L814">    }</span>
+
+    /**
+     * Visible for testing
+     */
+    Map&lt;Sensor, Sensor&gt; parentSensors() {
+<span class="nc" id="L820">        return Collections.unmodifiableMap(parentSensors);</span>
+    }
+
+    private static String groupNameFromScope(final String scopeName) {
+<span class="nc" id="L824">        return &quot;stream-&quot; + scopeName + &quot;-metrics&quot;;</span>
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

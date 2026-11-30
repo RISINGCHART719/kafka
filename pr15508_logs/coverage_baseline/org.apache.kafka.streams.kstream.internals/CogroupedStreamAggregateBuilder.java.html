@@ -1,0 +1,296 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>CogroupedStreamAggregateBuilder.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">streams</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.streams.kstream.internals</a> &gt; <span class="el_source">CogroupedStreamAggregateBuilder.java</span></div><h1>CogroupedStreamAggregateBuilder.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.streams.kstream.internals;
+
+import static org.apache.kafka.streams.kstream.internals.graph.OptimizableRepartitionNode.optimizableRepartitionNodeBuilder;
+
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Map.Entry;
+import org.apache.kafka.common.serialization.Serde;
+import org.apache.kafka.streams.kstream.Aggregator;
+import org.apache.kafka.streams.kstream.Initializer;
+import org.apache.kafka.streams.kstream.KTable;
+import org.apache.kafka.streams.kstream.Merger;
+import org.apache.kafka.streams.kstream.SessionWindows;
+import org.apache.kafka.streams.kstream.SlidingWindows;
+import org.apache.kafka.streams.kstream.Window;
+import org.apache.kafka.streams.kstream.Windows;
+import org.apache.kafka.streams.kstream.internals.graph.OptimizableRepartitionNode.OptimizableRepartitionNodeBuilder;
+import org.apache.kafka.streams.kstream.internals.graph.ProcessorGraphNode;
+import org.apache.kafka.streams.kstream.internals.graph.ProcessorParameters;
+import org.apache.kafka.streams.kstream.internals.graph.StatefulProcessorNode;
+import org.apache.kafka.streams.kstream.internals.graph.GraphNode;
+import org.apache.kafka.streams.state.StoreBuilder;
+
+class CogroupedStreamAggregateBuilder&lt;K, VOut&gt; {
+    private final InternalStreamsBuilder builder;
+<span class="fc" id="L45">    private final Map&lt;KGroupedStreamImpl&lt;K, ?&gt;, GraphNode&gt; parentNodes = new LinkedHashMap&lt;&gt;();</span>
+
+<span class="fc" id="L47">    CogroupedStreamAggregateBuilder(final InternalStreamsBuilder builder) {</span>
+<span class="fc" id="L48">        this.builder = builder;</span>
+<span class="fc" id="L49">    }</span>
+    &lt;KR&gt; KTable&lt;KR, VOut&gt; build(final Map&lt;KGroupedStreamImpl&lt;K, ?&gt;, Aggregator&lt;? super K, ? super Object, VOut&gt;&gt; groupPatterns,
+                                final Initializer&lt;VOut&gt; initializer,
+                                final NamedInternal named,
+                                final StoreBuilder&lt;?&gt; storeBuilder,
+                                final Serde&lt;KR&gt; keySerde,
+                                final Serde&lt;VOut&gt; valueSerde,
+                                final String queryableName) {
+<span class="fc" id="L57">        processRepartitions(groupPatterns, storeBuilder);</span>
+<span class="fc" id="L58">        final Collection&lt;GraphNode&gt; processors = new ArrayList&lt;&gt;();</span>
+<span class="fc" id="L59">        final Collection&lt;KStreamAggProcessorSupplier&gt; parentProcessors = new ArrayList&lt;&gt;();</span>
+<span class="fc" id="L60">        boolean stateCreated = false;</span>
+<span class="fc" id="L61">        int counter = 0;</span>
+<span class="fc bfc" id="L62" title="All 2 branches covered.">        for (final Entry&lt;KGroupedStreamImpl&lt;K, ?&gt;, Aggregator&lt;? super K, Object, VOut&gt;&gt; kGroupedStream : groupPatterns.entrySet()) {</span>
+<span class="fc" id="L63">            final KStreamAggProcessorSupplier&lt;K, K, ?, ?&gt; parentProcessor =</span>
+<span class="fc" id="L64">                new KStreamAggregate&lt;&gt;(storeBuilder.name(), initializer, kGroupedStream.getValue());</span>
+<span class="fc" id="L65">            parentProcessors.add(parentProcessor);</span>
+<span class="fc" id="L66">            final StatefulProcessorNode&lt;K, ?&gt; statefulProcessorNode = getStatefulProcessorNode(</span>
+<span class="fc" id="L67">                named.suffixWithOrElseGet(</span>
+                    &quot;-cogroup-agg-&quot; + counter++,
+                    builder,
+                    CogroupedKStreamImpl.AGGREGATE_NAME),
+                stateCreated,
+                storeBuilder,
+                parentProcessor);
+<span class="fc" id="L74">            stateCreated = true;</span>
+<span class="fc" id="L75">            processors.add(statefulProcessorNode);</span>
+<span class="fc" id="L76">            builder.addGraphNode(parentNodes.get(kGroupedStream.getKey()), statefulProcessorNode);</span>
+<span class="fc" id="L77">        }</span>
+<span class="fc" id="L78">        return createTable(processors, parentProcessors, named, keySerde, valueSerde, queryableName, storeBuilder.name());</span>
+    }
+
+    @SuppressWarnings(&quot;unchecked&quot;)
+    &lt;KR, W extends Window&gt; KTable&lt;KR, VOut&gt; build(final Map&lt;KGroupedStreamImpl&lt;K, ?&gt;, Aggregator&lt;? super K, ? super Object, VOut&gt;&gt; groupPatterns,
+                                                  final Initializer&lt;VOut&gt; initializer,
+                                                  final NamedInternal named,
+                                                  final StoreBuilder&lt;?&gt; storeBuilder,
+                                                  final Serde&lt;KR&gt; keySerde,
+                                                  final Serde&lt;VOut&gt; valueSerde,
+                                                  final String queryableName,
+                                                  final Windows&lt;W&gt; windows) {
+<span class="nc" id="L90">        processRepartitions(groupPatterns, storeBuilder);</span>
+
+<span class="nc" id="L92">        final Collection&lt;GraphNode&gt; processors = new ArrayList&lt;&gt;();</span>
+<span class="nc" id="L93">        final Collection&lt;KStreamAggProcessorSupplier&gt; parentProcessors = new ArrayList&lt;&gt;();</span>
+<span class="nc" id="L94">        boolean stateCreated = false;</span>
+<span class="nc" id="L95">        int counter = 0;</span>
+<span class="nc bnc" id="L96" title="All 2 branches missed.">        for (final Entry&lt;KGroupedStreamImpl&lt;K, ?&gt;, Aggregator&lt;? super K, Object, VOut&gt;&gt; kGroupedStream : groupPatterns.entrySet()) {</span>
+<span class="nc" id="L97">            final KStreamAggProcessorSupplier&lt;K, K, ?, ?&gt;  parentProcessor =</span>
+                (KStreamAggProcessorSupplier&lt;K, K, ?, ?&gt;) new KStreamWindowAggregate&lt;K, K, VOut, W&gt;(
+                    windows,
+<span class="nc" id="L100">                    storeBuilder.name(),</span>
+                    initializer,
+<span class="nc" id="L102">                    kGroupedStream.getValue());</span>
+<span class="nc" id="L103">            parentProcessors.add(parentProcessor);</span>
+<span class="nc" id="L104">            final StatefulProcessorNode&lt;K, ?&gt; statefulProcessorNode = getStatefulProcessorNode(</span>
+<span class="nc" id="L105">                named.suffixWithOrElseGet(</span>
+                    &quot;-cogroup-agg-&quot; + counter++,
+                    builder,
+                    CogroupedKStreamImpl.AGGREGATE_NAME),
+                stateCreated,
+                storeBuilder,
+                parentProcessor);
+<span class="nc" id="L112">            stateCreated = true;</span>
+<span class="nc" id="L113">            processors.add(statefulProcessorNode);</span>
+<span class="nc" id="L114">            builder.addGraphNode(parentNodes.get(kGroupedStream.getKey()), statefulProcessorNode);</span>
+<span class="nc" id="L115">        }</span>
+<span class="nc" id="L116">        return createTable(processors, parentProcessors, named, keySerde, valueSerde, queryableName, storeBuilder.name());</span>
+    }
+
+    @SuppressWarnings(&quot;unchecked&quot;)
+    &lt;KR&gt; KTable&lt;KR, VOut&gt; build(final Map&lt;KGroupedStreamImpl&lt;K, ?&gt;, Aggregator&lt;? super K, ? super Object, VOut&gt;&gt; groupPatterns,
+                                final Initializer&lt;VOut&gt; initializer,
+                                final NamedInternal named,
+                                final StoreBuilder&lt;?&gt; storeBuilder,
+                                final Serde&lt;KR&gt; keySerde,
+                                final Serde&lt;VOut&gt; valueSerde,
+                                final String queryableName,
+                                final SessionWindows sessionWindows,
+                                final Merger&lt;? super K, VOut&gt; sessionMerger) {
+<span class="nc" id="L129">        processRepartitions(groupPatterns, storeBuilder);</span>
+<span class="nc" id="L130">        final Collection&lt;GraphNode&gt; processors = new ArrayList&lt;&gt;();</span>
+<span class="nc" id="L131">        final Collection&lt;KStreamAggProcessorSupplier&gt; parentProcessors = new ArrayList&lt;&gt;();</span>
+<span class="nc" id="L132">        boolean stateCreated = false;</span>
+<span class="nc" id="L133">        int counter = 0;</span>
+<span class="nc bnc" id="L134" title="All 2 branches missed.">        for (final Entry&lt;KGroupedStreamImpl&lt;K, ?&gt;, Aggregator&lt;? super K, Object, VOut&gt;&gt; kGroupedStream : groupPatterns.entrySet()) {</span>
+<span class="nc" id="L135">            final KStreamAggProcessorSupplier&lt;K, K, ?, ?&gt; parentProcessor =</span>
+                (KStreamAggProcessorSupplier&lt;K, K, ?, ?&gt;) new KStreamSessionWindowAggregate&lt;K, K, VOut&gt;(
+                    sessionWindows,
+<span class="nc" id="L138">                    storeBuilder.name(),</span>
+                    initializer,
+<span class="nc" id="L140">                    kGroupedStream.getValue(),</span>
+                    sessionMerger);
+<span class="nc" id="L142">            parentProcessors.add(parentProcessor);</span>
+<span class="nc" id="L143">            final StatefulProcessorNode&lt;K, ?&gt; statefulProcessorNode = getStatefulProcessorNode(</span>
+<span class="nc" id="L144">                named.suffixWithOrElseGet(</span>
+                    &quot;-cogroup-agg-&quot; + counter++,
+                    builder,
+                    CogroupedKStreamImpl.AGGREGATE_NAME),
+                stateCreated,
+                storeBuilder,
+                parentProcessor);
+<span class="nc" id="L151">            stateCreated = true;</span>
+<span class="nc" id="L152">            processors.add(statefulProcessorNode);</span>
+<span class="nc" id="L153">            builder.addGraphNode(parentNodes.get(kGroupedStream.getKey()), statefulProcessorNode);</span>
+<span class="nc" id="L154">        }</span>
+<span class="nc" id="L155">        return createTable(processors, parentProcessors, named, keySerde, valueSerde, queryableName, storeBuilder.name());</span>
+    }
+
+    @SuppressWarnings(&quot;unchecked&quot;)
+    &lt;KR&gt; KTable&lt;KR, VOut&gt; build(final Map&lt;KGroupedStreamImpl&lt;K, ?&gt;, Aggregator&lt;? super K, ? super Object, VOut&gt;&gt; groupPatterns,
+                                final Initializer&lt;VOut&gt; initializer,
+                                final NamedInternal named,
+                                final StoreBuilder&lt;?&gt; storeBuilder,
+                                final Serde&lt;KR&gt; keySerde,
+                                final Serde&lt;VOut&gt; valueSerde,
+                                final String queryableName,
+                                final SlidingWindows slidingWindows) {
+<span class="fc" id="L167">        processRepartitions(groupPatterns, storeBuilder);</span>
+<span class="fc" id="L168">        final Collection&lt;KStreamAggProcessorSupplier&gt; parentProcessors = new ArrayList&lt;&gt;();</span>
+<span class="fc" id="L169">        final Collection&lt;GraphNode&gt; processors = new ArrayList&lt;&gt;();</span>
+<span class="fc" id="L170">        boolean stateCreated = false;</span>
+<span class="fc" id="L171">        int counter = 0;</span>
+<span class="fc bfc" id="L172" title="All 2 branches covered.">        for (final Entry&lt;KGroupedStreamImpl&lt;K, ?&gt;, Aggregator&lt;? super K, Object, VOut&gt;&gt; kGroupedStream : groupPatterns.entrySet()) {</span>
+<span class="fc" id="L173">            final KStreamAggProcessorSupplier&lt;K, K, ?, ?&gt; parentProcessor =</span>
+                (KStreamAggProcessorSupplier&lt;K, K, ?, ?&gt;) new KStreamSlidingWindowAggregate&lt;K, K, VOut&gt;(
+                    slidingWindows,
+<span class="fc" id="L176">                    storeBuilder.name(),</span>
+                    initializer,
+<span class="fc" id="L178">                    kGroupedStream.getValue());</span>
+<span class="fc" id="L179">            parentProcessors.add(parentProcessor);</span>
+<span class="fc" id="L180">            final StatefulProcessorNode&lt;K, ?&gt; statefulProcessorNode = getStatefulProcessorNode(</span>
+<span class="fc" id="L181">                named.suffixWithOrElseGet(</span>
+                    &quot;-cogroup-agg-&quot; + counter++,
+                    builder,
+                    CogroupedKStreamImpl.AGGREGATE_NAME),
+                stateCreated,
+                storeBuilder,
+                parentProcessor);
+<span class="fc" id="L188">            stateCreated = true;</span>
+<span class="fc" id="L189">            processors.add(statefulProcessorNode);</span>
+<span class="fc" id="L190">            builder.addGraphNode(parentNodes.get(kGroupedStream.getKey()), statefulProcessorNode);</span>
+<span class="fc" id="L191">        }</span>
+<span class="fc" id="L192">        return createTable(processors, parentProcessors, named, keySerde, valueSerde, queryableName, storeBuilder.name());</span>
+    }
+
+    private void processRepartitions(final Map&lt;KGroupedStreamImpl&lt;K, ?&gt;, Aggregator&lt;? super K, ? super Object, VOut&gt;&gt; groupPatterns,
+                                     final StoreBuilder&lt;?&gt; storeBuilder) {
+<span class="fc bfc" id="L197" title="All 2 branches covered.">        for (final KGroupedStreamImpl&lt;K, ?&gt; repartitionReqs : groupPatterns.keySet()) {</span>
+
+<span class="fc bfc" id="L199" title="All 2 branches covered.">            if (repartitionReqs.repartitionRequired) {</span>
+
+<span class="fc" id="L201">                final OptimizableRepartitionNodeBuilder&lt;K, ?&gt; repartitionNodeBuilder = optimizableRepartitionNodeBuilder();</span>
+
+<span class="fc bfc" id="L203" title="All 2 branches covered.">                final String repartionNamePrefix = repartitionReqs.userProvidedRepartitionTopicName != null ?</span>
+<span class="fc" id="L204">                    repartitionReqs.userProvidedRepartitionTopicName : storeBuilder.name();</span>
+
+<span class="fc" id="L206">                createRepartitionSource(repartionNamePrefix, repartitionNodeBuilder, repartitionReqs.keySerde, repartitionReqs.valueSerde);</span>
+
+<span class="fc bfc" id="L208" title="All 2 branches covered.">                if (!parentNodes.containsKey(repartitionReqs)) {</span>
+<span class="fc" id="L209">                    final GraphNode repartitionNode = repartitionNodeBuilder.build();</span>
+<span class="fc" id="L210">                    builder.addGraphNode(repartitionReqs.graphNode, repartitionNode);</span>
+<span class="fc" id="L211">                    parentNodes.put(repartitionReqs, repartitionNode);</span>
+                }
+<span class="fc" id="L213">            } else {</span>
+<span class="fc" id="L214">                parentNodes.put(repartitionReqs, repartitionReqs.graphNode);</span>
+            }
+<span class="fc" id="L216">        }</span>
+
+<span class="fc" id="L218">        final Collection&lt;? extends AbstractStream&lt;K, ?&gt;&gt; groupedStreams = new ArrayList&lt;&gt;(parentNodes.keySet());</span>
+<span class="fc" id="L219">        final AbstractStream&lt;K, ?&gt; kGrouped = groupedStreams.iterator().next();</span>
+<span class="fc" id="L220">        groupedStreams.remove(kGrouped);</span>
+<span class="fc" id="L221">        kGrouped.ensureCopartitionWith(groupedStreams);</span>
+
+<span class="fc" id="L223">    }</span>
+
+    @SuppressWarnings(&quot;unchecked&quot;)
+    &lt;KR, VIn&gt; KTable&lt;KR, VOut&gt; createTable(final Collection&lt;GraphNode&gt; processors,
+                                           final Collection&lt;KStreamAggProcessorSupplier&gt; parentProcessors,
+                                           final NamedInternal named,
+                                           final Serde&lt;KR&gt; keySerde,
+                                           final Serde&lt;VOut&gt; valueSerde,
+                                           final String queryableName,
+                                           final String storeName) {
+
+<span class="fc" id="L234">        final String mergeProcessorName = named.suffixWithOrElseGet(</span>
+            &quot;-cogroup-merge&quot;,
+            builder,
+            CogroupedKStreamImpl.MERGE_NAME);
+<span class="fc" id="L238">        final KTableProcessorSupplier&lt;K, VOut, VOut&gt; passThrough = new KTablePassThrough&lt;&gt;(parentProcessors, storeName);</span>
+<span class="fc" id="L239">        final ProcessorParameters&lt;K, VOut, ?, ?&gt; processorParameters = new ProcessorParameters(passThrough, mergeProcessorName);</span>
+<span class="fc" id="L240">        final ProcessorGraphNode&lt;K, VOut&gt; mergeNode =</span>
+            new ProcessorGraphNode&lt;&gt;(mergeProcessorName, processorParameters);
+
+<span class="fc" id="L243">        builder.addGraphNode(processors, mergeNode);</span>
+
+<span class="fc" id="L245">        return new KTableImpl&lt;KR, VIn, VOut&gt;(</span>
+            mergeProcessorName,
+            keySerde,
+            valueSerde,
+<span class="fc" id="L249">            Collections.singleton(mergeNode.nodeName()),</span>
+            queryableName,
+            passThrough,
+            mergeNode,
+            builder);
+    }
+
+    @SuppressWarnings(&quot;deprecation&quot;) // Old PAPI. Needs to be migrated.
+    private StatefulProcessorNode&lt;K, ?&gt; getStatefulProcessorNode(final String processorName,
+                                                                 final boolean stateCreated,
+                                                                 final StoreBuilder&lt;?&gt; storeBuilder,
+                                                                 final org.apache.kafka.streams.processor.ProcessorSupplier&lt;K, ?&gt; kStreamAggregate) {
+        final StatefulProcessorNode&lt;K, ?&gt; statefulProcessorNode;
+<span class="fc bfc" id="L262" title="All 2 branches covered.">        if (!stateCreated) {</span>
+<span class="fc" id="L263">            statefulProcessorNode =</span>
+                new StatefulProcessorNode&lt;&gt;(
+                    processorName,
+                    new ProcessorParameters&lt;&gt;(kStreamAggregate, processorName),
+                    storeBuilder
+                );
+        } else {
+<span class="fc" id="L270">            statefulProcessorNode =</span>
+                new StatefulProcessorNode&lt;&gt;(
+                    processorName,
+                    new ProcessorParameters&lt;&gt;(kStreamAggregate, processorName),
+<span class="fc" id="L274">                    new String[]{storeBuilder.name()}</span>
+                );
+        }
+
+<span class="fc" id="L278">        return statefulProcessorNode;</span>
+    }
+
+    @SuppressWarnings(&quot;unchecked&quot;)
+    private &lt;VIn&gt; void createRepartitionSource(final String repartitionTopicNamePrefix,
+                                               final OptimizableRepartitionNodeBuilder&lt;K, ?&gt; optimizableRepartitionNodeBuilder,
+                                               final Serde&lt;K&gt; keySerde,
+                                               final Serde&lt;?&gt; valueSerde) {
+
+<span class="fc" id="L287">        KStreamImpl.createRepartitionedSource(builder,</span>
+            keySerde,
+            (Serde&lt;VIn&gt;) valueSerde,
+            repartitionTopicNamePrefix,
+            null,
+            (OptimizableRepartitionNodeBuilder&lt;K, VIn&gt;) optimizableRepartitionNodeBuilder);
+
+<span class="fc" id="L294">    }</span>
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

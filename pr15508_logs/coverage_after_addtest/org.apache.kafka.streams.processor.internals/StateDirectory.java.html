@@ -1,0 +1,663 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>StateDirectory.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">streams</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.streams.processor.internals</a> &gt; <span class="el_source">StateDirectory.java</span></div><h1>StateDirectory.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.streams.processor.internals;
+
+import org.apache.kafka.common.utils.Time;
+import org.apache.kafka.common.utils.Utils;
+import org.apache.kafka.streams.StreamsConfig;
+import org.apache.kafka.streams.errors.ProcessorStateException;
+import org.apache.kafka.streams.errors.StreamsException;
+import org.apache.kafka.streams.processor.TaskId;
+
+import java.io.FileFilter;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+import java.util.Objects;
+import java.util.stream.Collectors;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonProperty;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import java.io.File;
+import java.io.IOException;
+import java.nio.channels.FileChannel;
+import java.nio.channels.FileLock;
+import java.nio.channels.OverlappingFileLockException;
+import java.nio.file.Path;
+import java.nio.file.Files;
+import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.PosixFilePermission;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.util.HashMap;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.regex.Pattern;
+
+import static org.apache.kafka.streams.processor.internals.StateManagerUtil.CHECKPOINT_FILE_NAME;
+import static org.apache.kafka.streams.processor.internals.StateManagerUtil.parseTaskDirectoryName;
+
+/**
+ * Manages the directories where the state of Tasks owned by a {@link StreamThread} are
+ * stored. Handles creation/locking/unlocking/cleaning of the Task Directories. This class is not
+ * thread-safe.
+ */
+public class StateDirectory {
+
+<span class="nc" id="L65">    private static final Pattern TASK_DIR_PATH_NAME = Pattern.compile(&quot;\\d+_\\d+&quot;);</span>
+<span class="nc" id="L66">    private static final Pattern NAMED_TOPOLOGY_DIR_PATH_NAME = Pattern.compile(&quot;__.+__&quot;); // named topology dirs follow '__Topology-Name__'</span>
+<span class="nc" id="L67">    private static final Logger log = LoggerFactory.getLogger(StateDirectory.class);</span>
+    static final String LOCK_FILE_NAME = &quot;.lock&quot;;
+
+    /* The process file is used to persist the process id across restarts.
+     * For compatibility reasons you should only ever add fields to the json schema
+     */
+    static final String PROCESS_FILE_NAME = &quot;kafka-streams-process-metadata&quot;;
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    static class StateDirectoryProcessFile {
+        @JsonProperty
+        private final UUID processId;
+
+        // required by jackson -- do not remove, your IDE may be warning that this is unused but it's lying to you
+<span class="nc" id="L81">        public StateDirectoryProcessFile() {</span>
+<span class="nc" id="L82">            this.processId = null;</span>
+<span class="nc" id="L83">        }</span>
+
+<span class="nc" id="L85">        StateDirectoryProcessFile(final UUID processId) {</span>
+<span class="nc" id="L86">            this.processId = processId;</span>
+<span class="nc" id="L87">        }</span>
+    }
+
+<span class="nc" id="L90">    private final Object taskDirCreationLock = new Object();</span>
+    private final Time time;
+    private final String appId;
+    private final File stateDir;
+    private final boolean hasPersistentStores;
+    private final boolean hasNamedTopologies;
+
+<span class="nc" id="L97">    private final HashMap&lt;TaskId, Thread&gt; lockedTasksToOwner = new HashMap&lt;&gt;();</span>
+
+    private FileChannel stateDirLockChannel;
+    private FileLock stateDirLock;
+
+    /**
+     * Ensures that the state base directory as well as the application's sub-directory are created.
+     *
+     * @param config              streams application configuration to read the root state directory path
+     * @param time                system timer used to execute periodic cleanup procedure
+     * @param hasPersistentStores only when the application's topology does have stores persisted on local file
+     *                            system, we would go ahead and auto-create the corresponding application / task / store
+     *                            directories whenever necessary; otherwise no directories would be created.
+     * @param hasNamedTopologies  whether this application is composed of independent named topologies
+     *
+     * @throws ProcessorStateException if the base state directory or application state directory does not exist
+     *                                 and could not be created when hasPersistentStores is enabled.
+     */
+<span class="nc" id="L115">    public StateDirectory(final StreamsConfig config, final Time time, final boolean hasPersistentStores, final boolean hasNamedTopologies) {</span>
+<span class="nc" id="L116">        this.time = time;</span>
+<span class="nc" id="L117">        this.hasPersistentStores = hasPersistentStores;</span>
+<span class="nc" id="L118">        this.hasNamedTopologies = hasNamedTopologies;</span>
+<span class="nc" id="L119">        this.appId = config.getString(StreamsConfig.APPLICATION_ID_CONFIG);</span>
+<span class="nc" id="L120">        final String stateDirName = config.getString(StreamsConfig.STATE_DIR_CONFIG);</span>
+<span class="nc" id="L121">        final File baseDir = new File(stateDirName);</span>
+<span class="nc" id="L122">        stateDir = new File(baseDir, appId);</span>
+
+<span class="nc bnc" id="L124" title="All 2 branches missed.">        if (this.hasPersistentStores) {</span>
+<span class="nc bnc" id="L125" title="All 4 branches missed.">            if (!baseDir.exists() &amp;&amp; !baseDir.mkdirs()) {</span>
+<span class="nc" id="L126">                throw new ProcessorStateException(</span>
+<span class="nc" id="L127">                    String.format(&quot;base state directory [%s] doesn't exist and couldn't be created&quot;, stateDirName));</span>
+            }
+<span class="nc bnc" id="L129" title="All 4 branches missed.">            if (!stateDir.exists() &amp;&amp; !stateDir.mkdir()) {</span>
+<span class="nc" id="L130">                throw new ProcessorStateException(</span>
+<span class="nc" id="L131">                    String.format(&quot;state directory [%s] doesn't exist and couldn't be created&quot;, stateDir.getPath()));</span>
+<span class="nc bnc" id="L132" title="All 4 branches missed.">            } else if (stateDir.exists() &amp;&amp; !stateDir.isDirectory()) {</span>
+<span class="nc" id="L133">                throw new ProcessorStateException(</span>
+<span class="nc" id="L134">                    String.format(&quot;state directory [%s] can't be created as there is an existing file with the same name&quot;, stateDir.getPath()));</span>
+            }
+
+<span class="nc bnc" id="L137" title="All 2 branches missed.">            if (stateDirName.startsWith(System.getProperty(&quot;java.io.tmpdir&quot;))) {</span>
+<span class="nc" id="L138">                log.warn(&quot;Using an OS temp directory in the state.dir property can cause failures with writing&quot; +</span>
+                    &quot; the checkpoint file due to the fact that this directory can be cleared by the OS.&quot; +
+                    &quot; Resolved state.dir: [&quot; + stateDirName + &quot;]&quot;);
+
+            }
+            // change the dir permission to &quot;rwxr-x---&quot; to avoid world readable
+<span class="nc" id="L144">            configurePermissions(baseDir);</span>
+<span class="nc" id="L145">            configurePermissions(stateDir);</span>
+        }
+<span class="nc" id="L147">    }</span>
+
+    public StateDirectory(final StreamsConfig config, final Time time, final boolean hasPersistentStores) {
+        // TODO KAFKA-12648: Explicitly set hasNamedTopology in each test and remove this constructor
+        // Will be done in Pt. 2 as we want some of these integration tests to use named topologies
+<span class="nc" id="L152">        this(config, time, hasPersistentStores, false);</span>
+<span class="nc" id="L153">    }</span>
+
+    private void configurePermissions(final File file) {
+<span class="nc" id="L156">        final Path path = file.toPath();</span>
+<span class="nc bnc" id="L157" title="All 2 branches missed.">        if (path.getFileSystem().supportedFileAttributeViews().contains(&quot;posix&quot;)) {</span>
+<span class="nc" id="L158">            final Set&lt;PosixFilePermission&gt; perms = PosixFilePermissions.fromString(&quot;rwxr-x---&quot;);</span>
+            try {
+<span class="nc" id="L160">                Files.setPosixFilePermissions(path, perms);</span>
+<span class="nc" id="L161">            } catch (final IOException e) {</span>
+<span class="nc" id="L162">                log.error(&quot;Error changing permissions for the directory {} &quot;, path, e);</span>
+<span class="nc" id="L163">            }</span>
+<span class="nc" id="L164">        } else {</span>
+<span class="nc" id="L165">            boolean set = file.setReadable(true, true);</span>
+<span class="nc" id="L166">            set &amp;= file.setWritable(true, true);</span>
+<span class="nc" id="L167">            set &amp;= file.setExecutable(true, true);</span>
+<span class="nc bnc" id="L168" title="All 2 branches missed.">            if (!set) {</span>
+<span class="nc" id="L169">                log.error(&quot;Failed to change permissions for the directory {}&quot;, file);</span>
+            }
+        }
+<span class="nc" id="L172">    }</span>
+
+    /**
+     * @return true if the state directory was successfully locked
+     */
+    private boolean lockStateDirectory() {
+<span class="nc" id="L178">        final File lockFile = new File(stateDir, LOCK_FILE_NAME);</span>
+        try {
+<span class="nc" id="L180">            stateDirLockChannel = FileChannel.open(lockFile.toPath(), StandardOpenOption.CREATE, StandardOpenOption.WRITE);</span>
+<span class="nc" id="L181">            stateDirLock = tryLock(stateDirLockChannel);</span>
+<span class="nc" id="L182">        } catch (final IOException e) {</span>
+<span class="nc" id="L183">            log.error(&quot;Unable to lock the state directory due to unexpected exception&quot;, e);</span>
+<span class="nc" id="L184">            throw new ProcessorStateException(&quot;Failed to lock the state directory during startup&quot;, e);</span>
+<span class="nc" id="L185">        }</span>
+
+<span class="nc bnc" id="L187" title="All 2 branches missed.">        return stateDirLock != null;</span>
+    }
+
+    public UUID initializeProcessId() {
+<span class="nc bnc" id="L191" title="All 2 branches missed.">        if (!hasPersistentStores) {</span>
+<span class="nc" id="L192">            return UUID.randomUUID();</span>
+        }
+
+<span class="nc bnc" id="L195" title="All 2 branches missed.">        if (!lockStateDirectory()) {</span>
+<span class="nc" id="L196">            log.error(&quot;Unable to obtain lock as state directory is already locked by another process&quot;);</span>
+<span class="nc" id="L197">            throw new StreamsException(&quot;Unable to initialize state, this can happen if multiple instances of &quot; +</span>
+                                           &quot;Kafka Streams are running in the same state directory&quot;);
+        }
+
+<span class="nc" id="L201">        final File processFile = new File(stateDir, PROCESS_FILE_NAME);</span>
+<span class="nc" id="L202">        final ObjectMapper mapper = new ObjectMapper();</span>
+
+        try {
+<span class="nc bnc" id="L205" title="All 2 branches missed.">            if (processFile.exists()) {</span>
+                try {
+<span class="nc" id="L207">                    final StateDirectoryProcessFile processFileData = mapper.readValue(processFile, StateDirectoryProcessFile.class);</span>
+<span class="nc" id="L208">                    log.info(&quot;Reading UUID from process file: {}&quot;, processFileData.processId);</span>
+<span class="nc bnc" id="L209" title="All 2 branches missed.">                    if (processFileData.processId != null) {</span>
+<span class="nc" id="L210">                        return processFileData.processId;</span>
+                    }
+<span class="nc" id="L212">                } catch (final Exception e) {</span>
+<span class="nc" id="L213">                    log.warn(&quot;Failed to read json process file&quot;, e);</span>
+<span class="nc" id="L214">                }</span>
+            }
+
+<span class="nc" id="L217">            final StateDirectoryProcessFile processFileData = new StateDirectoryProcessFile(UUID.randomUUID());</span>
+<span class="nc" id="L218">            log.info(&quot;No process id found on disk, got fresh process id {}&quot;, processFileData.processId);</span>
+
+<span class="nc" id="L220">            mapper.writeValue(processFile, processFileData);</span>
+<span class="nc" id="L221">            return processFileData.processId;</span>
+<span class="nc" id="L222">        } catch (final IOException e) {</span>
+<span class="nc" id="L223">            log.error(&quot;Unable to read/write process file due to unexpected exception&quot;, e);</span>
+<span class="nc" id="L224">            throw new ProcessorStateException(e);</span>
+        }
+    }
+
+    /**
+     * Get or create the directory for the provided {@link TaskId}.
+     * @return directory for the {@link TaskId}
+     * @throws ProcessorStateException if the task directory does not exist and could not be created
+     */
+    public File getOrCreateDirectoryForTask(final TaskId taskId) {
+<span class="nc" id="L234">        final File taskParentDir = getTaskDirectoryParentName(taskId);</span>
+<span class="nc" id="L235">        final File taskDir = new File(taskParentDir, StateManagerUtil.toTaskDirString(taskId));</span>
+<span class="nc bnc" id="L236" title="All 2 branches missed.">        if (hasPersistentStores) {</span>
+<span class="nc bnc" id="L237" title="All 2 branches missed.">            if (!taskDir.exists()) {</span>
+<span class="nc" id="L238">                synchronized (taskDirCreationLock) {</span>
+                    // to avoid a race condition, we need to check again if the directory does not exist:
+                    // otherwise, two threads might pass the outer `if` (and enter the `then` block),
+                    // one blocks on `synchronized` while the other creates the directory,
+                    // and the blocking one fails when trying to create it after it's unblocked
+<span class="nc bnc" id="L243" title="All 4 branches missed.">                    if (!taskParentDir.exists() &amp;&amp; !taskParentDir.mkdir()) {</span>
+<span class="nc" id="L244">                        throw new ProcessorStateException(</span>
+<span class="nc" id="L245">                            String.format(&quot;Parent [%s] of task directory [%s] doesn't exist and couldn't be created&quot;,</span>
+<span class="nc" id="L246">                                taskParentDir.getPath(), taskDir.getPath()));</span>
+                    }
+<span class="nc bnc" id="L248" title="All 4 branches missed.">                    if (!taskDir.exists() &amp;&amp; !taskDir.mkdir()) {</span>
+<span class="nc" id="L249">                        throw new ProcessorStateException(</span>
+<span class="nc" id="L250">                            String.format(&quot;task directory [%s] doesn't exist and couldn't be created&quot;, taskDir.getPath()));</span>
+                    }
+<span class="nc" id="L252">                }</span>
+<span class="nc bnc" id="L253" title="All 2 branches missed.">            } else if (!taskDir.isDirectory()) {</span>
+<span class="nc" id="L254">                throw new ProcessorStateException(</span>
+<span class="nc" id="L255">                    String.format(&quot;state directory [%s] can't be created as there is an existing file with the same name&quot;, taskDir.getPath()));</span>
+            }
+        }
+<span class="nc" id="L258">        return taskDir;</span>
+    }
+
+    private File getTaskDirectoryParentName(final TaskId taskId) {
+<span class="nc" id="L262">        final String namedTopology = taskId.topologyName();</span>
+<span class="nc bnc" id="L263" title="All 2 branches missed.">        if (namedTopology != null) {</span>
+<span class="nc bnc" id="L264" title="All 2 branches missed.">            if (!hasNamedTopologies) {</span>
+<span class="nc" id="L265">                throw new IllegalStateException(&quot;Tried to lookup taskId with named topology, but StateDirectory thinks hasNamedTopologies = false&quot;);</span>
+            }
+<span class="nc" id="L267">            return new File(stateDir, &quot;__&quot; + namedTopology + &quot;__&quot;);</span>
+        } else {
+<span class="nc" id="L269">            return stateDir;</span>
+        }
+    }
+
+    /**
+     * @return The File handle for the checkpoint in the given task's directory
+     */
+    File checkpointFileFor(final TaskId taskId) {
+<span class="nc" id="L277">        return new File(getOrCreateDirectoryForTask(taskId), StateManagerUtil.CHECKPOINT_FILE_NAME);</span>
+    }
+
+    /**
+     * Decide if the directory of the task is empty or not
+     */
+    boolean directoryForTaskIsEmpty(final TaskId taskId) {
+<span class="nc" id="L284">        final File taskDir = getOrCreateDirectoryForTask(taskId);</span>
+
+<span class="nc" id="L286">        return taskDirIsEmpty(taskDir);</span>
+    }
+
+    private boolean taskDirIsEmpty(final File taskDir) {
+<span class="nc" id="L290">        final File[] storeDirs = taskDir.listFiles(pathname -&gt;</span>
+<span class="nc bnc" id="L291" title="All 2 branches missed.">                !pathname.getName().equals(CHECKPOINT_FILE_NAME));</span>
+
+<span class="nc" id="L293">        boolean taskDirEmpty = true;</span>
+
+        // if the task is stateless, storeDirs would be null
+<span class="nc bnc" id="L296" title="All 4 branches missed.">        if (storeDirs != null &amp;&amp; storeDirs.length &gt; 0) {</span>
+<span class="nc bnc" id="L297" title="All 2 branches missed.">            for (final File file : storeDirs) {</span>
+                // We removed the task directory locking but some upgrading applications may still have old lock files on disk,
+                // we just lazily delete those in this method since it's the only thing that would be affected by these
+<span class="nc bnc" id="L300" title="All 2 branches missed.">                if (file.getName().endsWith(LOCK_FILE_NAME)) {</span>
+<span class="nc bnc" id="L301" title="All 2 branches missed.">                    if (!file.delete()) {</span>
+                        // If we hit an error deleting this just ignore it and move on, we'll retry again at some point
+<span class="nc" id="L303">                        log.warn(&quot;Error encountered deleting lock file in {}&quot;, taskDir);</span>
+                    }
+                } else {
+                    // If it's not a lock file then the directory is not empty,
+                    // but finish up the loop in case there's a lock file left to delete
+<span class="nc" id="L308">                    log.trace(&quot;TaskDir {} was not empty, found {}&quot;, taskDir, file);</span>
+<span class="nc" id="L309">                    taskDirEmpty = false;</span>
+                }
+            }
+        }
+<span class="nc" id="L313">        return taskDirEmpty;</span>
+    }
+
+    /**
+     * Get or create the directory for the global stores.
+     * @return directory for the global stores
+     * @throws ProcessorStateException if the global store directory does not exists and could not be created
+     */
+    File globalStateDir() {
+<span class="nc" id="L322">        final File dir = new File(stateDir, &quot;global&quot;);</span>
+<span class="nc bnc" id="L323" title="All 2 branches missed.">        if (hasPersistentStores) {</span>
+<span class="nc bnc" id="L324" title="All 4 branches missed.">            if (!dir.exists() &amp;&amp; !dir.mkdir()) {</span>
+<span class="nc" id="L325">                throw new ProcessorStateException(</span>
+<span class="nc" id="L326">                    String.format(&quot;global state directory [%s] doesn't exist and couldn't be created&quot;, dir.getPath()));</span>
+<span class="nc bnc" id="L327" title="All 4 branches missed.">            } else if (dir.exists() &amp;&amp; !dir.isDirectory()) {</span>
+<span class="nc" id="L328">                throw new ProcessorStateException(</span>
+<span class="nc" id="L329">                    String.format(&quot;global state directory [%s] can't be created as there is an existing file with the same name&quot;, dir.getPath()));</span>
+            }
+        }
+<span class="nc" id="L332">        return dir;</span>
+    }
+
+    private String logPrefix() {
+<span class="nc" id="L336">        return String.format(&quot;stream-thread [%s]&quot;, Thread.currentThread().getName());</span>
+    }
+
+    /**
+     * Get the lock for the {@link TaskId}s directory if it is available
+     * @param taskId task id
+     * @return true if successful
+     */
+    synchronized boolean lock(final TaskId taskId) {
+<span class="nc bnc" id="L345" title="All 2 branches missed.">        if (!hasPersistentStores) {</span>
+<span class="nc" id="L346">            return true;</span>
+        }
+
+<span class="nc" id="L349">        final Thread lockOwner = lockedTasksToOwner.get(taskId);</span>
+<span class="nc bnc" id="L350" title="All 2 branches missed.">        if (lockOwner != null) {</span>
+<span class="nc bnc" id="L351" title="All 2 branches missed.">            if (lockOwner.equals(Thread.currentThread())) {</span>
+<span class="nc" id="L352">                log.trace(&quot;{} Found cached state dir lock for task {}&quot;, logPrefix(), taskId);</span>
+                // we already own the lock
+<span class="nc" id="L354">                return true;</span>
+            } else {
+                // another thread owns the lock
+<span class="nc" id="L357">                return false;</span>
+            }
+<span class="nc bnc" id="L359" title="All 2 branches missed.">        } else if (!stateDir.exists()) {</span>
+<span class="nc" id="L360">            log.error(&quot;Tried to lock task directory for {} but the state directory does not exist&quot;, taskId);</span>
+<span class="nc" id="L361">            throw new IllegalStateException(&quot;The state directory has been deleted&quot;);</span>
+        } else {
+<span class="nc" id="L363">            lockedTasksToOwner.put(taskId, Thread.currentThread());</span>
+            // make sure the task directory actually exists, and create it if not
+<span class="nc" id="L365">            getOrCreateDirectoryForTask(taskId);</span>
+<span class="nc" id="L366">            return true;</span>
+        }
+    }
+
+    /**
+     * Unlock the state directory for the given {@link TaskId}.
+     */
+    synchronized void unlock(final TaskId taskId) {
+<span class="nc" id="L374">        final Thread lockOwner = lockedTasksToOwner.get(taskId);</span>
+<span class="nc bnc" id="L375" title="All 4 branches missed.">        if (lockOwner != null &amp;&amp; lockOwner.equals(Thread.currentThread())) {</span>
+<span class="nc" id="L376">            lockedTasksToOwner.remove(taskId);</span>
+<span class="nc" id="L377">            log.debug(&quot;{} Released state dir lock for task {}&quot;, logPrefix(), taskId);</span>
+        }
+<span class="nc" id="L379">    }</span>
+
+    public void close() {
+<span class="nc bnc" id="L382" title="All 2 branches missed.">        if (hasPersistentStores) {</span>
+            try {
+<span class="nc" id="L384">                stateDirLock.release();</span>
+<span class="nc" id="L385">                stateDirLockChannel.close();</span>
+
+<span class="nc" id="L387">                stateDirLock = null;</span>
+<span class="nc" id="L388">                stateDirLockChannel = null;</span>
+<span class="nc" id="L389">            } catch (final IOException e) {</span>
+<span class="nc" id="L390">                log.error(&quot;Unexpected exception while unlocking the state dir&quot;, e);</span>
+<span class="nc" id="L391">                throw new StreamsException(&quot;Failed to release the lock on the state directory&quot;, e);</span>
+<span class="nc" id="L392">            }</span>
+
+            // all threads should be stopped and cleaned up by now, so none should remain holding a lock
+<span class="nc bnc" id="L395" title="All 2 branches missed.">            if (!lockedTasksToOwner.isEmpty()) {</span>
+<span class="nc" id="L396">                log.error(&quot;Some task directories still locked while closing state, this indicates unclean shutdown: {}&quot;, lockedTasksToOwner);</span>
+            }
+        }
+<span class="nc" id="L399">    }</span>
+
+    public synchronized void clean() {
+        try {
+<span class="nc" id="L403">            cleanStateAndTaskDirectoriesCalledByUser();</span>
+<span class="nc" id="L404">        } catch (final Exception e) {</span>
+<span class="nc" id="L405">            throw new StreamsException(e);</span>
+<span class="nc" id="L406">        }</span>
+
+        try {
+<span class="nc bnc" id="L409" title="All 2 branches missed.">            if (stateDir.exists()) {</span>
+<span class="nc" id="L410">                Utils.delete(globalStateDir().getAbsoluteFile());</span>
+            }
+<span class="nc" id="L412">        } catch (final IOException exception) {</span>
+<span class="nc" id="L413">            log.error(</span>
+<span class="nc" id="L414">                String.format(&quot;%s Failed to delete global state directory of %s due to an unexpected exception&quot;,</span>
+<span class="nc" id="L415">                    logPrefix(), appId),</span>
+                exception
+            );
+<span class="nc" id="L418">            throw new StreamsException(exception);</span>
+<span class="nc" id="L419">        }</span>
+
+        try {
+<span class="nc bnc" id="L422" title="All 6 branches missed.">            if (hasPersistentStores &amp;&amp; stateDir.exists() &amp;&amp; !stateDir.delete()) {</span>
+<span class="nc" id="L423">                log.warn(</span>
+<span class="nc" id="L424">                    String.format(&quot;%s Failed to delete state store directory of %s for it is not empty&quot;,</span>
+<span class="nc" id="L425">                        logPrefix(), stateDir.getAbsolutePath())</span>
+                );
+            }
+<span class="nc" id="L428">        } catch (final SecurityException exception) {</span>
+<span class="nc" id="L429">            log.error(</span>
+<span class="nc" id="L430">                String.format(&quot;%s Failed to delete state store directory of %s due to an unexpected exception&quot;,</span>
+<span class="nc" id="L431">                    logPrefix(), stateDir.getAbsolutePath()),</span>
+                exception
+            );
+<span class="nc" id="L434">            throw new StreamsException(exception);</span>
+<span class="nc" id="L435">        }</span>
+<span class="nc" id="L436">    }</span>
+
+    /**
+     * Remove the directories for any {@link TaskId}s that are no-longer
+     * owned by this {@link StreamThread} and aren't locked by either
+     * another process or another {@link StreamThread}
+     * @param cleanupDelayMs only remove directories if they haven't been modified for at least
+     *                       this amount of time (milliseconds)
+     */
+    public synchronized void cleanRemovedTasks(final long cleanupDelayMs) {
+        try {
+<span class="nc" id="L447">            cleanRemovedTasksCalledByCleanerThread(cleanupDelayMs);</span>
+<span class="nc" id="L448">        } catch (final Exception cannotHappen) {</span>
+<span class="nc" id="L449">            throw new IllegalStateException(&quot;Should have swallowed exception.&quot;, cannotHappen);</span>
+<span class="nc" id="L450">        }</span>
+<span class="nc" id="L451">    }</span>
+
+    private void cleanRemovedTasksCalledByCleanerThread(final long cleanupDelayMs) {
+<span class="nc bnc" id="L454" title="All 2 branches missed.">        for (final TaskDirectory taskDir : listAllTaskDirectories()) {</span>
+<span class="nc" id="L455">            final String dirName = taskDir.file().getName();</span>
+<span class="nc" id="L456">            final TaskId id = parseTaskDirectoryName(dirName, taskDir.namedTopology());</span>
+<span class="nc bnc" id="L457" title="All 2 branches missed.">            if (!lockedTasksToOwner.containsKey(id)) {</span>
+                try {
+<span class="nc bnc" id="L459" title="All 2 branches missed.">                    if (lock(id)) {</span>
+<span class="nc" id="L460">                        final long now = time.milliseconds();</span>
+<span class="nc" id="L461">                        final long lastModifiedMs = taskDir.file().lastModified();</span>
+<span class="nc bnc" id="L462" title="All 2 branches missed.">                        if (now &gt; lastModifiedMs + cleanupDelayMs) {</span>
+<span class="nc" id="L463">                            log.info(&quot;{} Deleting obsolete state directory {} for task {} as {}ms has elapsed (cleanup delay is {}ms).&quot;,</span>
+<span class="nc" id="L464">                                logPrefix(), dirName, id, now - lastModifiedMs, cleanupDelayMs);</span>
+<span class="nc" id="L465">                            Utils.delete(taskDir.file());</span>
+                        }
+                    }
+<span class="nc" id="L468">                } catch (final IOException exception) {</span>
+<span class="nc" id="L469">                    log.warn(</span>
+<span class="nc" id="L470">                        String.format(&quot;%s Swallowed the following exception during deletion of obsolete state directory %s for task %s:&quot;,</span>
+<span class="nc" id="L471">                            logPrefix(), dirName, id),</span>
+                        exception
+                    );
+                } finally {
+<span class="nc" id="L475">                    unlock(id);</span>
+                }
+            }
+<span class="nc" id="L478">        }</span>
+        // Ok to ignore returned exception as it should be swallowed
+<span class="nc" id="L480">        maybeCleanEmptyNamedTopologyDirs(true);</span>
+<span class="nc" id="L481">    }</span>
+
+    /**
+     * Cleans up any leftover named topology directories that are empty, if any exist
+     * @param logExceptionAsWarn if true, an exception will be logged as a warning
+     *                       if false, an exception will be logged as error
+     * @return the first IOException to be encountered
+     */
+    private IOException maybeCleanEmptyNamedTopologyDirs(final boolean logExceptionAsWarn) {
+<span class="nc bnc" id="L490" title="All 2 branches missed.">        if (!hasNamedTopologies) {</span>
+<span class="nc" id="L491">            return null;</span>
+        }
+
+<span class="nc" id="L494">        final AtomicReference&lt;IOException&gt; firstException = new AtomicReference&lt;&gt;(null);</span>
+<span class="nc" id="L495">        final File[] namedTopologyDirs = stateDir.listFiles(pathname -&gt;</span>
+<span class="nc bnc" id="L496" title="All 4 branches missed.">                pathname.isDirectory() &amp;&amp; NAMED_TOPOLOGY_DIR_PATH_NAME.matcher(pathname.getName()).matches()</span>
+        );
+<span class="nc bnc" id="L498" title="All 2 branches missed.">        if (namedTopologyDirs != null) {</span>
+<span class="nc bnc" id="L499" title="All 2 branches missed.">            for (final File namedTopologyDir : namedTopologyDirs) {</span>
+<span class="nc" id="L500">                final File[] contents = namedTopologyDir.listFiles();</span>
+<span class="nc bnc" id="L501" title="All 4 branches missed.">                if (contents != null &amp;&amp; contents.length == 0) {</span>
+                    try {
+<span class="nc" id="L503">                        Utils.delete(namedTopologyDir);</span>
+<span class="nc" id="L504">                    } catch (final IOException exception) {</span>
+<span class="nc bnc" id="L505" title="All 2 branches missed.">                        if (logExceptionAsWarn) {</span>
+<span class="nc" id="L506">                            log.warn(</span>
+<span class="nc" id="L507">                                String.format(&quot;%sSwallowed the following exception during deletion of named topology directory %s&quot;,</span>
+<span class="nc" id="L508">                                    logPrefix(), namedTopologyDir.getName()),</span>
+                                exception
+                            );
+                        } else {
+<span class="nc" id="L512">                            log.error(</span>
+<span class="nc" id="L513">                                String.format(&quot;%s Failed to delete named topology directory %s with exception:&quot;,</span>
+<span class="nc" id="L514">                                    logPrefix(), namedTopologyDir.getName()),</span>
+                                exception
+                            );
+                        }
+<span class="nc" id="L518">                        firstException.compareAndSet(null, exception);</span>
+<span class="nc" id="L519">                    }</span>
+                }
+            }
+        }
+<span class="nc" id="L523">        return firstException.get();</span>
+    }
+
+    private void cleanStateAndTaskDirectoriesCalledByUser() throws Exception {
+<span class="nc bnc" id="L527" title="All 2 branches missed.">        if (!lockedTasksToOwner.isEmpty()) {</span>
+<span class="nc" id="L528">            log.warn(&quot;Found some still-locked task directories when user requested to cleaning up the state, &quot;</span>
+                + &quot;since Streams is not running any more these will be ignored to complete the cleanup&quot;);
+        }
+<span class="nc" id="L531">        final AtomicReference&lt;Exception&gt; firstException = new AtomicReference&lt;&gt;();</span>
+<span class="nc bnc" id="L532" title="All 2 branches missed.">        for (final TaskDirectory taskDir : listAllTaskDirectories()) {</span>
+<span class="nc" id="L533">            final String dirName = taskDir.file().getName();</span>
+<span class="nc" id="L534">            final TaskId id = parseTaskDirectoryName(dirName, taskDir.namedTopology());</span>
+            try {
+<span class="nc" id="L536">                log.info(&quot;{} Deleting task directory {} for {} as user calling cleanup.&quot;,</span>
+<span class="nc" id="L537">                    logPrefix(), dirName, id);</span>
+
+<span class="nc bnc" id="L539" title="All 2 branches missed.">                if (lockedTasksToOwner.containsKey(id)) {</span>
+<span class="nc" id="L540">                    log.warn(&quot;{} Task {} in state directory {} was still locked by {}&quot;,</span>
+<span class="nc" id="L541">                        logPrefix(), dirName, id, lockedTasksToOwner.get(id));</span>
+                }
+<span class="nc" id="L543">                Utils.delete(taskDir.file());</span>
+<span class="nc" id="L544">            } catch (final IOException exception) {</span>
+<span class="nc" id="L545">                log.error(</span>
+<span class="nc" id="L546">                    String.format(&quot;%s Failed to delete task directory %s for %s with exception:&quot;,</span>
+<span class="nc" id="L547">                        logPrefix(), dirName, id),</span>
+                    exception
+                );
+<span class="nc" id="L550">                firstException.compareAndSet(null, exception);</span>
+<span class="nc" id="L551">            }</span>
+<span class="nc" id="L552">        }</span>
+
+<span class="nc" id="L554">        firstException.compareAndSet(null, maybeCleanEmptyNamedTopologyDirs(false));</span>
+
+<span class="nc" id="L556">        final Exception exception = firstException.get();</span>
+<span class="nc bnc" id="L557" title="All 2 branches missed.">        if (exception != null) {</span>
+<span class="nc" id="L558">            throw exception;</span>
+        }
+<span class="nc" id="L560">    }</span>
+
+    /**
+     * List all of the task directories that are non-empty
+     * @return The list of all the non-empty local directories for stream tasks
+     */
+    List&lt;TaskDirectory&gt; listNonEmptyTaskDirectories() {
+<span class="nc" id="L567">        return listTaskDirectories(pathname -&gt; {</span>
+<span class="nc bnc" id="L568" title="All 4 branches missed.">            if (!pathname.isDirectory() || !TASK_DIR_PATH_NAME.matcher(pathname.getName()).matches()) {</span>
+<span class="nc" id="L569">                return false;</span>
+            } else {
+<span class="nc bnc" id="L571" title="All 2 branches missed.">                return !taskDirIsEmpty(pathname);</span>
+            }
+        });
+    }
+
+    /**
+     * List all of the task directories along with their parent directory if they belong to a named topology
+     * @return The list of all the existing local directories for stream tasks
+     */
+    List&lt;TaskDirectory&gt; listAllTaskDirectories() {
+<span class="nc bnc" id="L581" title="All 4 branches missed.">        return listTaskDirectories(pathname -&gt; pathname.isDirectory() &amp;&amp; TASK_DIR_PATH_NAME.matcher(pathname.getName()).matches());</span>
+    }
+
+    private List&lt;TaskDirectory&gt; listTaskDirectories(final FileFilter filter) {
+<span class="nc" id="L585">        final List&lt;TaskDirectory&gt; taskDirectories = new ArrayList&lt;&gt;();</span>
+<span class="nc bnc" id="L586" title="All 4 branches missed.">        if (hasPersistentStores &amp;&amp; stateDir.exists()) {</span>
+<span class="nc bnc" id="L587" title="All 2 branches missed.">            if (hasNamedTopologies) {</span>
+<span class="nc bnc" id="L588" title="All 2 branches missed.">                for (final File namedTopologyDir : listNamedTopologyDirs()) {</span>
+<span class="nc" id="L589">                    final String namedTopology = parseNamedTopologyFromDirectory(namedTopologyDir.getName());</span>
+<span class="nc" id="L590">                    final File[] taskDirs = namedTopologyDir.listFiles(filter);</span>
+<span class="nc bnc" id="L591" title="All 2 branches missed.">                    if (taskDirs != null) {</span>
+<span class="nc" id="L592">                        taskDirectories.addAll(Arrays.stream(taskDirs)</span>
+<span class="nc" id="L593">                            .map(f -&gt; new TaskDirectory(f, namedTopology)).collect(Collectors.toList()));</span>
+                    }
+<span class="nc" id="L595">                }</span>
+            } else {
+<span class="nc" id="L597">                final File[] taskDirs =</span>
+<span class="nc" id="L598">                    stateDir.listFiles(filter);</span>
+<span class="nc bnc" id="L599" title="All 2 branches missed.">                if (taskDirs != null) {</span>
+<span class="nc" id="L600">                    taskDirectories.addAll(Arrays.stream(taskDirs)</span>
+<span class="nc" id="L601">                                               .map(f -&gt; new TaskDirectory(f, null)).collect(Collectors.toList()));</span>
+                }
+            }
+        }
+
+<span class="nc" id="L606">        return taskDirectories;</span>
+    }
+
+    private List&lt;File&gt; listNamedTopologyDirs() {
+<span class="nc bnc" id="L610" title="All 4 branches missed.">        final File[] namedTopologyDirectories = stateDir.listFiles(f -&gt; f.getName().startsWith(&quot;__&quot;) &amp;&amp;  f.getName().endsWith(&quot;__&quot;));</span>
+<span class="nc bnc" id="L611" title="All 2 branches missed.">        return namedTopologyDirectories != null ? Arrays.asList(namedTopologyDirectories) : Collections.emptyList();</span>
+    }
+
+    private String parseNamedTopologyFromDirectory(final String dirName) {
+<span class="nc" id="L615">        return dirName.substring(2, dirName.length() - 2);</span>
+    }
+
+    private FileLock tryLock(final FileChannel channel) throws IOException {
+        try {
+<span class="nc" id="L620">            return channel.tryLock();</span>
+<span class="nc" id="L621">        } catch (final OverlappingFileLockException e) {</span>
+<span class="nc" id="L622">            return null;</span>
+        }
+    }
+
+    public static class TaskDirectory {
+        private final File file;
+        private final String namedTopology; // may be null if hasNamedTopologies = false
+
+<span class="nc" id="L630">        TaskDirectory(final File file, final String namedTopology) {</span>
+<span class="nc" id="L631">            this.file = file;</span>
+<span class="nc" id="L632">            this.namedTopology = namedTopology;</span>
+<span class="nc" id="L633">        }</span>
+
+        public File file() {
+<span class="nc" id="L636">            return file;</span>
+        }
+
+        public String namedTopology() {
+<span class="nc" id="L640">            return namedTopology;</span>
+        }
+
+        @Override
+        public boolean equals(final Object o) {
+<span class="nc bnc" id="L645" title="All 2 branches missed.">            if (this == o) {</span>
+<span class="nc" id="L646">                return true;</span>
+            }
+<span class="nc bnc" id="L648" title="All 4 branches missed.">            if (o == null || getClass() != o.getClass()) {</span>
+<span class="nc" id="L649">                return false;</span>
+            }
+<span class="nc" id="L651">            final TaskDirectory that = (TaskDirectory) o;</span>
+<span class="nc bnc" id="L652" title="All 2 branches missed.">            return file.equals(that.file) &amp;&amp;</span>
+<span class="nc bnc" id="L653" title="All 2 branches missed.">                Objects.equals(namedTopology, that.namedTopology);</span>
+        }
+
+        @Override
+        public int hashCode() {
+<span class="nc" id="L658">            return Objects.hash(file, namedTopology);</span>
+        }
+    }
+
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

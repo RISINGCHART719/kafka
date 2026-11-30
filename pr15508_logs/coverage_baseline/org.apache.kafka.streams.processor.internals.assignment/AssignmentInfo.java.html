@@ -1,0 +1,500 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>AssignmentInfo.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">streams</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.streams.processor.internals.assignment</a> &gt; <span class="el_source">AssignmentInfo.java</span></div><h1>AssignmentInfo.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.streams.processor.internals.assignment;
+
+import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.utils.ByteBufferInputStream;
+import org.apache.kafka.streams.errors.TaskAssignmentException;
+import org.apache.kafka.streams.processor.TaskId;
+import org.apache.kafka.streams.state.HostInfo;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
+
+import static org.apache.kafka.streams.processor.internals.assignment.ConsumerProtocolUtils.readTaskIdFrom;
+import static org.apache.kafka.streams.processor.internals.assignment.ConsumerProtocolUtils.writeTaskIdTo;
+import static org.apache.kafka.streams.processor.internals.assignment.StreamsAssignmentProtocolVersions.LATEST_SUPPORTED_VERSION;
+import static org.apache.kafka.streams.processor.internals.assignment.StreamsAssignmentProtocolVersions.UNKNOWN;
+
+public class AssignmentInfo {
+<span class="fc" id="L50">    private static final Logger log = LoggerFactory.getLogger(AssignmentInfo.class);</span>
+
+    private final int usedVersion;
+    private final int commonlySupportedVersion;
+    private List&lt;TaskId&gt; activeTasks;
+    private Map&lt;TaskId, Set&lt;TopicPartition&gt;&gt; standbyTasks;
+    private Map&lt;HostInfo, Set&lt;TopicPartition&gt;&gt; partitionsByHost;
+    private Map&lt;HostInfo, Set&lt;TopicPartition&gt;&gt; standbyPartitionsByHost;
+    private int errCode;
+<span class="fc" id="L59">    private Long nextRebalanceMs = Long.MAX_VALUE;</span>
+
+    // used for decoding and &quot;future consumer&quot; assignments during version probing
+    public AssignmentInfo(final int version,
+                          final int commonlySupportedVersion) {
+<span class="fc" id="L64">        this(version,</span>
+             commonlySupportedVersion,
+<span class="fc" id="L66">             Collections.emptyList(),</span>
+<span class="fc" id="L67">             Collections.emptyMap(),</span>
+<span class="fc" id="L68">             Collections.emptyMap(),</span>
+<span class="fc" id="L69">             Collections.emptyMap(),</span>
+             0);
+<span class="fc" id="L71">    }</span>
+
+    public AssignmentInfo(final int version,
+                          final List&lt;TaskId&gt; activeTasks,
+                          final Map&lt;TaskId, Set&lt;TopicPartition&gt;&gt; standbyTasks,
+                          final Map&lt;HostInfo, Set&lt;TopicPartition&gt;&gt; partitionsByHost,
+                          final Map&lt;HostInfo, Set&lt;TopicPartition&gt;&gt; standbyPartitionsByHost,
+                          final int errCode) {
+<span class="fc" id="L79">        this(version, LATEST_SUPPORTED_VERSION, activeTasks, standbyTasks, partitionsByHost, standbyPartitionsByHost, errCode);</span>
+<span class="fc" id="L80">    }</span>
+
+    public AssignmentInfo(final int version,
+                          final int commonlySupportedVersion,
+                          final List&lt;TaskId&gt; activeTasks,
+                          final Map&lt;TaskId, Set&lt;TopicPartition&gt;&gt; standbyTasks,
+                          final Map&lt;HostInfo, Set&lt;TopicPartition&gt;&gt; partitionsByHost,
+                          final Map&lt;HostInfo, Set&lt;TopicPartition&gt;&gt; standbyPartitionsByHost,
+<span class="fc" id="L88">                          final int errCode) {</span>
+<span class="fc" id="L89">        this.usedVersion = version;</span>
+<span class="fc" id="L90">        this.commonlySupportedVersion = commonlySupportedVersion;</span>
+<span class="fc" id="L91">        this.activeTasks = activeTasks;</span>
+<span class="fc" id="L92">        this.standbyTasks = standbyTasks;</span>
+<span class="fc" id="L93">        this.partitionsByHost = partitionsByHost;</span>
+<span class="fc" id="L94">        this.standbyPartitionsByHost = standbyPartitionsByHost;</span>
+<span class="fc" id="L95">        this.errCode = errCode;</span>
+
+<span class="pc bpc" id="L97" title="2 of 4 branches missed.">        if (version &lt; 1 || version &gt; LATEST_SUPPORTED_VERSION) {</span>
+<span class="nc" id="L98">            throw new IllegalArgumentException(&quot;version must be between 1 and &quot; + LATEST_SUPPORTED_VERSION</span>
+                + &quot;; was: &quot; + version);
+        }
+<span class="fc" id="L101">    }</span>
+
+    public void setNextRebalanceTime(final long nextRebalanceTimeMs) {
+<span class="nc" id="L104">        this.nextRebalanceMs = nextRebalanceTimeMs;</span>
+<span class="nc" id="L105">    }</span>
+
+    public int version() {
+<span class="fc" id="L108">        return usedVersion;</span>
+    }
+
+    public int errCode() {
+<span class="fc" id="L112">        return errCode;</span>
+    }
+
+    public int commonlySupportedVersion() {
+<span class="fc" id="L116">        return commonlySupportedVersion;</span>
+    }
+
+    public List&lt;TaskId&gt; activeTasks() {
+<span class="fc" id="L120">        return activeTasks;</span>
+    }
+
+    public Map&lt;TaskId, Set&lt;TopicPartition&gt;&gt; standbyTasks() {
+<span class="fc" id="L124">        return standbyTasks;</span>
+    }
+
+    public Map&lt;HostInfo, Set&lt;TopicPartition&gt;&gt; partitionsByHost() {
+<span class="fc" id="L128">        return partitionsByHost;</span>
+    }
+
+    public Map&lt;HostInfo, Set&lt;TopicPartition&gt;&gt; standbyPartitionByHost() {
+<span class="fc" id="L132">        return standbyPartitionsByHost;</span>
+    }
+
+    public long nextRebalanceMs() {
+<span class="fc" id="L136">        return nextRebalanceMs;</span>
+    }
+
+    /**
+     * @throws TaskAssignmentException if method fails to encode the data, e.g., if there is an
+     * IO exception during encoding
+     */
+    public ByteBuffer encode() {
+<span class="fc" id="L144">        final ByteArrayOutputStream baos = new ByteArrayOutputStream();</span>
+
+<span class="fc" id="L146">        try (final DataOutputStream out = new DataOutputStream(baos)) {</span>
+<span class="pc bpc" id="L147" title="7 of 8 branches missed.">            switch (usedVersion) {</span>
+                case 1:
+<span class="nc" id="L149">                    out.writeInt(usedVersion); // version</span>
+<span class="nc" id="L150">                    encodeActiveAndStandbyTaskAssignment(out);</span>
+<span class="nc" id="L151">                    break;</span>
+                case 2:
+<span class="nc" id="L153">                    out.writeInt(usedVersion); // version</span>
+<span class="nc" id="L154">                    encodeActiveAndStandbyTaskAssignment(out);</span>
+<span class="nc" id="L155">                    encodePartitionsByHost(out);</span>
+<span class="nc" id="L156">                    break;</span>
+                case 3:
+<span class="nc" id="L158">                    out.writeInt(usedVersion);</span>
+<span class="nc" id="L159">                    out.writeInt(commonlySupportedVersion);</span>
+<span class="nc" id="L160">                    encodeActiveAndStandbyTaskAssignment(out);</span>
+<span class="nc" id="L161">                    encodePartitionsByHost(out);</span>
+<span class="nc" id="L162">                    break;</span>
+                case 4:
+<span class="nc" id="L164">                    out.writeInt(usedVersion);</span>
+<span class="nc" id="L165">                    out.writeInt(commonlySupportedVersion);</span>
+<span class="nc" id="L166">                    encodeActiveAndStandbyTaskAssignment(out);</span>
+<span class="nc" id="L167">                    encodePartitionsByHost(out);</span>
+<span class="nc" id="L168">                    out.writeInt(errCode);</span>
+<span class="nc" id="L169">                    break;</span>
+                case 5:
+<span class="nc" id="L171">                    out.writeInt(usedVersion);</span>
+<span class="nc" id="L172">                    out.writeInt(commonlySupportedVersion);</span>
+<span class="nc" id="L173">                    encodeActiveAndStandbyTaskAssignment(out);</span>
+<span class="nc" id="L174">                    encodePartitionsByHostAsDictionary(out);</span>
+<span class="nc" id="L175">                    out.writeInt(errCode);</span>
+<span class="nc" id="L176">                    break;</span>
+                case 6:
+<span class="nc" id="L178">                    out.writeInt(usedVersion);</span>
+<span class="nc" id="L179">                    out.writeInt(commonlySupportedVersion);</span>
+<span class="nc" id="L180">                    encodeActiveAndStandbyTaskAssignment(out);</span>
+<span class="nc" id="L181">                    encodeActiveAndStandbyHostPartitions(out);</span>
+<span class="nc" id="L182">                    out.writeInt(errCode);</span>
+<span class="nc" id="L183">                    break;</span>
+                case 7:
+                case 8:
+                case 9:
+                case 10:
+<span class="fc" id="L188">                    out.writeInt(usedVersion);</span>
+<span class="fc" id="L189">                    out.writeInt(commonlySupportedVersion);</span>
+<span class="fc" id="L190">                    encodeActiveAndStandbyTaskAssignment(out);</span>
+<span class="fc" id="L191">                    encodeActiveAndStandbyHostPartitions(out);</span>
+<span class="fc" id="L192">                    out.writeInt(errCode);</span>
+<span class="fc" id="L193">                    out.writeLong(nextRebalanceMs);</span>
+<span class="fc" id="L194">                    break;</span>
+                default:
+<span class="nc" id="L196">                    throw new IllegalStateException(&quot;Unknown metadata version: &quot; + usedVersion</span>
+                            + &quot;; latest commonly supported version: &quot; + commonlySupportedVersion);
+            }
+
+<span class="fc" id="L200">            out.flush();</span>
+<span class="fc" id="L201">            out.close();</span>
+
+<span class="fc" id="L203">            return ByteBuffer.wrap(baos.toByteArray());</span>
+<span class="nc" id="L204">        } catch (final IOException ex) {</span>
+<span class="nc" id="L205">            throw new TaskAssignmentException(&quot;Failed to encode AssignmentInfo&quot;, ex);</span>
+        }
+    }
+
+    private void encodeActiveAndStandbyTaskAssignment(final DataOutputStream out) throws IOException {
+        // encode active tasks
+<span class="fc" id="L211">        out.writeInt(activeTasks.size());</span>
+<span class="fc bfc" id="L212" title="All 2 branches covered.">        for (final TaskId id : activeTasks) {</span>
+<span class="fc" id="L213">            writeTaskIdTo(id, out, usedVersion);</span>
+<span class="fc" id="L214">        }</span>
+
+        // encode standby tasks
+<span class="fc" id="L217">        out.writeInt(standbyTasks.size());</span>
+<span class="pc bpc" id="L218" title="1 of 2 branches missed.">        for (final Map.Entry&lt;TaskId, Set&lt;TopicPartition&gt;&gt; entry : standbyTasks.entrySet()) {</span>
+<span class="nc" id="L219">            final TaskId id = entry.getKey();</span>
+<span class="nc" id="L220">            writeTaskIdTo(id, out, usedVersion);</span>
+
+<span class="nc" id="L222">            final Set&lt;TopicPartition&gt; partitions = entry.getValue();</span>
+<span class="nc" id="L223">            writeTopicPartitions(out, partitions);</span>
+<span class="nc" id="L224">        }</span>
+<span class="fc" id="L225">    }</span>
+
+    private void encodePartitionsByHost(final DataOutputStream out) throws IOException {
+        // encode partitions by host
+<span class="nc" id="L229">        out.writeInt(partitionsByHost.size());</span>
+<span class="nc bnc" id="L230" title="All 2 branches missed.">        for (final Map.Entry&lt;HostInfo, Set&lt;TopicPartition&gt;&gt; entry : partitionsByHost.entrySet()) {</span>
+<span class="nc" id="L231">            writeHostInfo(out, entry.getKey());</span>
+<span class="nc" id="L232">            writeTopicPartitions(out, entry.getValue());</span>
+<span class="nc" id="L233">        }</span>
+<span class="nc" id="L234">    }</span>
+
+    private void encodeHostPartitionMapUsingDictionary(final DataOutputStream out,
+                                                       final Map&lt;String, Integer&gt; topicNameDict,
+                                                       final Map&lt;HostInfo, Set&lt;TopicPartition&gt;&gt; hostPartitionMap) throws IOException {
+        // encode partitions by host
+<span class="fc" id="L240">        out.writeInt(hostPartitionMap.size());</span>
+
+        // Write the topic index, partition
+<span class="pc bpc" id="L243" title="1 of 2 branches missed.">        for (final Map.Entry&lt;HostInfo, Set&lt;TopicPartition&gt;&gt; entry : hostPartitionMap.entrySet()) {</span>
+<span class="nc" id="L244">            writeHostInfo(out, entry.getKey());</span>
+<span class="nc" id="L245">            out.writeInt(entry.getValue().size());</span>
+<span class="nc bnc" id="L246" title="All 2 branches missed.">            for (final TopicPartition partition : entry.getValue()) {</span>
+<span class="nc" id="L247">                out.writeInt(topicNameDict.get(partition.topic()));</span>
+<span class="nc" id="L248">                out.writeInt(partition.partition());</span>
+<span class="nc" id="L249">            }</span>
+<span class="nc" id="L250">        }</span>
+<span class="fc" id="L251">    }</span>
+
+    private Map&lt;String, Integer&gt; encodeTopicDictionaryAndGet(final DataOutputStream out,
+                                                             final Set&lt;TopicPartition&gt; topicPartitions) throws IOException {
+        // Build a dictionary to encode topicNames
+<span class="fc" id="L256">        int topicIndex = 0;</span>
+<span class="fc" id="L257">        final Map&lt;String, Integer&gt; topicNameDict = new HashMap&lt;&gt;();</span>
+<span class="pc bpc" id="L258" title="1 of 2 branches missed.">        for (final TopicPartition topicPartition : topicPartitions) {</span>
+<span class="nc bnc" id="L259" title="All 2 branches missed.">            if (!topicNameDict.containsKey(topicPartition.topic())) {</span>
+<span class="nc" id="L260">                topicNameDict.put(topicPartition.topic(), topicIndex++);</span>
+            }
+<span class="nc" id="L262">        }</span>
+
+        // write the topic name dictionary out
+<span class="fc" id="L265">        out.writeInt(topicNameDict.size());</span>
+<span class="pc bpc" id="L266" title="1 of 2 branches missed.">        for (final Map.Entry&lt;String, Integer&gt; entry : topicNameDict.entrySet()) {</span>
+<span class="nc" id="L267">            out.writeInt(entry.getValue());</span>
+<span class="nc" id="L268">            out.writeUTF(entry.getKey());</span>
+<span class="nc" id="L269">        }</span>
+
+<span class="fc" id="L271">        return topicNameDict;</span>
+    }
+
+    private void encodePartitionsByHostAsDictionary(final DataOutputStream out) throws IOException {
+<span class="nc" id="L275">        final Set&lt;TopicPartition&gt; allTopicPartitions = partitionsByHost.values().stream()</span>
+<span class="nc" id="L276">            .flatMap(Collection::stream).collect(Collectors.toSet());</span>
+<span class="nc" id="L277">        final Map&lt;String, Integer&gt; topicNameDict = encodeTopicDictionaryAndGet(out, allTopicPartitions);</span>
+<span class="nc" id="L278">        encodeHostPartitionMapUsingDictionary(out, topicNameDict, partitionsByHost);</span>
+<span class="nc" id="L279">    }</span>
+
+    private void encodeActiveAndStandbyHostPartitions(final DataOutputStream out) throws IOException {
+<span class="fc" id="L282">        final Set&lt;TopicPartition&gt; allTopicPartitions = Stream</span>
+<span class="fc" id="L283">            .concat(partitionsByHost.values().stream(), standbyPartitionsByHost.values().stream())</span>
+<span class="fc" id="L284">            .flatMap(Collection::stream).collect(Collectors.toSet());</span>
+<span class="fc" id="L285">        final Map&lt;String, Integer&gt; topicNameDict = encodeTopicDictionaryAndGet(out, allTopicPartitions);</span>
+<span class="fc" id="L286">        encodeHostPartitionMapUsingDictionary(out, topicNameDict, partitionsByHost);</span>
+<span class="fc" id="L287">        encodeHostPartitionMapUsingDictionary(out, topicNameDict, standbyPartitionsByHost);</span>
+<span class="fc" id="L288">    }</span>
+
+    private void writeHostInfo(final DataOutputStream out, final HostInfo hostInfo) throws IOException {
+<span class="nc" id="L291">        out.writeUTF(hostInfo.host());</span>
+<span class="nc" id="L292">        out.writeInt(hostInfo.port());</span>
+<span class="nc" id="L293">    }</span>
+
+    private void writeTopicPartitions(final DataOutputStream out,
+                                      final Set&lt;TopicPartition&gt; partitions) throws IOException {
+<span class="nc" id="L297">        out.writeInt(partitions.size());</span>
+<span class="nc bnc" id="L298" title="All 2 branches missed.">        for (final TopicPartition partition : partitions) {</span>
+<span class="nc" id="L299">            out.writeUTF(partition.topic());</span>
+<span class="nc" id="L300">            out.writeInt(partition.partition());</span>
+<span class="nc" id="L301">        }</span>
+<span class="nc" id="L302">    }</span>
+
+    /**
+     * @throws TaskAssignmentException if method fails to decode the data or if the data version is unknown
+     */
+    public static AssignmentInfo decode(final ByteBuffer data) {
+        // ensure we are at the beginning of the ByteBuffer
+<span class="fc" id="L309">        data.rewind();</span>
+
+<span class="fc" id="L311">        try (final DataInputStream in = new DataInputStream(new ByteBufferInputStream(data))) {</span>
+            final AssignmentInfo assignmentInfo;
+
+<span class="fc" id="L314">            final int usedVersion = in.readInt();</span>
+            final int commonlySupportedVersion;
+<span class="pc bpc" id="L316" title="7 of 8 branches missed.">            switch (usedVersion) {</span>
+                case 1:
+<span class="nc" id="L318">                    assignmentInfo = new AssignmentInfo(usedVersion, UNKNOWN);</span>
+<span class="nc" id="L319">                    decodeActiveTasks(assignmentInfo, in);</span>
+<span class="nc" id="L320">                    decodeStandbyTasks(assignmentInfo, in);</span>
+<span class="nc" id="L321">                    assignmentInfo.partitionsByHost = new HashMap&lt;&gt;();</span>
+<span class="nc" id="L322">                    break;</span>
+                case 2:
+<span class="nc" id="L324">                    assignmentInfo = new AssignmentInfo(usedVersion, UNKNOWN);</span>
+<span class="nc" id="L325">                    decodeActiveTasks(assignmentInfo, in);</span>
+<span class="nc" id="L326">                    decodeStandbyTasks(assignmentInfo, in);</span>
+<span class="nc" id="L327">                    decodePartitionsByHost(assignmentInfo, in);</span>
+<span class="nc" id="L328">                    break;</span>
+                case 3:
+<span class="nc" id="L330">                    commonlySupportedVersion = in.readInt();</span>
+<span class="nc" id="L331">                    assignmentInfo = new AssignmentInfo(usedVersion, commonlySupportedVersion);</span>
+<span class="nc" id="L332">                    decodeActiveTasks(assignmentInfo, in);</span>
+<span class="nc" id="L333">                    decodeStandbyTasks(assignmentInfo, in);</span>
+<span class="nc" id="L334">                    decodePartitionsByHost(assignmentInfo, in);</span>
+<span class="nc" id="L335">                    break;</span>
+                case 4:
+<span class="nc" id="L337">                    commonlySupportedVersion = in.readInt();</span>
+<span class="nc" id="L338">                    assignmentInfo = new AssignmentInfo(usedVersion, commonlySupportedVersion);</span>
+<span class="nc" id="L339">                    decodeActiveTasks(assignmentInfo, in);</span>
+<span class="nc" id="L340">                    decodeStandbyTasks(assignmentInfo, in);</span>
+<span class="nc" id="L341">                    decodePartitionsByHost(assignmentInfo, in);</span>
+<span class="nc" id="L342">                    assignmentInfo.errCode = in.readInt();</span>
+<span class="nc" id="L343">                    break;</span>
+                case 5:
+<span class="nc" id="L345">                    commonlySupportedVersion = in.readInt();</span>
+<span class="nc" id="L346">                    assignmentInfo = new AssignmentInfo(usedVersion, commonlySupportedVersion);</span>
+<span class="nc" id="L347">                    decodeActiveTasks(assignmentInfo, in);</span>
+<span class="nc" id="L348">                    decodeStandbyTasks(assignmentInfo, in);</span>
+<span class="nc" id="L349">                    decodePartitionsByHostUsingDictionary(assignmentInfo, in);</span>
+<span class="nc" id="L350">                    assignmentInfo.errCode = in.readInt();</span>
+<span class="nc" id="L351">                    break;</span>
+                case 6:
+<span class="nc" id="L353">                    commonlySupportedVersion = in.readInt();</span>
+<span class="nc" id="L354">                    assignmentInfo = new AssignmentInfo(usedVersion, commonlySupportedVersion);</span>
+<span class="nc" id="L355">                    decodeActiveTasks(assignmentInfo, in);</span>
+<span class="nc" id="L356">                    decodeStandbyTasks(assignmentInfo, in);</span>
+<span class="nc" id="L357">                    decodeActiveAndStandbyHostPartitions(assignmentInfo, in);</span>
+<span class="nc" id="L358">                    assignmentInfo.errCode = in.readInt();</span>
+<span class="nc" id="L359">                    break;</span>
+                case 7:
+                case 8:
+                case 9:
+                case 10:
+<span class="fc" id="L364">                    commonlySupportedVersion = in.readInt();</span>
+<span class="fc" id="L365">                    assignmentInfo = new AssignmentInfo(usedVersion, commonlySupportedVersion);</span>
+<span class="fc" id="L366">                    decodeActiveTasks(assignmentInfo, in);</span>
+<span class="fc" id="L367">                    decodeStandbyTasks(assignmentInfo, in);</span>
+<span class="fc" id="L368">                    decodeActiveAndStandbyHostPartitions(assignmentInfo, in);</span>
+<span class="fc" id="L369">                    assignmentInfo.errCode = in.readInt();</span>
+<span class="fc" id="L370">                    assignmentInfo.nextRebalanceMs = in.readLong();</span>
+<span class="fc" id="L371">                    break;</span>
+                default:
+<span class="nc" id="L373">                    final TaskAssignmentException fatalException = new TaskAssignmentException(&quot;Unable to decode assignment data: &quot; +</span>
+                        &quot;used version: &quot; + usedVersion + &quot;; latest supported version: &quot; + LATEST_SUPPORTED_VERSION);
+<span class="nc" id="L375">                    log.error(fatalException.getMessage(), fatalException);</span>
+<span class="nc" id="L376">                    throw fatalException;</span>
+            }
+
+<span class="fc" id="L379">            return assignmentInfo;</span>
+<span class="nc" id="L380">        } catch (final IOException ex) {</span>
+<span class="nc" id="L381">            throw new TaskAssignmentException(&quot;Failed to decode AssignmentInfo&quot;, ex);</span>
+        }
+    }
+
+    private static void decodeActiveTasks(final AssignmentInfo assignmentInfo,
+                                          final DataInputStream in) throws IOException {
+<span class="fc" id="L387">        final int count = in.readInt();</span>
+<span class="fc" id="L388">        assignmentInfo.activeTasks = new ArrayList&lt;&gt;(count);</span>
+<span class="fc bfc" id="L389" title="All 2 branches covered.">        for (int i = 0; i &lt; count; i++) {</span>
+<span class="fc" id="L390">            assignmentInfo.activeTasks.add(readTaskIdFrom(in, assignmentInfo.usedVersion));</span>
+        }
+<span class="fc" id="L392">    }</span>
+
+    private static void decodeStandbyTasks(final AssignmentInfo assignmentInfo,
+                                           final DataInputStream in) throws IOException {
+<span class="fc" id="L396">        final int count = in.readInt();</span>
+<span class="fc" id="L397">        assignmentInfo.standbyTasks = new HashMap&lt;&gt;(count);</span>
+<span class="pc bpc" id="L398" title="1 of 2 branches missed.">        for (int i = 0; i &lt; count; i++) {</span>
+<span class="nc" id="L399">            final TaskId id = readTaskIdFrom(in, assignmentInfo.usedVersion);</span>
+<span class="nc" id="L400">            assignmentInfo.standbyTasks.put(id, readTopicPartitions(in));</span>
+        }
+<span class="fc" id="L402">    }</span>
+
+    private static void decodePartitionsByHost(final AssignmentInfo assignmentInfo,
+                                               final DataInputStream in) throws IOException {
+<span class="nc" id="L406">        assignmentInfo.partitionsByHost = new HashMap&lt;&gt;();</span>
+<span class="nc" id="L407">        final int numEntries = in.readInt();</span>
+<span class="nc bnc" id="L408" title="All 2 branches missed.">        for (int i = 0; i &lt; numEntries; i++) {</span>
+<span class="nc" id="L409">            final HostInfo hostInfo = new HostInfo(in.readUTF(), in.readInt());</span>
+<span class="nc" id="L410">            assignmentInfo.partitionsByHost.put(hostInfo, readTopicPartitions(in));</span>
+        }
+<span class="nc" id="L412">    }</span>
+
+    private static Set&lt;TopicPartition&gt; readTopicPartitions(final DataInputStream in) throws IOException {
+<span class="nc" id="L415">        final int numPartitions = in.readInt();</span>
+<span class="nc" id="L416">        final Set&lt;TopicPartition&gt; partitions = new HashSet&lt;&gt;(numPartitions);</span>
+<span class="nc bnc" id="L417" title="All 2 branches missed.">        for (int j = 0; j &lt; numPartitions; j++) {</span>
+<span class="nc" id="L418">            partitions.add(new TopicPartition(in.readUTF(), in.readInt()));</span>
+        }
+<span class="nc" id="L420">        return partitions;</span>
+    }
+
+    private static Map&lt;Integer, String&gt; decodeTopicIndexAndGet(final DataInputStream in) throws IOException {
+<span class="fc" id="L424">        final int dictSize = in.readInt();</span>
+<span class="fc" id="L425">        final Map&lt;Integer, String&gt; topicIndexDict = new HashMap&lt;&gt;(dictSize);</span>
+<span class="pc bpc" id="L426" title="1 of 2 branches missed.">        for (int i = 0; i &lt; dictSize; i++) {</span>
+<span class="nc" id="L427">            topicIndexDict.put(in.readInt(), in.readUTF());</span>
+        }
+<span class="fc" id="L429">        return topicIndexDict;</span>
+    }
+
+    private static Map&lt;HostInfo, Set&lt;TopicPartition&gt;&gt; decodeHostPartitionMapUsingDictionary(final DataInputStream in,
+                                                                                            final Map&lt;Integer, String&gt; topicIndexDict) throws IOException {
+<span class="fc" id="L434">        final Map&lt;HostInfo, Set&lt;TopicPartition&gt;&gt; hostPartitionMap = new HashMap&lt;&gt;();</span>
+<span class="fc" id="L435">        final int numEntries = in.readInt();</span>
+<span class="pc bpc" id="L436" title="1 of 2 branches missed.">        for (int i = 0; i &lt; numEntries; i++) {</span>
+<span class="nc" id="L437">            final HostInfo hostInfo = new HostInfo(in.readUTF(), in.readInt());</span>
+<span class="nc" id="L438">            hostPartitionMap.put(hostInfo, readTopicPartitions(in, topicIndexDict));</span>
+        }
+<span class="fc" id="L440">        return hostPartitionMap;</span>
+    }
+
+    private static void decodePartitionsByHostUsingDictionary(final AssignmentInfo assignmentInfo,
+                                                              final DataInputStream in) throws IOException {
+<span class="nc" id="L445">        final Map&lt;Integer, String&gt; topicIndexDict = decodeTopicIndexAndGet(in);</span>
+<span class="nc" id="L446">        assignmentInfo.partitionsByHost = decodeHostPartitionMapUsingDictionary(in, topicIndexDict);</span>
+<span class="nc" id="L447">    }</span>
+
+    private static void decodeActiveAndStandbyHostPartitions(final AssignmentInfo assignmentInfo,
+                                                             final DataInputStream in) throws IOException {
+<span class="fc" id="L451">        final Map&lt;Integer, String&gt; topicIndexDict = decodeTopicIndexAndGet(in);</span>
+<span class="fc" id="L452">        assignmentInfo.partitionsByHost = decodeHostPartitionMapUsingDictionary(in, topicIndexDict);</span>
+<span class="fc" id="L453">        assignmentInfo.standbyPartitionsByHost = decodeHostPartitionMapUsingDictionary(in, topicIndexDict);</span>
+<span class="fc" id="L454">    }</span>
+
+    private static Set&lt;TopicPartition&gt; readTopicPartitions(final DataInputStream in,
+                                                           final Map&lt;Integer, String&gt; topicIndexDict) throws IOException {
+<span class="nc" id="L458">        final int numPartitions = in.readInt();</span>
+<span class="nc" id="L459">        final Set&lt;TopicPartition&gt; partitions = new HashSet&lt;&gt;(numPartitions);</span>
+<span class="nc bnc" id="L460" title="All 2 branches missed.">        for (int j = 0; j &lt; numPartitions; j++) {</span>
+<span class="nc" id="L461">            partitions.add(new TopicPartition(topicIndexDict.get(in.readInt()), in.readInt()));</span>
+        }
+<span class="nc" id="L463">        return partitions;</span>
+    }
+
+    @Override
+    public int hashCode() {
+<span class="nc" id="L468">        final int hostMapHashCode = partitionsByHost.hashCode() ^ standbyPartitionsByHost.hashCode();</span>
+<span class="nc" id="L469">        return usedVersion ^ commonlySupportedVersion ^ activeTasks.hashCode() ^ standbyTasks.hashCode()</span>
+                ^ hostMapHashCode ^ errCode;
+    }
+
+    @Override
+    public boolean equals(final Object o) {
+<span class="nc bnc" id="L475" title="All 2 branches missed.">        if (o instanceof AssignmentInfo) {</span>
+<span class="nc" id="L476">            final AssignmentInfo other = (AssignmentInfo) o;</span>
+<span class="nc bnc" id="L477" title="All 6 branches missed.">            return usedVersion == other.usedVersion &amp;&amp;</span>
+                   commonlySupportedVersion == other.commonlySupportedVersion &amp;&amp;
+                   errCode == other.errCode &amp;&amp;
+<span class="nc bnc" id="L480" title="All 2 branches missed.">                   activeTasks.equals(other.activeTasks) &amp;&amp;</span>
+<span class="nc bnc" id="L481" title="All 2 branches missed.">                   standbyTasks.equals(other.standbyTasks) &amp;&amp;</span>
+<span class="nc bnc" id="L482" title="All 2 branches missed.">                   partitionsByHost.equals(other.partitionsByHost) &amp;&amp;</span>
+<span class="nc bnc" id="L483" title="All 2 branches missed.">                   standbyPartitionsByHost.equals(other.standbyPartitionsByHost);</span>
+        } else {
+<span class="nc" id="L485">            return false;</span>
+        }
+    }
+
+    @Override
+    public String toString() {
+<span class="nc" id="L491">        return &quot;[version=&quot; + usedVersion</span>
+            + &quot;, supported version=&quot; + commonlySupportedVersion
+            + &quot;, active tasks=&quot; + activeTasks
+            + &quot;, standby tasks=&quot; + standbyTasks
+            + &quot;, partitions by host=&quot; + partitionsByHost
+            + &quot;, standbyPartitions by host=&quot; + standbyPartitionsByHost
+            + &quot;]&quot;;
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

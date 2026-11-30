@@ -1,0 +1,214 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>InMemoryKeyValueStore.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">streams</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.streams.state.internals</a> &gt; <span class="el_source">InMemoryKeyValueStore.java</span></div><h1>InMemoryKeyValueStore.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.streams.state.internals;
+
+import org.apache.kafka.common.serialization.Serializer;
+import org.apache.kafka.common.utils.Bytes;
+import org.apache.kafka.streams.KeyValue;
+import org.apache.kafka.streams.processor.ProcessorContext;
+import org.apache.kafka.streams.processor.StateStore;
+import org.apache.kafka.streams.state.KeyValueIterator;
+import org.apache.kafka.streams.state.KeyValueStore;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.util.Iterator;
+import java.util.List;
+import java.util.NavigableMap;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
+
+public class InMemoryKeyValueStore implements KeyValueStore&lt;Bytes, byte[]&gt; {
+
+<span class="fc" id="L38">    private static final Logger LOG = LoggerFactory.getLogger(InMemoryKeyValueStore.class);</span>
+
+    private final String name;
+<span class="fc" id="L41">    private final NavigableMap&lt;Bytes, byte[]&gt; map = new TreeMap&lt;&gt;();</span>
+<span class="fc" id="L42">    private volatile boolean open = false;</span>
+<span class="fc" id="L43">    private long size = 0L; // SkipListMap#size is O(N) so we just do our best to track it</span>
+
+<span class="fc" id="L45">    public InMemoryKeyValueStore(final String name) {</span>
+<span class="fc" id="L46">        this.name = name;</span>
+<span class="fc" id="L47">    }</span>
+
+    @Override
+    public String name() {
+<span class="fc" id="L51">        return name;</span>
+    }
+
+    @Deprecated
+    @Override
+    public void init(final ProcessorContext context,
+                     final StateStore root) {
+<span class="fc" id="L58">        size = 0;</span>
+<span class="pc bpc" id="L59" title="1 of 2 branches missed.">        if (root != null) {</span>
+            // register the store
+<span class="fc" id="L61">            context.register(root, (key, value) -&gt; put(Bytes.wrap(key), value));</span>
+        }
+
+<span class="fc" id="L64">        open = true;</span>
+<span class="fc" id="L65">    }</span>
+
+    @Override
+    public boolean persistent() {
+<span class="fc" id="L69">        return false;</span>
+    }
+
+    @Override
+    public boolean isOpen() {
+<span class="fc" id="L74">        return open;</span>
+    }
+
+    @Override
+    public synchronized byte[] get(final Bytes key) {
+<span class="fc" id="L79">        return map.get(key);</span>
+    }
+
+    @Override
+    public synchronized void put(final Bytes key, final byte[] value) {
+<span class="pc bpc" id="L84" title="1 of 2 branches missed.">        if (value == null) {</span>
+<span class="nc bnc" id="L85" title="All 2 branches missed.">            size -= map.remove(key) == null ? 0 : 1;</span>
+        } else {
+<span class="fc bfc" id="L87" title="All 2 branches covered.">            size += map.put(key, value) == null ? 1 : 0;</span>
+        }
+<span class="fc" id="L89">    }</span>
+
+    @Override
+    public synchronized byte[] putIfAbsent(final Bytes key, final byte[] value) {
+<span class="nc" id="L93">        final byte[] originalValue = get(key);</span>
+<span class="nc bnc" id="L94" title="All 2 branches missed.">        if (originalValue == null) {</span>
+<span class="nc" id="L95">            put(key, value);</span>
+        }
+<span class="nc" id="L97">        return originalValue;</span>
+    }
+
+    @Override
+    public void putAll(final List&lt;KeyValue&lt;Bytes, byte[]&gt;&gt; entries) {
+<span class="nc bnc" id="L102" title="All 2 branches missed.">        for (final KeyValue&lt;Bytes, byte[]&gt; entry : entries) {</span>
+<span class="nc" id="L103">            put(entry.key, entry.value);</span>
+<span class="nc" id="L104">        }</span>
+<span class="nc" id="L105">    }</span>
+
+    @Override
+    public &lt;PS extends Serializer&lt;P&gt;, P&gt; KeyValueIterator&lt;Bytes, byte[]&gt; prefixScan(final P prefix, final PS prefixKeySerializer) {
+
+<span class="fc" id="L110">        final Bytes from = Bytes.wrap(prefixKeySerializer.serialize(null, prefix));</span>
+<span class="fc" id="L111">        final Bytes to = Bytes.increment(from);</span>
+
+<span class="fc" id="L113">        return new DelegatingPeekingKeyValueIterator&lt;&gt;(</span>
+            name,
+<span class="fc" id="L115">            new InMemoryKeyValueIterator(map.subMap(from, true, to, false).keySet(), true)</span>
+        );
+    }
+
+    @Override
+    public synchronized byte[] delete(final Bytes key) {
+<span class="nc" id="L121">        final byte[] oldValue = map.remove(key);</span>
+<span class="nc bnc" id="L122" title="All 2 branches missed.">        size -= oldValue == null ? 0 : 1;</span>
+<span class="nc" id="L123">        return oldValue;</span>
+    }
+
+    @Override
+    public synchronized KeyValueIterator&lt;Bytes, byte[]&gt; range(final Bytes from, final Bytes to) {
+<span class="fc" id="L128">        return range(from, to, true);</span>
+    }
+
+    @Override
+    public synchronized KeyValueIterator&lt;Bytes, byte[]&gt; reverseRange(final Bytes from, final Bytes to) {
+<span class="fc" id="L133">        return range(from, to, false);</span>
+    }
+
+    private KeyValueIterator&lt;Bytes, byte[]&gt; range(final Bytes from, final Bytes to, final boolean forward) {
+<span class="pc bpc" id="L137" title="1 of 2 branches missed.">        if (from.compareTo(to) &gt; 0) {</span>
+<span class="nc" id="L138">            LOG.warn(&quot;Returning empty iterator for fetch with invalid key range: from &gt; to. &quot; +</span>
+                &quot;This may be due to range arguments set in the wrong order, &quot; +
+                &quot;or serdes that don't preserve ordering when lexicographically comparing the serialized bytes. &quot; +
+                &quot;Note that the built-in numerical serdes do not follow this for negative numbers&quot;);
+<span class="nc" id="L142">            return KeyValueIterators.emptyIterator();</span>
+        }
+
+<span class="fc" id="L145">        return new DelegatingPeekingKeyValueIterator&lt;&gt;(</span>
+            name,
+<span class="fc" id="L147">            new InMemoryKeyValueIterator(map.subMap(from, true, to, true).keySet(), forward));</span>
+    }
+
+    @Override
+    public synchronized KeyValueIterator&lt;Bytes, byte[]&gt; all() {
+<span class="fc" id="L152">        return new DelegatingPeekingKeyValueIterator&lt;&gt;(</span>
+            name,
+<span class="fc" id="L154">            new InMemoryKeyValueIterator(map.keySet(), true));</span>
+    }
+
+    @Override
+    public synchronized KeyValueIterator&lt;Bytes, byte[]&gt; reverseAll() {
+<span class="fc" id="L159">        return new DelegatingPeekingKeyValueIterator&lt;&gt;(</span>
+            name,
+<span class="fc" id="L161">            new InMemoryKeyValueIterator(map.keySet(), false));</span>
+    }
+
+    @Override
+    public long approximateNumEntries() {
+<span class="fc" id="L166">        return size;</span>
+    }
+
+    @Override
+    public void flush() {
+        // do-nothing since it is in-memory
+<span class="fc" id="L172">    }</span>
+
+    @Override
+    public void close() {
+<span class="fc" id="L176">        map.clear();</span>
+<span class="fc" id="L177">        size = 0;</span>
+<span class="fc" id="L178">        open = false;</span>
+<span class="fc" id="L179">    }</span>
+
+    private class InMemoryKeyValueIterator implements KeyValueIterator&lt;Bytes, byte[]&gt; {
+        private final Iterator&lt;Bytes&gt; iter;
+
+<span class="fc" id="L184">        private InMemoryKeyValueIterator(final Set&lt;Bytes&gt; keySet, final boolean forward) {</span>
+<span class="fc bfc" id="L185" title="All 2 branches covered.">            if (forward) {</span>
+<span class="fc" id="L186">                this.iter = new TreeSet&lt;&gt;(keySet).iterator();</span>
+            } else {
+<span class="fc" id="L188">                this.iter = new TreeSet&lt;&gt;(keySet).descendingIterator();</span>
+            }
+<span class="fc" id="L190">        }</span>
+
+        @Override
+        public boolean hasNext() {
+<span class="fc" id="L194">            return iter.hasNext();</span>
+        }
+
+        @Override
+        public KeyValue&lt;Bytes, byte[]&gt; next() {
+<span class="fc" id="L199">            final Bytes key = iter.next();</span>
+<span class="fc" id="L200">            return new KeyValue&lt;&gt;(key, map.get(key));</span>
+        }
+
+        @Override
+        public void close() {
+            // do nothing
+<span class="fc" id="L206">        }</span>
+
+        @Override
+        public Bytes peekNextKey() {
+<span class="nc" id="L210">            throw new UnsupportedOperationException(&quot;peekNextKey() not supported in &quot; + getClass().getName());</span>
+        }
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

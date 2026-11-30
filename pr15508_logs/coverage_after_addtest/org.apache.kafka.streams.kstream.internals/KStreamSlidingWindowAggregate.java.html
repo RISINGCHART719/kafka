@@ -1,0 +1,524 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>KStreamSlidingWindowAggregate.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">streams</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.streams.kstream.internals</a> &gt; <span class="el_source">KStreamSlidingWindowAggregate.java</span></div><h1>KStreamSlidingWindowAggregate.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.streams.kstream.internals;
+
+import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.kafka.common.metrics.Sensor;
+import org.apache.kafka.streams.KeyValue;
+import org.apache.kafka.streams.kstream.Aggregator;
+import org.apache.kafka.streams.kstream.Initializer;
+import org.apache.kafka.streams.kstream.Window;
+import org.apache.kafka.streams.kstream.Windowed;
+import org.apache.kafka.streams.kstream.SlidingWindows;
+import org.apache.kafka.streams.processor.internals.InternalProcessorContext;
+import org.apache.kafka.streams.processor.internals.metrics.StreamsMetricsImpl;
+import org.apache.kafka.streams.state.KeyValueIterator;
+import org.apache.kafka.streams.state.TimestampedWindowStore;
+import org.apache.kafka.streams.state.ValueAndTimestamp;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import java.util.HashSet;
+import java.util.Set;
+
+import static org.apache.kafka.streams.processor.internals.metrics.TaskMetrics.droppedRecordsSensor;
+import static org.apache.kafka.streams.state.ValueAndTimestamp.getValueOrNull;
+
+@SuppressWarnings(&quot;deprecation&quot;) // Old PAPI. Needs to be migrated.
+public class KStreamSlidingWindowAggregate&lt;K, V, Agg&gt; implements KStreamAggProcessorSupplier&lt;K, Windowed&lt;K&gt;, V, Agg&gt; {
+<span class="nc" id="L42">    private final Logger log = LoggerFactory.getLogger(getClass());</span>
+
+    private final String storeName;
+    private final SlidingWindows windows;
+    private final Initializer&lt;Agg&gt; initializer;
+    private final Aggregator&lt;? super K, ? super V, Agg&gt; aggregator;
+
+<span class="nc" id="L49">    private boolean sendOldValues = false;</span>
+
+    public KStreamSlidingWindowAggregate(final SlidingWindows windows,
+                                         final String storeName,
+                                         final Initializer&lt;Agg&gt; initializer,
+<span class="nc" id="L54">                                         final Aggregator&lt;? super K, ? super V, Agg&gt; aggregator) {</span>
+<span class="nc" id="L55">        this.windows = windows;</span>
+<span class="nc" id="L56">        this.storeName = storeName;</span>
+<span class="nc" id="L57">        this.initializer = initializer;</span>
+<span class="nc" id="L58">        this.aggregator = aggregator;</span>
+<span class="nc" id="L59">    }</span>
+
+    @Override
+    public org.apache.kafka.streams.processor.Processor&lt;K, V&gt; get() {
+<span class="nc" id="L63">        return new KStreamSlidingWindowAggregateProcessor();</span>
+    }
+
+    public SlidingWindows windows() {
+<span class="nc" id="L67">        return windows;</span>
+    }
+
+    @Override
+    public void enableSendingOldValues() {
+<span class="nc" id="L72">        sendOldValues = true;</span>
+<span class="nc" id="L73">    }</span>
+
+<span class="nc" id="L75">    private class KStreamSlidingWindowAggregateProcessor extends org.apache.kafka.streams.processor.AbstractProcessor&lt;K, V&gt; {</span>
+        private TimestampedWindowStore&lt;K, Agg&gt; windowStore;
+        private TimestampedTupleForwarder&lt;Windowed&lt;K&gt;, Agg&gt; tupleForwarder;
+        private Sensor droppedRecordsSensor;
+<span class="nc" id="L79">        private long observedStreamTime = ConsumerRecord.NO_TIMESTAMP;</span>
+<span class="nc" id="L80">        private Boolean reverseIteratorPossible = null;</span>
+
+        @Override
+        public void init(final org.apache.kafka.streams.processor.ProcessorContext context) {
+<span class="nc" id="L84">            super.init(context);</span>
+<span class="nc" id="L85">            final InternalProcessorContext internalProcessorContext = (InternalProcessorContext) context;</span>
+<span class="nc" id="L86">            final StreamsMetricsImpl metrics = internalProcessorContext.metrics();</span>
+<span class="nc" id="L87">            final String threadId = Thread.currentThread().getName();</span>
+<span class="nc" id="L88">            droppedRecordsSensor = droppedRecordsSensor(threadId, context.taskId().toString(), metrics);</span>
+<span class="nc" id="L89">            windowStore = context.getStateStore(storeName);</span>
+<span class="nc" id="L90">            tupleForwarder = new TimestampedTupleForwarder&lt;&gt;(</span>
+                windowStore,
+                context,
+                new TimestampedCacheFlushListener&lt;&gt;(context),
+<span class="nc" id="L94">                sendOldValues);</span>
+<span class="nc" id="L95">        }</span>
+
+        @Override
+        public void process(final K key, final V value) {
+<span class="nc bnc" id="L99" title="All 4 branches missed.">            if (key == null || value == null) {</span>
+<span class="nc" id="L100">                log.warn(</span>
+                    &quot;Skipping record due to null key or value. value=[{}] topic=[{}] partition=[{}] offset=[{}]&quot;,
+<span class="nc" id="L102">                    value, context().topic(), context().partition(), context().offset()</span>
+                );
+<span class="nc" id="L104">                droppedRecordsSensor.record();</span>
+<span class="nc" id="L105">                return;</span>
+            }
+
+<span class="nc" id="L108">            final long inputRecordTimestamp = context().timestamp();</span>
+<span class="nc" id="L109">            observedStreamTime = Math.max(observedStreamTime, inputRecordTimestamp);</span>
+<span class="nc" id="L110">            final long closeTime = observedStreamTime - windows.gracePeriodMs();</span>
+
+<span class="nc bnc" id="L112" title="All 2 branches missed.">            if (inputRecordTimestamp + 1L + windows.timeDifferenceMs() &lt;= closeTime) {</span>
+<span class="nc" id="L113">                log.warn(</span>
+                    &quot;Skipping record for expired window. &quot; +
+                        &quot;key=[{}] &quot; +
+                        &quot;topic=[{}] &quot; +
+                        &quot;partition=[{}] &quot; +
+                        &quot;offset=[{}] &quot; +
+                        &quot;timestamp=[{}] &quot; +
+                        &quot;window=[{},{}] &quot; +
+                        &quot;expiration=[{}] &quot; +
+                        &quot;streamTime=[{}]&quot;,
+                    key,
+<span class="nc" id="L124">                    context().topic(),</span>
+<span class="nc" id="L125">                    context().partition(),</span>
+<span class="nc" id="L126">                    context().offset(),</span>
+<span class="nc" id="L127">                    context().timestamp(),</span>
+<span class="nc" id="L128">                    inputRecordTimestamp - windows.timeDifferenceMs(), inputRecordTimestamp,</span>
+<span class="nc" id="L129">                    closeTime,</span>
+<span class="nc" id="L130">                    observedStreamTime</span>
+                );
+<span class="nc" id="L132">                droppedRecordsSensor.record();</span>
+<span class="nc" id="L133">                return;</span>
+            }
+
+<span class="nc bnc" id="L136" title="All 2 branches missed.">            if (inputRecordTimestamp &lt; windows.timeDifferenceMs()) {</span>
+<span class="nc" id="L137">                processEarly(key, value, inputRecordTimestamp, closeTime);</span>
+<span class="nc" id="L138">                return;</span>
+            }
+
+<span class="nc bnc" id="L141" title="All 2 branches missed.">            if (reverseIteratorPossible == null) {</span>
+                try {
+<span class="nc" id="L143">                    windowStore.backwardFetch(key, 0L, 0L);</span>
+<span class="nc" id="L144">                    reverseIteratorPossible = true;</span>
+<span class="nc" id="L145">                    log.debug(&quot;Sliding Windows aggregate using a reverse iterator&quot;);</span>
+<span class="nc" id="L146">                } catch (final UnsupportedOperationException e)  {</span>
+<span class="nc" id="L147">                    reverseIteratorPossible = false;</span>
+<span class="nc" id="L148">                    log.debug(&quot;Sliding Windows aggregate using a forward iterator&quot;);</span>
+<span class="nc" id="L149">                }</span>
+            }
+
+<span class="nc bnc" id="L152" title="All 2 branches missed.">            if (reverseIteratorPossible) {</span>
+<span class="nc" id="L153">                processReverse(key, value, inputRecordTimestamp, closeTime);</span>
+            } else {
+<span class="nc" id="L155">                processInOrder(key, value, inputRecordTimestamp, closeTime);</span>
+            }
+<span class="nc" id="L157">        }</span>
+
+        public void processInOrder(final K key, final V value, final long inputRecordTimestamp, final long closeTime) {
+
+<span class="nc" id="L161">            final Set&lt;Long&gt; windowStartTimes = new HashSet&lt;&gt;();</span>
+
+            // aggregate that will go in the current recordâ€™s left/right window (if needed)
+<span class="nc" id="L164">            ValueAndTimestamp&lt;Agg&gt; leftWinAgg = null;</span>
+<span class="nc" id="L165">            ValueAndTimestamp&lt;Agg&gt; rightWinAgg = null;</span>
+
+            //if current record's left/right windows already exist
+<span class="nc" id="L168">            boolean leftWinAlreadyCreated = false;</span>
+<span class="nc" id="L169">            boolean rightWinAlreadyCreated = false;</span>
+
+<span class="nc" id="L171">            Long previousRecordTimestamp = null;</span>
+
+            try (
+<span class="nc" id="L174">                final KeyValueIterator&lt;Windowed&lt;K&gt;, ValueAndTimestamp&lt;Agg&gt;&gt; iterator = windowStore.fetch(</span>
+                    key,
+                    key,
+<span class="nc" id="L177">                    Math.max(0, inputRecordTimestamp - 2 * windows.timeDifferenceMs()),</span>
+                    // add 1 to upper bound to catch the current record's right window, if it exists, without more calls to the store
+                    inputRecordTimestamp + 1)
+            ) {
+<span class="nc bnc" id="L181" title="All 2 branches missed.">                while (iterator.hasNext()) {</span>
+<span class="nc" id="L182">                    final KeyValue&lt;Windowed&lt;K&gt;, ValueAndTimestamp&lt;Agg&gt;&gt; windowBeingProcessed = iterator.next();</span>
+<span class="nc" id="L183">                    final long startTime = windowBeingProcessed.key.window().start();</span>
+<span class="nc" id="L184">                    windowStartTimes.add(startTime);</span>
+<span class="nc" id="L185">                    final long endTime = startTime + windows.timeDifferenceMs();</span>
+<span class="nc" id="L186">                    final long windowMaxRecordTimestamp = windowBeingProcessed.value.timestamp();</span>
+
+<span class="nc bnc" id="L188" title="All 2 branches missed.">                    if (endTime &lt; inputRecordTimestamp) {</span>
+<span class="nc" id="L189">                        leftWinAgg = windowBeingProcessed.value;</span>
+<span class="nc" id="L190">                        previousRecordTimestamp = windowMaxRecordTimestamp;</span>
+<span class="nc bnc" id="L191" title="All 2 branches missed.">                    } else if (endTime == inputRecordTimestamp) {</span>
+<span class="nc" id="L192">                        leftWinAlreadyCreated = true;</span>
+<span class="nc bnc" id="L193" title="All 2 branches missed.">                        if (windowMaxRecordTimestamp &lt; inputRecordTimestamp) {</span>
+<span class="nc" id="L194">                            previousRecordTimestamp = windowMaxRecordTimestamp;</span>
+                        }
+<span class="nc" id="L196">                        updateWindowAndForward(windowBeingProcessed.key.window(), windowBeingProcessed.value, key, value, closeTime, inputRecordTimestamp);</span>
+<span class="nc bnc" id="L197" title="All 4 branches missed.">                    } else if (endTime &gt; inputRecordTimestamp &amp;&amp; startTime &lt;= inputRecordTimestamp) {</span>
+<span class="nc" id="L198">                        rightWinAgg = windowBeingProcessed.value;</span>
+<span class="nc" id="L199">                        updateWindowAndForward(windowBeingProcessed.key.window(), windowBeingProcessed.value, key, value, closeTime, inputRecordTimestamp);</span>
+<span class="nc bnc" id="L200" title="All 2 branches missed.">                    } else if (startTime == inputRecordTimestamp + 1) {</span>
+<span class="nc" id="L201">                        rightWinAlreadyCreated = true;</span>
+                    } else {
+<span class="nc" id="L203">                        log.error(</span>
+                            &quot;Unexpected window with start {} found when processing record at {} in `KStreamSlidingWindowAggregate`.&quot;,
+<span class="nc" id="L205">                            startTime, inputRecordTimestamp</span>
+                        );
+<span class="nc" id="L207">                        throw new IllegalStateException(&quot;Unexpected window found when processing sliding windows&quot;);</span>
+                    }
+<span class="nc" id="L209">                }</span>
+            }
+<span class="nc" id="L211">            createWindows(key, value, inputRecordTimestamp, closeTime, windowStartTimes, rightWinAgg, leftWinAgg, leftWinAlreadyCreated, rightWinAlreadyCreated, previousRecordTimestamp);</span>
+<span class="nc" id="L212">        }</span>
+
+        public void processReverse(final K key, final V value, final long inputRecordTimestamp, final long closeTime) {
+
+<span class="nc" id="L216">            final Set&lt;Long&gt; windowStartTimes = new HashSet&lt;&gt;();</span>
+
+            // aggregate that will go in the current recordâ€™s left/right window (if needed)
+<span class="nc" id="L219">            ValueAndTimestamp&lt;Agg&gt; leftWinAgg = null;</span>
+<span class="nc" id="L220">            ValueAndTimestamp&lt;Agg&gt; rightWinAgg = null;</span>
+
+            //if current record's left/right windows already exist
+<span class="nc" id="L223">            boolean leftWinAlreadyCreated = false;</span>
+<span class="nc" id="L224">            boolean rightWinAlreadyCreated = false;</span>
+
+<span class="nc" id="L226">            Long previousRecordTimestamp = null;</span>
+
+            try (
+<span class="nc" id="L229">                final KeyValueIterator&lt;Windowed&lt;K&gt;, ValueAndTimestamp&lt;Agg&gt;&gt; iterator = windowStore.backwardFetch(</span>
+                    key,
+                    key,
+<span class="nc" id="L232">                    Math.max(0, inputRecordTimestamp - 2 * windows.timeDifferenceMs()),</span>
+                    // add 1 to upper bound to catch the current record's right window, if it exists, without more calls to the store
+                    inputRecordTimestamp + 1)
+            ) {
+<span class="nc bnc" id="L236" title="All 2 branches missed.">                while (iterator.hasNext()) {</span>
+<span class="nc" id="L237">                    final KeyValue&lt;Windowed&lt;K&gt;, ValueAndTimestamp&lt;Agg&gt;&gt; windowBeingProcessed = iterator.next();</span>
+<span class="nc" id="L238">                    final long startTime = windowBeingProcessed.key.window().start();</span>
+<span class="nc" id="L239">                    windowStartTimes.add(startTime);</span>
+<span class="nc" id="L240">                    final long endTime = startTime + windows.timeDifferenceMs();</span>
+<span class="nc" id="L241">                    final long windowMaxRecordTimestamp = windowBeingProcessed.value.timestamp();</span>
+<span class="nc bnc" id="L242" title="All 2 branches missed.">                    if (startTime == inputRecordTimestamp + 1) {</span>
+<span class="nc" id="L243">                        rightWinAlreadyCreated = true;</span>
+<span class="nc bnc" id="L244" title="All 2 branches missed.">                    } else if (endTime &gt; inputRecordTimestamp) {</span>
+<span class="nc bnc" id="L245" title="All 2 branches missed.">                        if (rightWinAgg == null) {</span>
+<span class="nc" id="L246">                            rightWinAgg = windowBeingProcessed.value;</span>
+                        }
+<span class="nc" id="L248">                        updateWindowAndForward(windowBeingProcessed.key.window(), windowBeingProcessed.value, key, value, closeTime, inputRecordTimestamp);</span>
+<span class="nc bnc" id="L249" title="All 2 branches missed.">                    } else if (endTime == inputRecordTimestamp) {</span>
+<span class="nc" id="L250">                        leftWinAlreadyCreated = true;</span>
+<span class="nc" id="L251">                        updateWindowAndForward(windowBeingProcessed.key.window(), windowBeingProcessed.value, key, value, closeTime, inputRecordTimestamp);</span>
+<span class="nc bnc" id="L252" title="All 2 branches missed.">                        if (windowMaxRecordTimestamp &lt; inputRecordTimestamp) {</span>
+<span class="nc" id="L253">                            previousRecordTimestamp = windowMaxRecordTimestamp;</span>
+                        } else {
+<span class="nc" id="L255">                            return;</span>
+                        }
+<span class="nc bnc" id="L257" title="All 2 branches missed.">                    } else if (endTime &lt; inputRecordTimestamp) {</span>
+<span class="nc" id="L258">                        leftWinAgg = windowBeingProcessed.value;</span>
+<span class="nc" id="L259">                        previousRecordTimestamp = windowMaxRecordTimestamp;</span>
+<span class="nc" id="L260">                        break;</span>
+                    } else {
+<span class="nc" id="L262">                        log.error(</span>
+                            &quot;Unexpected window with start {} found when processing record at {} in `KStreamSlidingWindowAggregate`.&quot;,
+<span class="nc" id="L264">                            startTime, inputRecordTimestamp</span>
+                        );
+<span class="nc" id="L266">                        throw new IllegalStateException(&quot;Unexpected window found when processing sliding windows&quot;);</span>
+                    }
+<span class="nc" id="L268">                }</span>
+<span class="nc bnc" id="L269" title="All 2 branches missed.">            }</span>
+<span class="nc" id="L270">            createWindows(key, value, inputRecordTimestamp, closeTime, windowStartTimes, rightWinAgg, leftWinAgg, leftWinAlreadyCreated, rightWinAlreadyCreated, previousRecordTimestamp);</span>
+<span class="nc" id="L271">        }</span>
+
+        /**
+         * Created to handle records where 0 &lt; inputRecordTimestamp &lt; timeDifferenceMs. These records would create
+         * windows with negative start times, which is not supported. Instead, we will put them into the [0, timeDifferenceMs]
+         * window as a &quot;workaround&quot;, and we will update or create their right windows as new records come in later
+         */
+        private void processEarly(final K key, final V value, final long inputRecordTimestamp, final long closeTime) {
+<span class="nc bnc" id="L279" title="All 4 branches missed.">            if (inputRecordTimestamp &lt; 0 || inputRecordTimestamp &gt;= windows.timeDifferenceMs()) {</span>
+<span class="nc" id="L280">                log.error(</span>
+                    &quot;Early record for sliding windows must fall between fall between 0 &lt;= inputRecordTimestamp. Timestamp {} does not fall between 0 &lt;= {}&quot;,
+<span class="nc" id="L282">                    inputRecordTimestamp, windows.timeDifferenceMs()</span>
+                );
+<span class="nc" id="L284">                throw new IllegalArgumentException(&quot;Early record for sliding windows must fall between fall between 0 &lt;= inputRecordTimestamp&quot;);</span>
+            }
+
+            // A window from [0, timeDifferenceMs] that holds all early records
+<span class="nc" id="L288">            KeyValue&lt;Windowed&lt;K&gt;, ValueAndTimestamp&lt;Agg&gt;&gt; combinedWindow = null;</span>
+<span class="nc" id="L289">            ValueAndTimestamp&lt;Agg&gt; rightWinAgg = null;</span>
+<span class="nc" id="L290">            boolean rightWinAlreadyCreated = false;</span>
+<span class="nc" id="L291">            final Set&lt;Long&gt; windowStartTimes = new HashSet&lt;&gt;();</span>
+
+<span class="nc" id="L293">            Long previousRecordTimestamp = null;</span>
+
+            try (
+<span class="nc" id="L296">                final KeyValueIterator&lt;Windowed&lt;K&gt;, ValueAndTimestamp&lt;Agg&gt;&gt; iterator = windowStore.fetch(</span>
+                    key,
+                    key,
+                    0,
+                    // add 1 to upper bound to catch the current record's right window, if it exists, without more calls to the store
+                    inputRecordTimestamp + 1)
+            ) {
+<span class="nc bnc" id="L303" title="All 2 branches missed.">                while (iterator.hasNext()) {</span>
+<span class="nc" id="L304">                    final KeyValue&lt;Windowed&lt;K&gt;, ValueAndTimestamp&lt;Agg&gt;&gt; windowBeingProcessed = iterator.next();</span>
+<span class="nc" id="L305">                    final long startTime = windowBeingProcessed.key.window().start();</span>
+<span class="nc" id="L306">                    windowStartTimes.add(startTime);</span>
+<span class="nc" id="L307">                    final long windowMaxRecordTimestamp = windowBeingProcessed.value.timestamp();</span>
+
+<span class="nc bnc" id="L309" title="All 2 branches missed.">                    if (startTime == 0) {</span>
+<span class="nc" id="L310">                        combinedWindow = windowBeingProcessed;</span>
+                        // We don't need to store previousRecordTimestamp if maxRecordTimestamp &gt;= timestamp
+                        // because the previous record's right window (if there is a previous record)
+                        // would have already been created by maxRecordTimestamp
+<span class="nc bnc" id="L314" title="All 2 branches missed.">                        if (windowMaxRecordTimestamp &lt; inputRecordTimestamp) {</span>
+<span class="nc" id="L315">                            previousRecordTimestamp = windowMaxRecordTimestamp;</span>
+                        }
+
+<span class="nc bnc" id="L318" title="All 2 branches missed.">                    } else if (startTime &lt;= inputRecordTimestamp) {</span>
+<span class="nc" id="L319">                        rightWinAgg = windowBeingProcessed.value;</span>
+<span class="nc" id="L320">                        updateWindowAndForward(windowBeingProcessed.key.window(), windowBeingProcessed.value, key, value, closeTime, inputRecordTimestamp);</span>
+<span class="nc bnc" id="L321" title="All 2 branches missed.">                    } else if (startTime == inputRecordTimestamp + 1) {</span>
+<span class="nc" id="L322">                        rightWinAlreadyCreated = true;</span>
+                    } else {
+<span class="nc" id="L324">                        log.error(</span>
+                            &quot;Unexpected window with start {} found when processing record at {} in `KStreamSlidingWindowAggregate`.&quot;,
+<span class="nc" id="L326">                            startTime, inputRecordTimestamp</span>
+                        );
+<span class="nc" id="L328">                        throw new IllegalStateException(&quot;Unexpected window found when processing sliding windows&quot;);</span>
+                    }
+<span class="nc" id="L330">                }</span>
+            }
+
+            // If there wasn't a right window agg found and we need a right window for our new record,
+            // the current aggregate in the combined window will go in the new record's right window. We can be sure that the combined
+            // window only holds records that fall into the current record's right window for two reasons:
+            // 1. If there were records earlier than the current record AND later than the current record, there would be a right window found
+            // when we looked for right window agg.
+            // 2. If there was only a record before the current record, we wouldn't need a right window for the current record and wouldn't update the
+            // rightWinAgg value here, as the combinedWindow.value.timestamp() &lt; inputRecordTimestamp
+<span class="nc bnc" id="L340" title="All 6 branches missed.">            if (rightWinAgg == null &amp;&amp; combinedWindow != null &amp;&amp; combinedWindow.value.timestamp() &gt; inputRecordTimestamp) {</span>
+<span class="nc" id="L341">                rightWinAgg = combinedWindow.value;</span>
+            }
+
+<span class="nc bnc" id="L344" title="All 4 branches missed.">            if (!rightWinAlreadyCreated &amp;&amp; rightWindowIsNotEmpty(rightWinAgg, inputRecordTimestamp)) {</span>
+<span class="nc" id="L345">                createCurrentRecordRightWindow(inputRecordTimestamp, rightWinAgg, key);</span>
+            }
+
+            //create the right window for the previous record if the previous record exists and the window hasn't already been created
+<span class="nc bnc" id="L349" title="All 4 branches missed.">            if (previousRecordTimestamp != null &amp;&amp; !windowStartTimes.contains(previousRecordTimestamp + 1)) {</span>
+<span class="nc" id="L350">                createPreviousRecordRightWindow(previousRecordTimestamp + 1, inputRecordTimestamp, key, value, closeTime);</span>
+            }
+
+<span class="nc bnc" id="L353" title="All 2 branches missed.">            if (combinedWindow == null) {</span>
+<span class="nc" id="L354">                final TimeWindow window = new TimeWindow(0, windows.timeDifferenceMs());</span>
+<span class="nc" id="L355">                final ValueAndTimestamp&lt;Agg&gt; valueAndTime = ValueAndTimestamp.make(initializer.apply(), inputRecordTimestamp);</span>
+<span class="nc" id="L356">                updateWindowAndForward(window, valueAndTime, key, value, closeTime, inputRecordTimestamp);</span>
+
+<span class="nc" id="L358">            } else {</span>
+                //update the combined window with the new aggregate
+<span class="nc" id="L360">                updateWindowAndForward(combinedWindow.key.window(), combinedWindow.value, key, value, closeTime, inputRecordTimestamp);</span>
+            }
+
+<span class="nc" id="L363">        }</span>
+
+        private void createWindows(final K key,
+                                   final V value,
+                                   final long inputRecordTimestamp,
+                                   final long closeTime,
+                                   final Set&lt;Long&gt; windowStartTimes,
+                                   final ValueAndTimestamp&lt;Agg&gt; rightWinAgg,
+                                   final ValueAndTimestamp&lt;Agg&gt; leftWinAgg,
+                                   final boolean leftWinAlreadyCreated,
+                                   final boolean rightWinAlreadyCreated,
+                                   final Long previousRecordTimestamp) {
+            //create right window for previous record
+<span class="nc bnc" id="L376" title="All 2 branches missed.">            if (previousRecordTimestamp != null) {</span>
+<span class="nc" id="L377">                final long previousRightWinStart = previousRecordTimestamp + 1;</span>
+<span class="nc bnc" id="L378" title="All 2 branches missed.">                if (previousRecordRightWindowDoesNotExistAndIsNotEmpty(windowStartTimes, previousRightWinStart, inputRecordTimestamp)) {</span>
+<span class="nc" id="L379">                    createPreviousRecordRightWindow(previousRightWinStart, inputRecordTimestamp, key, value, closeTime);</span>
+                }
+            }
+
+            //create left window for new record
+<span class="nc bnc" id="L384" title="All 2 branches missed.">            if (!leftWinAlreadyCreated) {</span>
+                final ValueAndTimestamp&lt;Agg&gt; valueAndTime;
+<span class="nc bnc" id="L386" title="All 2 branches missed.">                if (leftWindowNotEmpty(previousRecordTimestamp, inputRecordTimestamp)) {</span>
+<span class="nc" id="L387">                    valueAndTime = ValueAndTimestamp.make(leftWinAgg.value(), inputRecordTimestamp);</span>
+                } else {
+<span class="nc" id="L389">                    valueAndTime = ValueAndTimestamp.make(initializer.apply(), inputRecordTimestamp);</span>
+                }
+<span class="nc" id="L391">                final TimeWindow window = new TimeWindow(inputRecordTimestamp - windows.timeDifferenceMs(), inputRecordTimestamp);</span>
+<span class="nc" id="L392">                updateWindowAndForward(window, valueAndTime, key, value, closeTime, inputRecordTimestamp);</span>
+            }
+
+            // create right window for new record, if necessary
+<span class="nc bnc" id="L396" title="All 4 branches missed.">            if (!rightWinAlreadyCreated &amp;&amp; rightWindowIsNotEmpty(rightWinAgg, inputRecordTimestamp)) {</span>
+<span class="nc" id="L397">                createCurrentRecordRightWindow(inputRecordTimestamp, rightWinAgg, key);</span>
+            }
+<span class="nc" id="L399">        }</span>
+
+        private void createCurrentRecordRightWindow(final long inputRecordTimestamp,
+                                                    final ValueAndTimestamp&lt;Agg&gt; rightWinAgg,
+                                                    final K key) {
+<span class="nc" id="L404">            final TimeWindow window = new TimeWindow(inputRecordTimestamp + 1, inputRecordTimestamp + 1 + windows.timeDifferenceMs());</span>
+<span class="nc" id="L405">            windowStore.put(</span>
+                key,
+                rightWinAgg,
+<span class="nc" id="L408">                window.start());</span>
+<span class="nc" id="L409">            tupleForwarder.maybeForward(</span>
+                new Windowed&lt;&gt;(key, window),
+<span class="nc" id="L411">                rightWinAgg.value(),</span>
+                null,
+<span class="nc" id="L413">                rightWinAgg.timestamp());</span>
+<span class="nc" id="L414">        }</span>
+
+        private void createPreviousRecordRightWindow(final long windowStart,
+                                                     final long inputRecordTimestamp,
+                                                     final K key,
+                                                     final V value,
+                                                     final long closeTime) {
+<span class="nc" id="L421">            final TimeWindow window = new TimeWindow(windowStart, windowStart + windows.timeDifferenceMs());</span>
+<span class="nc" id="L422">            final ValueAndTimestamp&lt;Agg&gt; valueAndTime = ValueAndTimestamp.make(initializer.apply(), inputRecordTimestamp);</span>
+<span class="nc" id="L423">            updateWindowAndForward(window, valueAndTime, key, value, closeTime, inputRecordTimestamp);</span>
+<span class="nc" id="L424">        }</span>
+
+        // checks if the previous record falls into the current records left window; if yes, the left window is not empty, otherwise it is empty
+        private boolean leftWindowNotEmpty(final Long previousRecordTimestamp, final long inputRecordTimestamp) {
+<span class="nc bnc" id="L428" title="All 4 branches missed.">            return previousRecordTimestamp != null &amp;&amp; inputRecordTimestamp - windows.timeDifferenceMs() &lt;= previousRecordTimestamp;</span>
+        }
+
+        // checks if the previous record's right window does not already exist and the current record falls within previous record's right window
+        private boolean previousRecordRightWindowDoesNotExistAndIsNotEmpty(final Set&lt;Long&gt; windowStartTimes,
+                                                                           final long previousRightWindowStart,
+                                                                           final long inputRecordTimestamp) {
+<span class="nc bnc" id="L435" title="All 4 branches missed.">            return !windowStartTimes.contains(previousRightWindowStart) &amp;&amp; previousRightWindowStart + windows.timeDifferenceMs() &gt;= inputRecordTimestamp;</span>
+        }
+
+        // checks if the aggregate we found has records that fall into the current record's right window; if yes, the right window is not empty
+        private boolean rightWindowIsNotEmpty(final ValueAndTimestamp&lt;Agg&gt; rightWinAgg, final long inputRecordTimestamp) {
+<span class="nc bnc" id="L440" title="All 4 branches missed.">            return rightWinAgg != null &amp;&amp; rightWinAgg.timestamp() &gt; inputRecordTimestamp;</span>
+        }
+
+        private void updateWindowAndForward(final Window window,
+                                            final ValueAndTimestamp&lt;Agg&gt; valueAndTime,
+                                            final K key,
+                                            final V value,
+                                            final long closeTime,
+                                            final long inputRecordTimestamp) {
+<span class="nc" id="L449">            final long windowStart = window.start();</span>
+<span class="nc" id="L450">            final long windowEnd = window.end();</span>
+<span class="nc bnc" id="L451" title="All 2 branches missed.">            if (windowEnd &gt; closeTime) {</span>
+                //get aggregate from existing window
+<span class="nc" id="L453">                final Agg oldAgg = getValueOrNull(valueAndTime);</span>
+<span class="nc" id="L454">                final Agg newAgg = aggregator.apply(key, value, oldAgg);</span>
+
+<span class="nc bnc" id="L456" title="All 2 branches missed.">                final long newTimestamp = oldAgg == null ? inputRecordTimestamp : Math.max(inputRecordTimestamp, valueAndTime.timestamp());</span>
+<span class="nc" id="L457">                windowStore.put(</span>
+                    key,
+<span class="nc" id="L459">                    ValueAndTimestamp.make(newAgg, newTimestamp),</span>
+                    windowStart);
+<span class="nc" id="L461">                tupleForwarder.maybeForward(</span>
+                    new Windowed&lt;&gt;(key, window),
+                    newAgg,
+<span class="nc bnc" id="L464" title="All 2 branches missed.">                    sendOldValues ? oldAgg : null,</span>
+                    newTimestamp);
+<span class="nc" id="L466">            } else {</span>
+<span class="nc" id="L467">                log.warn(</span>
+                    &quot;Skipping record for expired window. &quot; +
+                        &quot;key=[{}] &quot; +
+                        &quot;topic=[{}] &quot; +
+                        &quot;partition=[{}] &quot; +
+                        &quot;offset=[{}] &quot; +
+                        &quot;timestamp=[{}] &quot; +
+                        &quot;window=[{},{}] &quot; +
+                        &quot;expiration=[{}] &quot; +
+                        &quot;streamTime=[{}]&quot;,
+                    key,
+<span class="nc" id="L478">                    context().topic(),</span>
+<span class="nc" id="L479">                    context().partition(),</span>
+<span class="nc" id="L480">                    context().offset(),</span>
+<span class="nc" id="L481">                    context().timestamp(),</span>
+<span class="nc" id="L482">                    windowStart, windowEnd,</span>
+<span class="nc" id="L483">                    closeTime,</span>
+<span class="nc" id="L484">                    observedStreamTime</span>
+                );
+<span class="nc" id="L486">                droppedRecordsSensor.record();</span>
+            }
+<span class="nc" id="L488">        }</span>
+    }
+
+    @Override
+    public KTableValueGetterSupplier&lt;Windowed&lt;K&gt;, Agg&gt; view() {
+<span class="nc" id="L493">        return new KTableValueGetterSupplier&lt;Windowed&lt;K&gt;, Agg&gt;() {</span>
+
+            public KTableValueGetter&lt;Windowed&lt;K&gt;, Agg&gt; get() {
+<span class="nc" id="L496">                return new KStreamWindowAggregateValueGetter();</span>
+            }
+
+            @Override
+            public String[] storeNames() {
+<span class="nc" id="L501">                return new String[] {storeName};</span>
+            }
+        };
+    }
+
+<span class="nc" id="L506">    private class KStreamWindowAggregateValueGetter implements KTableValueGetter&lt;Windowed&lt;K&gt;, Agg&gt; {</span>
+        private TimestampedWindowStore&lt;K, Agg&gt; windowStore;
+
+        @Override
+        public void init(final org.apache.kafka.streams.processor.ProcessorContext context) {
+<span class="nc" id="L511">            windowStore = context.getStateStore(storeName);</span>
+<span class="nc" id="L512">        }</span>
+
+        @Override
+        public ValueAndTimestamp&lt;Agg&gt; get(final Windowed&lt;K&gt; windowedKey) {
+<span class="nc" id="L516">            final K key = windowedKey.key();</span>
+<span class="nc" id="L517">            return windowStore.fetch(key, windowedKey.window().start());</span>
+        }
+
+        @Override
+<span class="nc" id="L521">        public void close() {}</span>
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

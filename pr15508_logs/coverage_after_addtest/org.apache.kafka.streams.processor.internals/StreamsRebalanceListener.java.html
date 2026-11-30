@@ -1,0 +1,121 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>StreamsRebalanceListener.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">streams</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.streams.processor.internals</a> &gt; <span class="el_source">StreamsRebalanceListener.java</span></div><h1>StreamsRebalanceListener.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.streams.processor.internals;
+
+import java.util.concurrent.atomic.AtomicInteger;
+import org.apache.kafka.clients.consumer.ConsumerRebalanceListener;
+import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.utils.Time;
+import org.apache.kafka.streams.errors.MissingSourceTopicException;
+import org.apache.kafka.streams.errors.TaskAssignmentException;
+import org.apache.kafka.streams.processor.internals.StreamThread.State;
+import org.apache.kafka.streams.processor.internals.assignment.AssignorError;
+import org.slf4j.Logger;
+
+import java.util.Collection;
+
+public class StreamsRebalanceListener implements ConsumerRebalanceListener {
+
+    private final Time time;
+    private final TaskManager taskManager;
+    private final StreamThread streamThread;
+    private final Logger log;
+    private final AtomicInteger assignmentErrorCode;
+
+    StreamsRebalanceListener(final Time time,
+                             final TaskManager taskManager,
+                             final StreamThread streamThread,
+                             final Logger log,
+<span class="nc" id="L43">                             final AtomicInteger assignmentErrorCode) {</span>
+<span class="nc" id="L44">        this.time = time;</span>
+<span class="nc" id="L45">        this.taskManager = taskManager;</span>
+<span class="nc" id="L46">        this.streamThread = streamThread;</span>
+<span class="nc" id="L47">        this.log = log;</span>
+<span class="nc" id="L48">        this.assignmentErrorCode = assignmentErrorCode;</span>
+<span class="nc" id="L49">    }</span>
+
+    @Override
+    public void onPartitionsAssigned(final Collection&lt;TopicPartition&gt; partitions) {
+        // NB: all task management is already handled by:
+        // org.apache.kafka.streams.processor.internals.StreamsPartitionAssignor.onAssignment
+<span class="nc bnc" id="L55" title="All 2 branches missed.">        if (assignmentErrorCode.get() == AssignorError.INCOMPLETE_SOURCE_TOPIC_METADATA.code()) {</span>
+<span class="nc" id="L56">            log.error(&quot;Received error code {}&quot;, AssignorError.INCOMPLETE_SOURCE_TOPIC_METADATA);</span>
+<span class="nc" id="L57">            taskManager.handleRebalanceComplete();</span>
+<span class="nc" id="L58">            throw new MissingSourceTopicException(&quot;One or more source topics were missing during rebalance&quot;);</span>
+<span class="nc bnc" id="L59" title="All 2 branches missed.">        } else if (assignmentErrorCode.get() == AssignorError.VERSION_PROBING.code()) {</span>
+<span class="nc" id="L60">            log.info(&quot;Received version probing code {}&quot;, AssignorError.VERSION_PROBING);</span>
+<span class="nc bnc" id="L61" title="All 2 branches missed.">        }  else if (assignmentErrorCode.get() == AssignorError.ASSIGNMENT_ERROR.code()) {</span>
+<span class="nc" id="L62">            log.error(&quot;Received error code {}&quot;, AssignorError.ASSIGNMENT_ERROR);</span>
+<span class="nc" id="L63">            taskManager.handleRebalanceComplete();</span>
+<span class="nc" id="L64">            throw new TaskAssignmentException(&quot;Hit an unexpected exception during task assignment phase of rebalance&quot;);</span>
+<span class="nc bnc" id="L65" title="All 2 branches missed.">        } else if (assignmentErrorCode.get() == AssignorError.SHUTDOWN_REQUESTED.code()) {</span>
+<span class="nc" id="L66">            log.error(&quot;A Kafka Streams client in this Kafka Streams application is requesting to shutdown the application&quot;);</span>
+<span class="nc" id="L67">            taskManager.handleRebalanceComplete();</span>
+<span class="nc" id="L68">            streamThread.shutdownToError();</span>
+<span class="nc" id="L69">            return;</span>
+<span class="nc bnc" id="L70" title="All 2 branches missed.">        } else if (assignmentErrorCode.get() != AssignorError.NONE.code()) {</span>
+<span class="nc" id="L71">            log.error(&quot;Received unknown error code {}&quot;, assignmentErrorCode.get());</span>
+<span class="nc" id="L72">            throw new TaskAssignmentException(&quot;Hit an unrecognized exception during rebalance&quot;);</span>
+        }
+
+<span class="nc" id="L75">        streamThread.setState(State.PARTITIONS_ASSIGNED);</span>
+<span class="nc" id="L76">        streamThread.setPartitionAssignedTime(time.milliseconds());</span>
+<span class="nc" id="L77">        taskManager.handleRebalanceComplete();</span>
+<span class="nc" id="L78">    }</span>
+
+    @Override
+    public void onPartitionsRevoked(final Collection&lt;TopicPartition&gt; partitions) {
+<span class="nc" id="L82">        log.debug(&quot;Current state {}: revoked partitions {} because of consumer rebalance.\n&quot; +</span>
+                      &quot;\tcurrently assigned active tasks: {}\n&quot; +
+                      &quot;\tcurrently assigned standby tasks: {}\n&quot;,
+<span class="nc" id="L85">                  streamThread.state(),</span>
+                  partitions,
+<span class="nc" id="L87">                  taskManager.activeTaskIds(),</span>
+<span class="nc" id="L88">                  taskManager.standbyTaskIds());</span>
+
+        // We need to still invoke handleRevocation if the thread has been told to shut down, but we shouldn't ever
+        // transition away from PENDING_SHUTDOWN once it's been initiated (to anything other than DEAD)
+<span class="nc bnc" id="L92" title="All 6 branches missed.">        if ((streamThread.setState(State.PARTITIONS_REVOKED) != null || streamThread.state() == State.PENDING_SHUTDOWN) &amp;&amp; !partitions.isEmpty()) {</span>
+<span class="nc" id="L93">            final long start = time.milliseconds();</span>
+            try {
+<span class="nc" id="L95">                taskManager.handleRevocation(partitions);</span>
+            } finally {
+<span class="nc" id="L97">                log.info(&quot;partition revocation took {} ms.&quot;, time.milliseconds() - start);</span>
+            }
+        }
+<span class="nc" id="L100">    }</span>
+
+    @Override
+    public void onPartitionsLost(final Collection&lt;TopicPartition&gt; partitions) {
+<span class="nc" id="L104">        log.info(&quot;at state {}: partitions {} lost due to missed rebalance.\n&quot; +</span>
+                     &quot;\tlost active tasks: {}\n&quot; +
+                     &quot;\tlost assigned standby tasks: {}\n&quot;,
+<span class="nc" id="L107">                 streamThread.state(),</span>
+                 partitions,
+<span class="nc" id="L109">                 taskManager.activeTaskIds(),</span>
+<span class="nc" id="L110">                 taskManager.standbyTaskIds());</span>
+
+<span class="nc" id="L112">        final long start = time.milliseconds();</span>
+        try {
+            // close all active tasks as lost but don't try to commit offsets as we no longer own them
+<span class="nc" id="L115">            taskManager.handleLostAll();</span>
+        } finally {
+<span class="nc" id="L117">            log.info(&quot;partitions lost took {} ms.&quot;, time.milliseconds() - start);</span>
+        }
+<span class="nc" id="L119">    }</span>
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>
