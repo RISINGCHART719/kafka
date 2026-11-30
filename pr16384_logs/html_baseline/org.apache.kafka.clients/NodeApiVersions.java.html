@@ -1,0 +1,237 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>NodeApiVersions.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.clients</a> &gt; <span class="el_source">NodeApiVersions.java</span></div><h1>NodeApiVersions.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.clients;
+
+import org.apache.kafka.common.errors.UnsupportedVersionException;
+import org.apache.kafka.common.message.ApiVersionsResponseData.ApiVersion;
+import org.apache.kafka.common.message.ApiVersionsResponseData.ApiVersionCollection;
+import org.apache.kafka.common.protocol.ApiKeys;
+import org.apache.kafka.common.requests.ApiVersionsResponse;
+import org.apache.kafka.common.utils.Utils;
+
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.EnumMap;
+import java.util.LinkedList;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.TreeMap;
+
+/**
+ * An internal class which represents the API versions supported by a particular node.
+ */
+public class NodeApiVersions {
+
+    // A map of the usable versions of each API, keyed by the ApiKeys instance
+<span class="nc" id="L42">    private final Map&lt;ApiKeys, ApiVersion&gt; supportedVersions = new EnumMap&lt;&gt;(ApiKeys.class);</span>
+
+    // List of APIs which the broker supports, but which are unknown to the client
+<span class="nc" id="L45">    private final List&lt;ApiVersion&gt; unknownApis = new ArrayList&lt;&gt;();</span>
+
+    /**
+     * Create a NodeApiVersions object with the current ApiVersions.
+     *
+     * @return A new NodeApiVersions object.
+     */
+    public static NodeApiVersions create() {
+<span class="nc" id="L53">        return create(Collections.emptyList());</span>
+    }
+
+    /**
+     * Create a NodeApiVersions object.
+     *
+     * @param overrides API versions to override. Any ApiVersion not specified here will be set to the current client
+     *                  value.
+     * @return A new NodeApiVersions object.
+     */
+    public static NodeApiVersions create(Collection&lt;ApiVersion&gt; overrides) {
+<span class="nc" id="L64">        List&lt;ApiVersion&gt; apiVersions = new LinkedList&lt;&gt;(overrides);</span>
+<span class="nc bnc" id="L65" title="All 2 branches missed.">        for (ApiKeys apiKey : ApiKeys.zkBrokerApis()) {</span>
+<span class="nc" id="L66">            boolean exists = false;</span>
+<span class="nc bnc" id="L67" title="All 2 branches missed.">            for (ApiVersion apiVersion : apiVersions) {</span>
+<span class="nc bnc" id="L68" title="All 2 branches missed.">                if (apiVersion.apiKey() == apiKey.id) {</span>
+<span class="nc" id="L69">                    exists = true;</span>
+<span class="nc" id="L70">                    break;</span>
+                }
+<span class="nc" id="L72">            }</span>
+<span class="nc bnc" id="L73" title="All 2 branches missed.">            if (!exists) apiVersions.add(ApiVersionsResponse.toApiVersion(apiKey));</span>
+<span class="nc" id="L74">        }</span>
+<span class="nc" id="L75">        return new NodeApiVersions(apiVersions);</span>
+    }
+
+
+    /**
+     * Create a NodeApiVersions object with a single ApiKey. It is mainly used in tests.
+     *
+     * @param apiKey ApiKey's id.
+     * @param minVersion ApiKey's minimum version.
+     * @param maxVersion ApiKey's maximum version.
+     * @return A new NodeApiVersions object.
+     */
+    public static NodeApiVersions create(short apiKey, short minVersion, short maxVersion) {
+<span class="nc" id="L88">        return create(Collections.singleton(new ApiVersion()</span>
+<span class="nc" id="L89">                .setApiKey(apiKey)</span>
+<span class="nc" id="L90">                .setMinVersion(minVersion)</span>
+<span class="nc" id="L91">                .setMaxVersion(maxVersion)));</span>
+    }
+
+<span class="nc" id="L94">    public NodeApiVersions(ApiVersionCollection nodeApiVersions) {</span>
+<span class="nc bnc" id="L95" title="All 2 branches missed.">        for (ApiVersion nodeApiVersion : nodeApiVersions) {</span>
+<span class="nc bnc" id="L96" title="All 2 branches missed.">            if (ApiKeys.hasId(nodeApiVersion.apiKey())) {</span>
+<span class="nc" id="L97">                ApiKeys nodeApiKey = ApiKeys.forId(nodeApiVersion.apiKey());</span>
+<span class="nc" id="L98">                supportedVersions.put(nodeApiKey, nodeApiVersion);</span>
+<span class="nc" id="L99">            } else {</span>
+                // Newer brokers may support ApiKeys we don't know about
+<span class="nc" id="L101">                unknownApis.add(nodeApiVersion);</span>
+            }
+<span class="nc" id="L103">        }</span>
+<span class="nc" id="L104">    }</span>
+
+<span class="nc" id="L106">    public NodeApiVersions(Collection&lt;ApiVersion&gt; nodeApiVersions) {</span>
+<span class="nc bnc" id="L107" title="All 2 branches missed.">        for (ApiVersion nodeApiVersion : nodeApiVersions) {</span>
+<span class="nc bnc" id="L108" title="All 2 branches missed.">            if (ApiKeys.hasId(nodeApiVersion.apiKey())) {</span>
+<span class="nc" id="L109">                ApiKeys nodeApiKey = ApiKeys.forId(nodeApiVersion.apiKey());</span>
+<span class="nc" id="L110">                supportedVersions.put(nodeApiKey, nodeApiVersion);</span>
+<span class="nc" id="L111">            } else {</span>
+                // Newer brokers may support ApiKeys we don't know about
+<span class="nc" id="L113">                unknownApis.add(nodeApiVersion);</span>
+            }
+<span class="nc" id="L115">        }</span>
+<span class="nc" id="L116">    }</span>
+
+    /**
+     * Return the most recent version supported by both the node and the local software.
+     */
+    public short latestUsableVersion(ApiKeys apiKey) {
+<span class="nc" id="L122">        return latestUsableVersion(apiKey, apiKey.oldestVersion(), apiKey.latestVersion());</span>
+    }
+
+    /**
+     * Get the latest version supported by the broker within an allowed range of versions
+     */
+    public short latestUsableVersion(ApiKeys apiKey, short oldestAllowedVersion, short latestAllowedVersion) {
+<span class="nc bnc" id="L129" title="All 2 branches missed.">        if (!supportedVersions.containsKey(apiKey))</span>
+<span class="nc" id="L130">            throw new UnsupportedVersionException(&quot;The broker does not support &quot; + apiKey);</span>
+<span class="nc" id="L131">        ApiVersion supportedVersion = supportedVersions.get(apiKey);</span>
+<span class="nc" id="L132">        Optional&lt;ApiVersion&gt; intersectVersion = ApiVersionsResponse.intersect(supportedVersion,</span>
+            new ApiVersion()
+<span class="nc" id="L134">                .setApiKey(apiKey.id)</span>
+<span class="nc" id="L135">                .setMinVersion(oldestAllowedVersion)</span>
+<span class="nc" id="L136">                .setMaxVersion(latestAllowedVersion));</span>
+
+<span class="nc bnc" id="L138" title="All 2 branches missed.">        if (intersectVersion.isPresent())</span>
+<span class="nc" id="L139">            return intersectVersion.get().maxVersion();</span>
+        else
+<span class="nc" id="L141">            throw new UnsupportedVersionException(&quot;The broker does not support &quot; + apiKey +</span>
+                &quot; with version in range [&quot; + oldestAllowedVersion + &quot;,&quot; + latestAllowedVersion + &quot;]. The supported&quot; +
+<span class="nc" id="L143">                &quot; range is [&quot; + supportedVersion.minVersion() + &quot;,&quot; + supportedVersion.maxVersion() + &quot;].&quot;);</span>
+    }
+
+    /**
+     * Convert the object to a string with no linebreaks.&lt;p/&gt;
+     * &lt;p&gt;
+     * This toString method is relatively expensive, so avoid calling it unless debug logging is turned on.
+     */
+    @Override
+    public String toString() {
+<span class="nc" id="L153">        return toString(false);</span>
+    }
+
+    /**
+     * Convert the object to a string.
+     *
+     * @param lineBreaks True if we should add a linebreak after each api.
+     */
+    public String toString(boolean lineBreaks) {
+        // The apiVersion collection may not be in sorted order.  We put it into
+        // a TreeMap before printing it out to ensure that we always print in
+        // ascending order.
+<span class="nc" id="L165">        TreeMap&lt;Short, String&gt; apiKeysText = new TreeMap&lt;&gt;();</span>
+<span class="nc bnc" id="L166" title="All 2 branches missed.">        for (ApiVersion supportedVersion : this.supportedVersions.values())</span>
+<span class="nc" id="L167">            apiKeysText.put(supportedVersion.apiKey(), apiVersionToText(supportedVersion));</span>
+<span class="nc bnc" id="L168" title="All 2 branches missed.">        for (ApiVersion apiVersion : unknownApis)</span>
+<span class="nc" id="L169">            apiKeysText.put(apiVersion.apiKey(), apiVersionToText(apiVersion));</span>
+
+        // Also handle the case where some apiKey types are not specified at all in the given ApiVersions,
+        // which may happen when the remote is too old.
+<span class="nc bnc" id="L173" title="All 2 branches missed.">        for (ApiKeys apiKey : ApiKeys.zkBrokerApis()) {</span>
+<span class="nc bnc" id="L174" title="All 2 branches missed.">            if (!apiKeysText.containsKey(apiKey.id)) {</span>
+<span class="nc" id="L175">                StringBuilder bld = new StringBuilder();</span>
+<span class="nc" id="L176">                bld.append(apiKey.name).append(&quot;(&quot;).</span>
+<span class="nc" id="L177">                        append(apiKey.id).append(&quot;): &quot;).append(&quot;UNSUPPORTED&quot;);</span>
+<span class="nc" id="L178">                apiKeysText.put(apiKey.id, bld.toString());</span>
+            }
+<span class="nc" id="L180">        }</span>
+<span class="nc bnc" id="L181" title="All 2 branches missed.">        String separator = lineBreaks ? &quot;,\n\t&quot; : &quot;, &quot;;</span>
+<span class="nc" id="L182">        StringBuilder bld = new StringBuilder();</span>
+<span class="nc" id="L183">        bld.append(&quot;(&quot;);</span>
+<span class="nc bnc" id="L184" title="All 2 branches missed.">        if (lineBreaks)</span>
+<span class="nc" id="L185">            bld.append(&quot;\n\t&quot;);</span>
+<span class="nc" id="L186">        bld.append(Utils.join(apiKeysText.values(), separator));</span>
+<span class="nc bnc" id="L187" title="All 2 branches missed.">        if (lineBreaks)</span>
+<span class="nc" id="L188">            bld.append(&quot;\n&quot;);</span>
+<span class="nc" id="L189">        bld.append(&quot;)&quot;);</span>
+<span class="nc" id="L190">        return bld.toString();</span>
+    }
+
+    private String apiVersionToText(ApiVersion apiVersion) {
+<span class="nc" id="L194">        StringBuilder bld = new StringBuilder();</span>
+<span class="nc" id="L195">        ApiKeys apiKey = null;</span>
+<span class="nc bnc" id="L196" title="All 2 branches missed.">        if (ApiKeys.hasId(apiVersion.apiKey())) {</span>
+<span class="nc" id="L197">            apiKey = ApiKeys.forId(apiVersion.apiKey());</span>
+<span class="nc" id="L198">            bld.append(apiKey.name).append(&quot;(&quot;).append(apiKey.id).append(&quot;): &quot;);</span>
+        } else {
+<span class="nc" id="L200">            bld.append(&quot;UNKNOWN(&quot;).append(apiVersion.apiKey()).append(&quot;): &quot;);</span>
+        }
+
+<span class="nc bnc" id="L203" title="All 2 branches missed.">        if (apiVersion.minVersion() == apiVersion.maxVersion()) {</span>
+<span class="nc" id="L204">            bld.append(apiVersion.minVersion());</span>
+        } else {
+<span class="nc" id="L206">            bld.append(apiVersion.minVersion()).append(&quot; to &quot;).append(apiVersion.maxVersion());</span>
+        }
+
+<span class="nc bnc" id="L209" title="All 2 branches missed.">        if (apiKey != null) {</span>
+<span class="nc" id="L210">            ApiVersion supportedVersion = supportedVersions.get(apiKey);</span>
+<span class="nc bnc" id="L211" title="All 2 branches missed.">            if (apiKey.latestVersion() &lt; supportedVersion.minVersion()) {</span>
+<span class="nc" id="L212">                bld.append(&quot; [unusable: node too new]&quot;);</span>
+<span class="nc bnc" id="L213" title="All 2 branches missed.">            } else if (supportedVersion.maxVersion() &lt; apiKey.oldestVersion()) {</span>
+<span class="nc" id="L214">                bld.append(&quot; [unusable: node too old]&quot;);</span>
+            } else {
+<span class="nc" id="L216">                short latestUsableVersion = Utils.min(apiKey.latestVersion(), supportedVersion.maxVersion());</span>
+<span class="nc" id="L217">                bld.append(&quot; [usable: &quot;).append(latestUsableVersion).append(&quot;]&quot;);</span>
+            }
+        }
+<span class="nc" id="L220">        return bld.toString();</span>
+    }
+
+    /**
+     * Get the version information for a given API.
+     *
+     * @param apiKey The api key to lookup
+     * @return The api version information from the broker or null if it is unsupported
+     */
+    public ApiVersion apiVersion(ApiKeys apiKey) {
+<span class="nc" id="L230">        return supportedVersions.get(apiKey);</span>
+    }
+
+    public Map&lt;ApiKeys, ApiVersion&gt; allSupportedApiVersions() {
+<span class="nc" id="L234">        return supportedVersions;</span>
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

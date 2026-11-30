@@ -1,0 +1,287 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>AbstractResponse.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common.requests</a> &gt; <span class="el_source">AbstractResponse.java</span></div><h1>AbstractResponse.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.common.requests;
+
+import org.apache.kafka.common.network.Send;
+import org.apache.kafka.common.protocol.ApiKeys;
+import org.apache.kafka.common.protocol.Errors;
+import org.apache.kafka.common.protocol.MessageUtil;
+import org.apache.kafka.common.protocol.SendBuilder;
+
+import java.nio.ByteBuffer;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
+
+public abstract class AbstractResponse implements AbstractRequestResponse {
+    public static final int DEFAULT_THROTTLE_TIME = 0;
+
+    private final ApiKeys apiKey;
+
+<span class="fc" id="L38">    protected AbstractResponse(ApiKeys apiKey) {</span>
+<span class="fc" id="L39">        this.apiKey = apiKey;</span>
+<span class="fc" id="L40">    }</span>
+
+    public final Send toSend(ResponseHeader header, short version) {
+<span class="fc" id="L43">        return SendBuilder.buildResponseSend(header, data(), version);</span>
+    }
+
+    /**
+     * Serializes header and body without prefixing with size (unlike `toSend`, which does include a size prefix).
+     */
+    final ByteBuffer serializeWithHeader(ResponseHeader header, short version) {
+<span class="nc" id="L50">        return RequestUtils.serialize(header.data(), header.headerVersion(), data(), version);</span>
+    }
+
+    // Visible for testing
+    final ByteBuffer serialize(short version) {
+<span class="nc" id="L55">        return MessageUtil.toByteBuffer(data(), version);</span>
+    }
+
+    /**
+     * The number of each type of error in the response, including {@link Errors#NONE} and top-level errors as well as
+     * more specifically scoped errors (such as topic or partition-level errors).
+     * @return A count of errors.
+     */
+    public abstract Map&lt;Errors, Integer&gt; errorCounts();
+
+    protected Map&lt;Errors, Integer&gt; errorCounts(Errors error) {
+<span class="nc" id="L66">        return Collections.singletonMap(error, 1);</span>
+    }
+
+    protected Map&lt;Errors, Integer&gt; errorCounts(Stream&lt;Errors&gt; errors) {
+<span class="nc" id="L70">        return errors.collect(Collectors.groupingBy(e -&gt; e, Collectors.summingInt(e -&gt; 1)));</span>
+    }
+
+    protected Map&lt;Errors, Integer&gt; errorCounts(Collection&lt;Errors&gt; errors) {
+<span class="nc" id="L74">        Map&lt;Errors, Integer&gt; errorCounts = new HashMap&lt;&gt;();</span>
+<span class="nc bnc" id="L75" title="All 2 branches missed.">        for (Errors error : errors)</span>
+<span class="nc" id="L76">            updateErrorCounts(errorCounts, error);</span>
+<span class="nc" id="L77">        return errorCounts;</span>
+    }
+
+    protected Map&lt;Errors, Integer&gt; apiErrorCounts(Map&lt;?, ApiError&gt; errors) {
+<span class="nc" id="L81">        Map&lt;Errors, Integer&gt; errorCounts = new HashMap&lt;&gt;();</span>
+<span class="nc bnc" id="L82" title="All 2 branches missed.">        for (ApiError apiError : errors.values())</span>
+<span class="nc" id="L83">            updateErrorCounts(errorCounts, apiError.error());</span>
+<span class="nc" id="L84">        return errorCounts;</span>
+    }
+
+    protected void updateErrorCounts(Map&lt;Errors, Integer&gt; errorCounts, Errors error) {
+<span class="nc" id="L88">        Integer count = errorCounts.getOrDefault(error, 0);</span>
+<span class="nc" id="L89">        errorCounts.put(error, count + 1);</span>
+<span class="nc" id="L90">    }</span>
+
+    /**
+     * Parse a response from the provided buffer. The buffer is expected to hold both
+     * the {@link ResponseHeader} as well as the response payload.
+     */
+    public static AbstractResponse parseResponse(ByteBuffer buffer, RequestHeader requestHeader) {
+<span class="fc" id="L97">        ApiKeys apiKey = requestHeader.apiKey();</span>
+<span class="fc" id="L98">        short apiVersion = requestHeader.apiVersion();</span>
+
+<span class="fc" id="L100">        ResponseHeader responseHeader = ResponseHeader.parse(buffer, apiKey.responseHeaderVersion(apiVersion));</span>
+
+<span class="pc bpc" id="L102" title="1 of 2 branches missed.">        if (requestHeader.correlationId() != responseHeader.correlationId()) {</span>
+<span class="nc" id="L103">            throw new CorrelationIdMismatchException(&quot;Correlation id for response (&quot;</span>
+<span class="nc" id="L104">                + responseHeader.correlationId() + &quot;) does not match request (&quot;</span>
+<span class="nc" id="L105">                + requestHeader.correlationId() + &quot;), request header: &quot; + requestHeader,</span>
+<span class="nc" id="L106">                requestHeader.correlationId(), responseHeader.correlationId());</span>
+        }
+
+<span class="fc" id="L109">        return AbstractResponse.parseResponse(apiKey, buffer, apiVersion);</span>
+    }
+
+    public static AbstractResponse parseResponse(ApiKeys apiKey, ByteBuffer responseBuffer, short version) {
+<span class="pc bpc" id="L113" title="72 of 75 branches missed.">        switch (apiKey) {</span>
+            case PRODUCE:
+<span class="nc" id="L115">                return ProduceResponse.parse(responseBuffer, version);</span>
+            case FETCH:
+<span class="nc" id="L117">                return FetchResponse.parse(responseBuffer, version);</span>
+            case LIST_OFFSETS:
+<span class="nc" id="L119">                return ListOffsetsResponse.parse(responseBuffer, version);</span>
+            case METADATA:
+<span class="nc" id="L121">                return MetadataResponse.parse(responseBuffer, version);</span>
+            case OFFSET_COMMIT:
+<span class="nc" id="L123">                return OffsetCommitResponse.parse(responseBuffer, version);</span>
+            case OFFSET_FETCH:
+<span class="nc" id="L125">                return OffsetFetchResponse.parse(responseBuffer, version);</span>
+            case FIND_COORDINATOR:
+<span class="nc" id="L127">                return FindCoordinatorResponse.parse(responseBuffer, version);</span>
+            case JOIN_GROUP:
+<span class="nc" id="L129">                return JoinGroupResponse.parse(responseBuffer, version);</span>
+            case HEARTBEAT:
+<span class="nc" id="L131">                return HeartbeatResponse.parse(responseBuffer, version);</span>
+            case LEAVE_GROUP:
+<span class="nc" id="L133">                return LeaveGroupResponse.parse(responseBuffer, version);</span>
+            case SYNC_GROUP:
+<span class="nc" id="L135">                return SyncGroupResponse.parse(responseBuffer, version);</span>
+            case STOP_REPLICA:
+<span class="nc" id="L137">                return StopReplicaResponse.parse(responseBuffer, version);</span>
+            case CONTROLLED_SHUTDOWN:
+<span class="nc" id="L139">                return ControlledShutdownResponse.parse(responseBuffer, version);</span>
+            case UPDATE_METADATA:
+<span class="nc" id="L141">                return UpdateMetadataResponse.parse(responseBuffer, version);</span>
+            case LEADER_AND_ISR:
+<span class="nc" id="L143">                return LeaderAndIsrResponse.parse(responseBuffer, version);</span>
+            case DESCRIBE_GROUPS:
+<span class="nc" id="L145">                return DescribeGroupsResponse.parse(responseBuffer, version);</span>
+            case LIST_GROUPS:
+<span class="nc" id="L147">                return ListGroupsResponse.parse(responseBuffer, version);</span>
+            case SASL_HANDSHAKE:
+<span class="fc" id="L149">                return SaslHandshakeResponse.parse(responseBuffer, version);</span>
+            case API_VERSIONS:
+<span class="fc" id="L151">                return ApiVersionsResponse.parse(responseBuffer, version);</span>
+            case CREATE_TOPICS:
+<span class="nc" id="L153">                return CreateTopicsResponse.parse(responseBuffer, version);</span>
+            case DELETE_TOPICS:
+<span class="nc" id="L155">                return DeleteTopicsResponse.parse(responseBuffer, version);</span>
+            case DELETE_RECORDS:
+<span class="nc" id="L157">                return DeleteRecordsResponse.parse(responseBuffer, version);</span>
+            case INIT_PRODUCER_ID:
+<span class="nc" id="L159">                return InitProducerIdResponse.parse(responseBuffer, version);</span>
+            case OFFSET_FOR_LEADER_EPOCH:
+<span class="nc" id="L161">                return OffsetsForLeaderEpochResponse.parse(responseBuffer, version);</span>
+            case ADD_PARTITIONS_TO_TXN:
+<span class="nc" id="L163">                return AddPartitionsToTxnResponse.parse(responseBuffer, version);</span>
+            case ADD_OFFSETS_TO_TXN:
+<span class="nc" id="L165">                return AddOffsetsToTxnResponse.parse(responseBuffer, version);</span>
+            case END_TXN:
+<span class="nc" id="L167">                return EndTxnResponse.parse(responseBuffer, version);</span>
+            case WRITE_TXN_MARKERS:
+<span class="nc" id="L169">                return WriteTxnMarkersResponse.parse(responseBuffer, version);</span>
+            case TXN_OFFSET_COMMIT:
+<span class="nc" id="L171">                return TxnOffsetCommitResponse.parse(responseBuffer, version);</span>
+            case DESCRIBE_ACLS:
+<span class="nc" id="L173">                return DescribeAclsResponse.parse(responseBuffer, version);</span>
+            case CREATE_ACLS:
+<span class="nc" id="L175">                return CreateAclsResponse.parse(responseBuffer, version);</span>
+            case DELETE_ACLS:
+<span class="nc" id="L177">                return DeleteAclsResponse.parse(responseBuffer, version);</span>
+            case DESCRIBE_CONFIGS:
+<span class="nc" id="L179">                return DescribeConfigsResponse.parse(responseBuffer, version);</span>
+            case ALTER_CONFIGS:
+<span class="nc" id="L181">                return AlterConfigsResponse.parse(responseBuffer, version);</span>
+            case ALTER_REPLICA_LOG_DIRS:
+<span class="nc" id="L183">                return AlterReplicaLogDirsResponse.parse(responseBuffer, version);</span>
+            case DESCRIBE_LOG_DIRS:
+<span class="nc" id="L185">                return DescribeLogDirsResponse.parse(responseBuffer, version);</span>
+            case SASL_AUTHENTICATE:
+<span class="fc" id="L187">                return SaslAuthenticateResponse.parse(responseBuffer, version);</span>
+            case CREATE_PARTITIONS:
+<span class="nc" id="L189">                return CreatePartitionsResponse.parse(responseBuffer, version);</span>
+            case CREATE_DELEGATION_TOKEN:
+<span class="nc" id="L191">                return CreateDelegationTokenResponse.parse(responseBuffer, version);</span>
+            case RENEW_DELEGATION_TOKEN:
+<span class="nc" id="L193">                return RenewDelegationTokenResponse.parse(responseBuffer, version);</span>
+            case EXPIRE_DELEGATION_TOKEN:
+<span class="nc" id="L195">                return ExpireDelegationTokenResponse.parse(responseBuffer, version);</span>
+            case DESCRIBE_DELEGATION_TOKEN:
+<span class="nc" id="L197">                return DescribeDelegationTokenResponse.parse(responseBuffer, version);</span>
+            case DELETE_GROUPS:
+<span class="nc" id="L199">                return DeleteGroupsResponse.parse(responseBuffer, version);</span>
+            case ELECT_LEADERS:
+<span class="nc" id="L201">                return ElectLeadersResponse.parse(responseBuffer, version);</span>
+            case INCREMENTAL_ALTER_CONFIGS:
+<span class="nc" id="L203">                return IncrementalAlterConfigsResponse.parse(responseBuffer, version);</span>
+            case ALTER_PARTITION_REASSIGNMENTS:
+<span class="nc" id="L205">                return AlterPartitionReassignmentsResponse.parse(responseBuffer, version);</span>
+            case LIST_PARTITION_REASSIGNMENTS:
+<span class="nc" id="L207">                return ListPartitionReassignmentsResponse.parse(responseBuffer, version);</span>
+            case OFFSET_DELETE:
+<span class="nc" id="L209">                return OffsetDeleteResponse.parse(responseBuffer, version);</span>
+            case DESCRIBE_CLIENT_QUOTAS:
+<span class="nc" id="L211">                return DescribeClientQuotasResponse.parse(responseBuffer, version);</span>
+            case ALTER_CLIENT_QUOTAS:
+<span class="nc" id="L213">                return AlterClientQuotasResponse.parse(responseBuffer, version);</span>
+            case DESCRIBE_USER_SCRAM_CREDENTIALS:
+<span class="nc" id="L215">                return DescribeUserScramCredentialsResponse.parse(responseBuffer, version);</span>
+            case ALTER_USER_SCRAM_CREDENTIALS:
+<span class="nc" id="L217">                return AlterUserScramCredentialsResponse.parse(responseBuffer, version);</span>
+            case VOTE:
+<span class="nc" id="L219">                return VoteResponse.parse(responseBuffer, version);</span>
+            case BEGIN_QUORUM_EPOCH:
+<span class="nc" id="L221">                return BeginQuorumEpochResponse.parse(responseBuffer, version);</span>
+            case END_QUORUM_EPOCH:
+<span class="nc" id="L223">                return EndQuorumEpochResponse.parse(responseBuffer, version);</span>
+            case DESCRIBE_QUORUM:
+<span class="nc" id="L225">                return DescribeQuorumResponse.parse(responseBuffer, version);</span>
+            case ALTER_ISR:
+<span class="nc" id="L227">                return AlterIsrResponse.parse(responseBuffer, version);</span>
+            case UPDATE_FEATURES:
+<span class="nc" id="L229">                return UpdateFeaturesResponse.parse(responseBuffer, version);</span>
+            case ENVELOPE:
+<span class="nc" id="L231">                return EnvelopeResponse.parse(responseBuffer, version);</span>
+            case FETCH_SNAPSHOT:
+<span class="nc" id="L233">                return FetchSnapshotResponse.parse(responseBuffer, version);</span>
+            case DESCRIBE_CLUSTER:
+<span class="nc" id="L235">                return DescribeClusterResponse.parse(responseBuffer, version);</span>
+            case DESCRIBE_PRODUCERS:
+<span class="nc" id="L237">                return DescribeProducersResponse.parse(responseBuffer, version);</span>
+            case BROKER_REGISTRATION:
+<span class="nc" id="L239">                return BrokerRegistrationResponse.parse(responseBuffer, version);</span>
+            case BROKER_HEARTBEAT:
+<span class="nc" id="L241">                return BrokerHeartbeatResponse.parse(responseBuffer, version);</span>
+            case UNREGISTER_BROKER:
+<span class="nc" id="L243">                return UnregisterBrokerResponse.parse(responseBuffer, version);</span>
+            case DESCRIBE_TRANSACTIONS:
+<span class="nc" id="L245">                return DescribeTransactionsResponse.parse(responseBuffer, version);</span>
+            case LIST_TRANSACTIONS:
+<span class="nc" id="L247">                return ListTransactionsResponse.parse(responseBuffer, version);</span>
+            case ALLOCATE_PRODUCER_IDS:
+<span class="nc" id="L249">                return AllocateProducerIdsResponse.parse(responseBuffer, version);</span>
+            case LI_CONTROLLED_SHUTDOWN_SKIP_SAFETY_CHECK:
+<span class="nc" id="L251">                return LiControlledShutdownSkipSafetyCheckResponse.parse(responseBuffer, version);</span>
+            case LI_COMBINED_CONTROL:
+<span class="nc" id="L253">                return LiCombinedControlResponse.parse(responseBuffer, version);</span>
+            case LI_MOVE_CONTROLLER:
+<span class="nc" id="L255">                return LiMoveControllerResponse.parse(responseBuffer, version);</span>
+            case LI_CREATE_FEDERATED_TOPIC_ZNODES:
+<span class="nc" id="L257">                return LiCreateFederatedTopicZnodesResponse.parse(responseBuffer, version);</span>
+            case LI_DELETE_FEDERATED_TOPIC_ZNODES:
+<span class="nc" id="L259">                return LiDeleteFederatedTopicZnodesResponse.parse(responseBuffer, version);</span>
+            case LI_LIST_FEDERATED_TOPIC_ZNODES:
+<span class="nc" id="L261">                return LiListFederatedTopicZnodesResponse.parse(responseBuffer, version);</span>
+            default:
+<span class="nc" id="L263">                throw new AssertionError(String.format(&quot;ApiKey %s is not currently handled in `parseResponse`, the &quot; +</span>
+                        &quot;code should be updated to do so.&quot;, apiKey));
+        }
+    }
+
+    /**
+     * Returns whether or not client should throttle upon receiving a response of the specified version with a non-zero
+     * throttle time. Client-side throttling is needed when communicating with a newer version of broker which, on
+     * quota violation, sends out responses before throttling.
+     */
+    public boolean shouldClientThrottle(short version) {
+<span class="nc" id="L274">        return false;</span>
+    }
+
+    public ApiKeys apiKey() {
+<span class="nc" id="L278">        return apiKey;</span>
+    }
+
+    public abstract int throttleTimeMs();
+
+    public String toString() {
+<span class="nc" id="L284">        return data().toString();</span>
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

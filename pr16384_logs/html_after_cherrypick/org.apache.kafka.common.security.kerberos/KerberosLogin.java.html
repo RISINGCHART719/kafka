@@ -1,0 +1,397 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>KerberosLogin.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common.security.kerberos</a> &gt; <span class="el_source">KerberosLogin.java</span></div><h1>KerberosLogin.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.common.security.kerberos;
+
+import javax.security.auth.kerberos.KerberosPrincipal;
+import javax.security.auth.login.AppConfigurationEntry;
+import javax.security.auth.login.Configuration;
+import javax.security.auth.login.LoginContext;
+import javax.security.auth.login.LoginException;
+import javax.security.auth.kerberos.KerberosTicket;
+import javax.security.auth.Subject;
+
+import org.apache.kafka.common.security.JaasContext;
+import org.apache.kafka.common.security.JaasUtils;
+import org.apache.kafka.common.security.auth.AuthenticateCallbackHandler;
+import org.apache.kafka.common.security.authenticator.AbstractLogin;
+import org.apache.kafka.common.config.SaslConfigs;
+import org.apache.kafka.common.utils.KafkaThread;
+import org.apache.kafka.common.utils.Shell;
+import org.apache.kafka.common.utils.Time;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.util.Arrays;
+import java.util.Date;
+import java.util.List;
+import java.util.Map;
+import java.util.Random;
+import java.util.Set;
+
+/**
+ * This class is responsible for refreshing Kerberos credentials for
+ * logins for both Kafka client and server.
+ */
+<span class="fc" id="L49">public class KerberosLogin extends AbstractLogin {</span>
+<span class="fc" id="L50">    private static final Logger log = LoggerFactory.getLogger(KerberosLogin.class);</span>
+
+<span class="fc" id="L52">    private static final Random RNG = new Random();</span>
+
+<span class="fc" id="L54">    private final Time time = Time.SYSTEM;</span>
+    private Thread t;
+    private boolean isKrbTicket;
+    private boolean isUsingTicketCache;
+
+    private String principal;
+
+    // LoginThread will sleep until 80% of time from last refresh to
+    // ticket's expiry has been reached, at which time it will wake
+    // and try to renew the ticket.
+    private double ticketRenewWindowFactor;
+
+    /**
+     * Percentage of random jitter added to the renewal time
+     */
+    private double ticketRenewJitter;
+
+    // Regardless of ticketRenewWindowFactor setting above and the ticket expiry time,
+    // thread will not sleep between refresh attempts any less than 1 minute (60*1000 milliseconds = 1 minute).
+    // Change the '1' to e.g. 5, to change this to 5 minutes.
+    private long minTimeBeforeRelogin;
+
+    private String kinitCmd;
+
+    private volatile Subject subject;
+
+    private LoginContext loginContext;
+    private String serviceName;
+    private long lastLogin;
+
+    @Override
+    public void configure(Map&lt;String, ?&gt; configs, String contextName, Configuration configuration,
+                          AuthenticateCallbackHandler callbackHandler) {
+<span class="fc" id="L87">        super.configure(configs, contextName, configuration, callbackHandler);</span>
+<span class="fc" id="L88">        this.ticketRenewWindowFactor = (Double) configs.get(SaslConfigs.SASL_KERBEROS_TICKET_RENEW_WINDOW_FACTOR);</span>
+<span class="fc" id="L89">        this.ticketRenewJitter = (Double) configs.get(SaslConfigs.SASL_KERBEROS_TICKET_RENEW_JITTER);</span>
+<span class="fc" id="L90">        this.minTimeBeforeRelogin = (Long) configs.get(SaslConfigs.SASL_KERBEROS_MIN_TIME_BEFORE_RELOGIN);</span>
+<span class="fc" id="L91">        this.kinitCmd = (String) configs.get(SaslConfigs.SASL_KERBEROS_KINIT_CMD);</span>
+<span class="fc" id="L92">        this.serviceName = getServiceName(configs, contextName, configuration);</span>
+<span class="fc" id="L93">    }</span>
+
+    /**
+     * Performs login for each login module specified for the login context of this instance and starts the thread used
+     * to periodically re-login to the Kerberos Ticket Granting Server.
+     */
+    @Override
+    public LoginContext login() throws LoginException {
+
+<span class="fc" id="L102">        this.lastLogin = currentElapsedTime();</span>
+<span class="fc" id="L103">        loginContext = super.login();</span>
+<span class="fc" id="L104">        subject = loginContext.getSubject();</span>
+<span class="pc bpc" id="L105" title="1 of 2 branches missed.">        isKrbTicket = !subject.getPrivateCredentials(KerberosTicket.class).isEmpty();</span>
+
+<span class="fc" id="L107">        AppConfigurationEntry[] entries = configuration().getAppConfigurationEntry(contextName());</span>
+<span class="pc bpc" id="L108" title="1 of 2 branches missed.">        if (entries.length == 0) {</span>
+<span class="nc" id="L109">            isUsingTicketCache = false;</span>
+<span class="nc" id="L110">            principal = null;</span>
+        } else {
+            // there will only be a single entry
+<span class="fc" id="L113">            AppConfigurationEntry entry = entries[0];</span>
+<span class="pc bpc" id="L114" title="1 of 2 branches missed.">            if (entry.getOptions().get(&quot;useTicketCache&quot;) != null) {</span>
+<span class="nc" id="L115">                String val = (String) entry.getOptions().get(&quot;useTicketCache&quot;);</span>
+<span class="nc" id="L116">                isUsingTicketCache = val.equals(&quot;true&quot;);</span>
+<span class="nc" id="L117">            } else</span>
+<span class="fc" id="L118">                isUsingTicketCache = false;</span>
+<span class="pc bpc" id="L119" title="1 of 2 branches missed.">            if (entry.getOptions().get(&quot;principal&quot;) != null)</span>
+<span class="nc" id="L120">                principal = (String) entry.getOptions().get(&quot;principal&quot;);</span>
+            else
+<span class="fc" id="L122">                principal = null;</span>
+        }
+
+<span class="pc bpc" id="L125" title="1 of 2 branches missed.">        if (!isKrbTicket) {</span>
+<span class="fc" id="L126">            log.debug(&quot;[Principal={}]: It is not a Kerberos ticket&quot;, principal);</span>
+<span class="fc" id="L127">            t = null;</span>
+            // if no TGT, do not bother with ticket management.
+<span class="fc" id="L129">            return loginContext;</span>
+        }
+<span class="nc" id="L131">        log.debug(&quot;[Principal={}]: It is a Kerberos ticket&quot;, principal);</span>
+
+        // Refresh the Ticket Granting Ticket (TGT) periodically. How often to refresh is determined by the
+        // TGT's existing expiry date and the configured minTimeBeforeRelogin. For testing and development,
+        // you can decrease the interval of expiration of tickets (for example, to 3 minutes) by running:
+        //  &quot;modprinc -maxlife 3mins &lt;principal&gt;&quot; in kadmin.
+<span class="nc" id="L137">        t = KafkaThread.daemon(String.format(&quot;kafka-kerberos-refresh-thread-%s&quot;, principal), () -&gt; {</span>
+<span class="nc" id="L138">            log.info(&quot;[Principal={}]: TGT refresh thread started.&quot;, principal);</span>
+            while (true) {  // renewal thread's main loop. if it exits from here, thread will exit.
+<span class="nc" id="L140">                KerberosTicket tgt = getTGT();</span>
+<span class="nc" id="L141">                long now = currentWallTime();</span>
+                long nextRefresh;
+                Date nextRefreshDate;
+<span class="nc bnc" id="L144" title="All 2 branches missed.">                if (tgt == null) {</span>
+<span class="nc" id="L145">                    nextRefresh = now + minTimeBeforeRelogin;</span>
+<span class="nc" id="L146">                    nextRefreshDate = new Date(nextRefresh);</span>
+<span class="nc" id="L147">                    log.warn(&quot;[Principal={}]: No TGT found: will try again at {}&quot;, principal, nextRefreshDate);</span>
+                } else {
+<span class="nc" id="L149">                    nextRefresh = getRefreshTime(tgt);</span>
+<span class="nc" id="L150">                    long expiry = tgt.getEndTime().getTime();</span>
+<span class="nc" id="L151">                    Date expiryDate = new Date(expiry);</span>
+<span class="nc bnc" id="L152" title="All 6 branches missed.">                    if (isUsingTicketCache &amp;&amp; tgt.getRenewTill() != null &amp;&amp; tgt.getRenewTill().getTime() &lt; expiry) {</span>
+<span class="nc" id="L153">                        log.warn(&quot;The TGT cannot be renewed beyond the next expiry date: {}.&quot; +</span>
+                            &quot;This process will not be able to authenticate new SASL connections after that &quot; +
+                            &quot;time (for example, it will not be able to authenticate a new connection with a Kafka &quot; +
+                            &quot;Broker).  Ask your system administrator to either increase the &quot; +
+                            &quot;'renew until' time by doing : 'modprinc -maxrenewlife {} ' within &quot; +
+                            &quot;kadmin, or instead, to generate a keytab for {}. Because the TGT's &quot; +
+                            &quot;expiry cannot be further extended by refreshing, exiting refresh thread now.&quot;,
+                            expiryDate, principal, principal);
+<span class="nc" id="L161">                        return;</span>
+                    }
+                    // determine how long to sleep from looking at ticket's expiry.
+                    // We should not allow the ticket to expire, but we should take into consideration
+                    // minTimeBeforeRelogin. Will not sleep less than minTimeBeforeRelogin, unless doing so
+                    // would cause ticket expiration.
+<span class="nc bnc" id="L167" title="All 4 branches missed.">                    if ((nextRefresh &gt; expiry) || (now + minTimeBeforeRelogin &gt; expiry)) {</span>
+                        // expiry is before next scheduled refresh).
+<span class="nc" id="L169">                        log.info(&quot;[Principal={}]: Refreshing now because expiry is before next scheduled refresh time.&quot;, principal);</span>
+<span class="nc" id="L170">                        nextRefresh = now;</span>
+                    } else {
+<span class="nc bnc" id="L172" title="All 2 branches missed.">                        if (nextRefresh &lt; (now + minTimeBeforeRelogin)) {</span>
+                            // next scheduled refresh is sooner than (now + MIN_TIME_BEFORE_LOGIN).
+<span class="nc" id="L174">                            Date until = new Date(nextRefresh);</span>
+<span class="nc" id="L175">                            Date newUntil = new Date(now + minTimeBeforeRelogin);</span>
+<span class="nc" id="L176">                            log.warn(&quot;[Principal={}]: TGT refresh thread time adjusted from {} to {} since the former is sooner &quot; +</span>
+                                &quot;than the minimum refresh interval ({} seconds) from now.&quot;,
+<span class="nc" id="L178">                                principal, until, newUntil, minTimeBeforeRelogin / 1000);</span>
+                        }
+<span class="nc" id="L180">                        nextRefresh = Math.max(nextRefresh, now + minTimeBeforeRelogin);</span>
+                    }
+<span class="nc" id="L182">                    nextRefreshDate = new Date(nextRefresh);</span>
+<span class="nc bnc" id="L183" title="All 2 branches missed.">                    if (nextRefresh &gt; expiry) {</span>
+<span class="nc" id="L184">                        log.error(&quot;[Principal={}]: Next refresh: {} is later than expiry {}. This may indicate a clock skew problem.&quot; +</span>
+                            &quot;Check that this host and the KDC hosts' clocks are in sync. Exiting refresh thread.&quot;,
+                            principal, nextRefreshDate, expiryDate);
+<span class="nc" id="L187">                        return;</span>
+                    }
+                }
+<span class="nc bnc" id="L190" title="All 2 branches missed.">                if (now &lt; nextRefresh) {</span>
+<span class="nc" id="L191">                    Date until = new Date(nextRefresh);</span>
+<span class="nc" id="L192">                    log.info(&quot;[Principal={}]: TGT refresh sleeping until: {}&quot;, principal, until);</span>
+                    try {
+<span class="nc" id="L194">                        Thread.sleep(nextRefresh - now);</span>
+<span class="nc" id="L195">                    } catch (InterruptedException ie) {</span>
+<span class="nc" id="L196">                        log.warn(&quot;[Principal={}]: TGT renewal thread has been interrupted and will exit.&quot;, principal);</span>
+<span class="nc" id="L197">                        return;</span>
+<span class="nc" id="L198">                    }</span>
+<span class="nc" id="L199">                } else {</span>
+<span class="nc" id="L200">                    log.error(&quot;[Principal={}]: NextRefresh: {} is in the past: exiting refresh thread. Check&quot;</span>
+                        + &quot; clock sync between this host and KDC - (KDC's clock is likely ahead of this host).&quot;
+                        + &quot; Manual intervention will be required for this client to successfully authenticate.&quot;
+                        + &quot; Exiting refresh thread.&quot;, principal, nextRefreshDate);
+<span class="nc" id="L204">                    return;</span>
+                }
+<span class="nc bnc" id="L206" title="All 2 branches missed.">                if (isUsingTicketCache) {</span>
+<span class="nc" id="L207">                    String kinitArgs = &quot;-R&quot;;</span>
+<span class="nc" id="L208">                    int retry = 1;</span>
+<span class="nc bnc" id="L209" title="All 2 branches missed.">                    while (retry &gt;= 0) {</span>
+                        try {
+<span class="nc" id="L211">                            log.debug(&quot;[Principal={}]: Running ticket cache refresh command: {} {}&quot;, principal, kinitCmd, kinitArgs);</span>
+<span class="nc" id="L212">                            Shell.execCommand(kinitCmd, kinitArgs);</span>
+<span class="nc" id="L213">                            break;</span>
+<span class="nc" id="L214">                        } catch (Exception e) {</span>
+<span class="nc bnc" id="L215" title="All 2 branches missed.">                            if (retry &gt; 0) {</span>
+<span class="nc" id="L216">                                log.warn(&quot;[Principal={}]: Error when trying to renew with TicketCache, but will retry &quot;, principal, e);</span>
+<span class="nc" id="L217">                                --retry;</span>
+                                // sleep for 10 seconds
+                                try {
+<span class="nc" id="L220">                                    Thread.sleep(10 * 1000);</span>
+<span class="nc" id="L221">                                } catch (InterruptedException ie) {</span>
+<span class="nc" id="L222">                                    log.error(&quot;[Principal={}]: Interrupted while renewing TGT, exiting Login thread&quot;, principal);</span>
+<span class="nc" id="L223">                                    return;</span>
+<span class="nc" id="L224">                                }</span>
+                            } else {
+<span class="nc" id="L226">                                log.warn(&quot;[Principal={}]: Could not renew TGT due to problem running shell command: '{} {}'. &quot; +</span>
+                                    &quot;Exiting refresh thread.&quot;, principal, kinitCmd, kinitArgs, e);
+<span class="nc" id="L228">                                return;</span>
+                            }
+<span class="nc" id="L230">                        }</span>
+                    }
+                }
+                try {
+<span class="nc" id="L234">                    int retry = 1;</span>
+<span class="nc bnc" id="L235" title="All 2 branches missed.">                    while (retry &gt;= 0) {</span>
+                        try {
+<span class="nc" id="L237">                            reLogin();</span>
+<span class="nc" id="L238">                            break;</span>
+<span class="nc" id="L239">                        } catch (LoginException le) {</span>
+<span class="nc bnc" id="L240" title="All 2 branches missed.">                            if (retry &gt; 0) {</span>
+<span class="nc" id="L241">                                log.warn(&quot;[Principal={}]: Error when trying to re-Login, but will retry &quot;, principal, le);</span>
+<span class="nc" id="L242">                                --retry;</span>
+                                // sleep for 10 seconds.
+                                try {
+<span class="nc" id="L245">                                    Thread.sleep(10 * 1000);</span>
+<span class="nc" id="L246">                                } catch (InterruptedException e) {</span>
+<span class="nc" id="L247">                                    log.error(&quot;[Principal={}]: Interrupted during login retry after LoginException:&quot;, principal, le);</span>
+<span class="nc" id="L248">                                    throw le;</span>
+<span class="nc" id="L249">                                }</span>
+                            } else {
+<span class="nc" id="L251">                                log.error(&quot;[Principal={}]: Could not refresh TGT.&quot;, principal, le);</span>
+                            }
+<span class="nc" id="L253">                        }</span>
+                    }
+<span class="nc" id="L255">                } catch (LoginException le) {</span>
+<span class="nc" id="L256">                    log.error(&quot;[Principal={}]: Failed to refresh TGT: refresh thread exiting now.&quot;, principal, le);</span>
+<span class="nc" id="L257">                    return;</span>
+<span class="nc" id="L258">                }</span>
+<span class="nc" id="L259">            }</span>
+        });
+<span class="nc" id="L261">        t.start();</span>
+<span class="nc" id="L262">        return loginContext;</span>
+    }
+
+    @Override
+    public void close() {
+<span class="nc bnc" id="L267" title="All 4 branches missed.">        if ((t != null) &amp;&amp; (t.isAlive())) {</span>
+<span class="nc" id="L268">            t.interrupt();</span>
+            try {
+<span class="nc" id="L270">                t.join();</span>
+<span class="nc" id="L271">            } catch (InterruptedException e) {</span>
+<span class="nc" id="L272">                log.warn(&quot;[Principal={}]: Error while waiting for Login thread to shutdown.&quot;, principal, e);</span>
+<span class="nc" id="L273">                Thread.currentThread().interrupt();</span>
+<span class="nc" id="L274">            }</span>
+        }
+<span class="nc" id="L276">    }</span>
+
+    @Override
+    public Subject subject() {
+<span class="fc" id="L280">        return subject;</span>
+    }
+
+    @Override
+    public String serviceName() {
+<span class="nc" id="L285">        return serviceName;</span>
+    }
+
+    private static String getServiceName(Map&lt;String, ?&gt; configs, String contextName, Configuration configuration) {
+<span class="fc" id="L289">        List&lt;AppConfigurationEntry&gt; configEntries = Arrays.asList(configuration.getAppConfigurationEntry(contextName));</span>
+<span class="fc" id="L290">        String jaasServiceName = JaasContext.configEntryOption(configEntries, JaasUtils.SERVICE_NAME, null);</span>
+<span class="fc" id="L291">        String configServiceName = (String) configs.get(SaslConfigs.SASL_KERBEROS_SERVICE_NAME);</span>
+<span class="pc bpc" id="L292" title="5 of 6 branches missed.">        if (jaasServiceName != null &amp;&amp; configServiceName != null &amp;&amp; !jaasServiceName.equals(configServiceName)) {</span>
+<span class="nc" id="L293">            String message = String.format(&quot;Conflicting serviceName values found in JAAS and Kafka configs &quot; +</span>
+                &quot;value in JAAS file %s, value in Kafka config %s&quot;, jaasServiceName, configServiceName);
+<span class="nc" id="L295">            throw new IllegalArgumentException(message);</span>
+        }
+
+<span class="pc bpc" id="L298" title="1 of 2 branches missed.">        if (jaasServiceName != null)</span>
+<span class="nc" id="L299">            return jaasServiceName;</span>
+<span class="pc bpc" id="L300" title="1 of 2 branches missed.">        if (configServiceName != null)</span>
+<span class="fc" id="L301">            return configServiceName;</span>
+
+<span class="nc" id="L303">        throw new IllegalArgumentException(&quot;No serviceName defined in either JAAS or Kafka config&quot;);</span>
+    }
+
+
+    private long getRefreshTime(KerberosTicket tgt) {
+<span class="nc" id="L308">        long start = tgt.getStartTime().getTime();</span>
+<span class="nc" id="L309">        long expires = tgt.getEndTime().getTime();</span>
+<span class="nc" id="L310">        log.info(&quot;[Principal={}]: TGT valid starting at: {}&quot;, principal, tgt.getStartTime());</span>
+<span class="nc" id="L311">        log.info(&quot;[Principal={}]: TGT expires: {}&quot;, principal, tgt.getEndTime());</span>
+<span class="nc" id="L312">        long proposedRefresh = start + (long) ((expires - start) *</span>
+<span class="nc" id="L313">                (ticketRenewWindowFactor + (ticketRenewJitter * RNG.nextDouble())));</span>
+
+<span class="nc bnc" id="L315" title="All 2 branches missed.">        if (proposedRefresh &gt; expires)</span>
+            // proposedRefresh is too far in the future: it's after ticket expires: simply return now.
+<span class="nc" id="L317">            return currentWallTime();</span>
+        else
+<span class="nc" id="L319">            return proposedRefresh;</span>
+    }
+
+    private KerberosTicket getTGT() {
+<span class="nc" id="L323">        Set&lt;KerberosTicket&gt; tickets = subject.getPrivateCredentials(KerberosTicket.class);</span>
+<span class="nc bnc" id="L324" title="All 2 branches missed.">        for (KerberosTicket ticket : tickets) {</span>
+<span class="nc" id="L325">            KerberosPrincipal server = ticket.getServer();</span>
+<span class="nc bnc" id="L326" title="All 2 branches missed.">            if (server.getName().equals(&quot;krbtgt/&quot; + server.getRealm() + &quot;@&quot; + server.getRealm())) {</span>
+<span class="nc" id="L327">                log.debug(&quot;Found TGT with client principal '{}' and server principal '{}'.&quot;, ticket.getClient().getName(),</span>
+<span class="nc" id="L328">                        ticket.getServer().getName());</span>
+<span class="nc" id="L329">                return ticket;</span>
+            }
+<span class="nc" id="L331">        }</span>
+<span class="nc" id="L332">        return null;</span>
+    }
+
+    private boolean hasSufficientTimeElapsed() {
+<span class="nc" id="L336">        long now = currentElapsedTime();</span>
+<span class="nc bnc" id="L337" title="All 2 branches missed.">        if (now - lastLogin &lt; minTimeBeforeRelogin) {</span>
+<span class="nc" id="L338">            log.warn(&quot;[Principal={}]: Not attempting to re-login since the last re-login was attempted less than {} seconds before.&quot;,</span>
+<span class="nc" id="L339">                    principal, minTimeBeforeRelogin / 1000);</span>
+<span class="nc" id="L340">            return false;</span>
+        }
+<span class="nc" id="L342">        return true;</span>
+    }
+
+    /**
+     * Re-login a principal. This method assumes that {@link #login()} has happened already.
+     * @throws javax.security.auth.login.LoginException on a failure
+     */
+    protected void reLogin() throws LoginException {
+<span class="nc bnc" id="L350" title="All 2 branches missed.">        if (!isKrbTicket) {</span>
+<span class="nc" id="L351">            return;</span>
+        }
+<span class="nc bnc" id="L353" title="All 2 branches missed.">        if (loginContext == null) {</span>
+<span class="nc" id="L354">            throw new LoginException(&quot;Login must be done first&quot;);</span>
+        }
+<span class="nc bnc" id="L356" title="All 2 branches missed.">        if (!hasSufficientTimeElapsed()) {</span>
+<span class="nc" id="L357">            return;</span>
+        }
+<span class="nc" id="L359">        synchronized (KerberosLogin.class) {</span>
+<span class="nc" id="L360">            log.info(&quot;Initiating logout for {}&quot;, principal);</span>
+            // register most recent relogin attempt
+<span class="nc" id="L362">            lastLogin = currentElapsedTime();</span>
+            //clear up the kerberos state. But the tokens are not cleared! As per
+            //the Java kerberos login module code, only the kerberos credentials
+            //are cleared. If previous logout succeeded but login failed, we shouldn't
+            //logout again since duplicate logout causes NPE from Java 9 onwards.
+<span class="nc bnc" id="L367" title="All 4 branches missed.">            if (subject != null &amp;&amp; !subject.getPrincipals().isEmpty()) {</span>
+<span class="nc" id="L368">                logout();</span>
+            }
+            //login and also update the subject field of this instance to
+            //have the new credentials (pass it to the LoginContext constructor)
+<span class="nc" id="L372">            loginContext = new LoginContext(contextName(), subject, null, configuration());</span>
+<span class="nc" id="L373">            log.info(&quot;Initiating re-login for {}&quot;, principal);</span>
+<span class="nc" id="L374">            login(loginContext);</span>
+<span class="nc" id="L375">        }</span>
+<span class="nc" id="L376">    }</span>
+
+    // Visibility to override for testing
+    protected void login(LoginContext loginContext) throws LoginException {
+<span class="nc" id="L380">        loginContext.login();</span>
+<span class="nc" id="L381">    }</span>
+
+    // Visibility to override for testing
+    protected void logout() throws LoginException {
+<span class="nc" id="L385">        loginContext.logout();</span>
+<span class="nc" id="L386">    }</span>
+
+    private long currentElapsedTime() {
+<span class="fc" id="L389">        return time.hiResClockMs();</span>
+    }
+
+    private long currentWallTime() {
+<span class="nc" id="L393">        return time.milliseconds();</span>
+    }
+
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

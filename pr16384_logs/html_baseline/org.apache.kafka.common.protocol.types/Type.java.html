@@ -1,0 +1,1131 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>Type.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common.protocol.types</a> &gt; <span class="el_source">Type.java</span></div><h1>Type.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.common.protocol.types;
+
+import org.apache.kafka.common.Uuid;
+import org.apache.kafka.common.record.BaseRecords;
+import org.apache.kafka.common.record.MemoryRecords;
+import org.apache.kafka.common.utils.ByteUtils;
+import org.apache.kafka.common.utils.Utils;
+
+import java.nio.ByteBuffer;
+import java.util.Optional;
+
+/**
+ * A serializable type
+ */
+<span class="fc" id="L31">public abstract class Type {</span>
+
+    /**
+     * Write the typed object to the buffer
+     *
+     * @throws SchemaException If the object is not valid for its type
+     */
+    public abstract void write(ByteBuffer buffer, Object o);
+
+    /**
+     * Read the typed object from the buffer
+     *
+     * @throws SchemaException If the object is not valid for its type
+     */
+    public abstract Object read(ByteBuffer buffer);
+
+    /**
+     * Validate the object. If succeeded return its typed object.
+     *
+     * @throws SchemaException If validation failed
+     */
+    public abstract Object validate(Object o);
+
+    /**
+     * Return the size of the object in bytes
+     */
+    public abstract int sizeOf(Object o);
+
+    /**
+     * Check if the type supports null values
+     * @return whether or not null is a valid value for the type implementation
+     */
+    public boolean isNullable() {
+<span class="nc" id="L64">        return false;</span>
+    }
+
+    /**
+     * If the type is an array, return the type of the array elements.  Otherwise, return empty.
+     */
+    public Optional&lt;Type&gt; arrayElementType() {
+<span class="fc" id="L71">        return Optional.empty();</span>
+    }
+
+    /**
+     * Returns true if the type is an array.
+     */
+    public final boolean isArray() {
+<span class="fc" id="L78">        return arrayElementType().isPresent();</span>
+    }
+
+    /**
+     * A Type that can return its description for documentation purposes.
+     */
+<span class="fc" id="L84">    public static abstract class DocumentedType extends Type {</span>
+
+        /**
+         * Short name of the type to identify it in documentation;
+         * @return the name of the type
+         */
+        public abstract String typeName();
+
+        /**
+         * Documentation of the Type.
+         *
+         * @return details about valid values, representation
+         */
+        public abstract String documentation();
+
+        @Override
+        public String toString() {
+<span class="nc" id="L101">            return typeName();</span>
+        }
+    }
+    /**
+     * The Boolean type represents a boolean value in a byte by using
+     * the value of 0 to represent false, and 1 to represent true.
+     *
+     * If for some reason a value that is not 0 or 1 is read,
+     * then any non-zero value will return true.
+     */
+<span class="fc" id="L111">    public static final DocumentedType BOOLEAN = new DocumentedType() {</span>
+        @Override
+        public void write(ByteBuffer buffer, Object o) {
+<span class="nc bnc" id="L114" title="All 2 branches missed.">            if ((Boolean) o)</span>
+<span class="nc" id="L115">                buffer.put((byte) 1);</span>
+            else
+<span class="nc" id="L117">                buffer.put((byte) 0);</span>
+<span class="nc" id="L118">        }</span>
+
+        @Override
+        public Object read(ByteBuffer buffer) {
+<span class="nc" id="L122">            byte value = buffer.get();</span>
+<span class="nc bnc" id="L123" title="All 2 branches missed.">            return value != 0;</span>
+        }
+
+        @Override
+        public int sizeOf(Object o) {
+<span class="nc" id="L128">            return 1;</span>
+        }
+
+        @Override
+        public String typeName() {
+<span class="nc" id="L133">            return &quot;BOOLEAN&quot;;</span>
+        }
+
+        @Override
+        public Boolean validate(Object item) {
+<span class="nc bnc" id="L138" title="All 2 branches missed.">            if (item instanceof Boolean)</span>
+<span class="nc" id="L139">                return (Boolean) item;</span>
+            else
+<span class="nc" id="L141">                throw new SchemaException(item + &quot; is not a Boolean.&quot;);</span>
+        }
+
+        @Override
+        public String documentation() {
+<span class="nc" id="L146">            return &quot;Represents a boolean value in a byte. &quot; +</span>
+                    &quot;Values 0 and 1 are used to represent false and true respectively. &quot; +
+                    &quot;When reading a boolean value, any non-zero value is considered true.&quot;;
+        }
+    };
+
+<span class="fc" id="L152">    public static final DocumentedType INT8 = new DocumentedType() {</span>
+        @Override
+        public void write(ByteBuffer buffer, Object o) {
+<span class="nc" id="L155">            buffer.put((Byte) o);</span>
+<span class="nc" id="L156">        }</span>
+
+        @Override
+        public Object read(ByteBuffer buffer) {
+<span class="nc" id="L160">            return buffer.get();</span>
+        }
+
+        @Override
+        public int sizeOf(Object o) {
+<span class="nc" id="L165">            return 1;</span>
+        }
+
+        @Override
+        public String typeName() {
+<span class="nc" id="L170">            return &quot;INT8&quot;;</span>
+        }
+
+        @Override
+        public Byte validate(Object item) {
+<span class="nc bnc" id="L175" title="All 2 branches missed.">            if (item instanceof Byte)</span>
+<span class="nc" id="L176">                return (Byte) item;</span>
+            else
+<span class="nc" id="L178">                throw new SchemaException(item + &quot; is not a Byte.&quot;);</span>
+        }
+
+        @Override
+        public String documentation() {
+<span class="nc" id="L183">            return &quot;Represents an integer between -2&lt;sup&gt;7&lt;/sup&gt; and 2&lt;sup&gt;7&lt;/sup&gt;-1 inclusive.&quot;;</span>
+        }
+    };
+
+<span class="fc" id="L187">    public static final DocumentedType INT16 = new DocumentedType() {</span>
+        @Override
+        public void write(ByteBuffer buffer, Object o) {
+<span class="nc" id="L190">            buffer.putShort((Short) o);</span>
+<span class="nc" id="L191">        }</span>
+
+        @Override
+        public Object read(ByteBuffer buffer) {
+<span class="nc" id="L195">            return buffer.getShort();</span>
+        }
+
+        @Override
+        public int sizeOf(Object o) {
+<span class="nc" id="L200">            return 2;</span>
+        }
+
+        @Override
+        public String typeName() {
+<span class="nc" id="L205">            return &quot;INT16&quot;;</span>
+        }
+
+        @Override
+        public Short validate(Object item) {
+<span class="nc bnc" id="L210" title="All 2 branches missed.">            if (item instanceof Short)</span>
+<span class="nc" id="L211">                return (Short) item;</span>
+            else
+<span class="nc" id="L213">                throw new SchemaException(item + &quot; is not a Short.&quot;);</span>
+        }
+
+        @Override
+        public String documentation() {
+<span class="nc" id="L218">            return &quot;Represents an integer between -2&lt;sup&gt;15&lt;/sup&gt; and 2&lt;sup&gt;15&lt;/sup&gt;-1 inclusive. &quot; +</span>
+                    &quot;The values are encoded using two bytes in network byte order (big-endian).&quot;;
+        }
+    };
+
+<span class="fc" id="L223">    public static final DocumentedType UINT16 = new DocumentedType() {</span>
+        @Override
+        public void write(ByteBuffer buffer, Object o) {
+<span class="nc" id="L226">            Integer value = (Integer) o;</span>
+<span class="nc" id="L227">            buffer.putShort((short) value.intValue());</span>
+<span class="nc" id="L228">        }</span>
+
+        @Override
+        public Object read(ByteBuffer buffer) {
+<span class="nc" id="L232">            short value = buffer.getShort();</span>
+<span class="nc" id="L233">            return Integer.valueOf(Short.toUnsignedInt(value));</span>
+        }
+
+        @Override
+        public int sizeOf(Object o) {
+<span class="nc" id="L238">            return 2;</span>
+        }
+
+        @Override
+        public String typeName() {
+<span class="nc" id="L243">            return &quot;UINT16&quot;;</span>
+        }
+
+        @Override
+        public Integer validate(Object item) {
+<span class="nc bnc" id="L248" title="All 2 branches missed.">            if (item instanceof Integer)</span>
+<span class="nc" id="L249">                return (Integer) item;</span>
+            else
+<span class="nc" id="L251">                throw new SchemaException(item + &quot; is not an a Integer (encoding an unsigned short)&quot;);</span>
+        }
+
+        @Override
+        public String documentation() {
+<span class="nc" id="L256">            return &quot;Represents an integer between 0 and 65535 inclusive. &quot; +</span>
+                    &quot;The values are encoded using two bytes in network byte order (big-endian).&quot;;
+        }
+    };
+
+<span class="fc" id="L261">    public static final DocumentedType INT32 = new DocumentedType() {</span>
+        @Override
+        public void write(ByteBuffer buffer, Object o) {
+<span class="nc" id="L264">            buffer.putInt((Integer) o);</span>
+<span class="nc" id="L265">        }</span>
+
+        @Override
+        public Object read(ByteBuffer buffer) {
+<span class="nc" id="L269">            return buffer.getInt();</span>
+        }
+
+        @Override
+        public int sizeOf(Object o) {
+<span class="nc" id="L274">            return 4;</span>
+        }
+
+        @Override
+        public String typeName() {
+<span class="nc" id="L279">            return &quot;INT32&quot;;</span>
+        }
+
+        @Override
+        public Integer validate(Object item) {
+<span class="nc bnc" id="L284" title="All 2 branches missed.">            if (item instanceof Integer)</span>
+<span class="nc" id="L285">                return (Integer) item;</span>
+            else
+<span class="nc" id="L287">                throw new SchemaException(item + &quot; is not an Integer.&quot;);</span>
+        }
+
+        @Override
+        public String documentation() {
+<span class="nc" id="L292">            return &quot;Represents an integer between -2&lt;sup&gt;31&lt;/sup&gt; and 2&lt;sup&gt;31&lt;/sup&gt;-1 inclusive. &quot; +</span>
+                    &quot;The values are encoded using four bytes in network byte order (big-endian).&quot;;
+        }
+    };
+
+<span class="fc" id="L297">    public static final DocumentedType UNSIGNED_INT32 = new DocumentedType() {</span>
+        @Override
+        public void write(ByteBuffer buffer, Object o) {
+<span class="nc" id="L300">            ByteUtils.writeUnsignedInt(buffer, (long) o);</span>
+<span class="nc" id="L301">        }</span>
+
+        @Override
+        public Object read(ByteBuffer buffer) {
+<span class="nc" id="L305">            return ByteUtils.readUnsignedInt(buffer);</span>
+        }
+
+        @Override
+        public int sizeOf(Object o) {
+<span class="nc" id="L310">            return 4;</span>
+        }
+
+        @Override
+        public String typeName() {
+<span class="nc" id="L315">            return &quot;UINT32&quot;;</span>
+        }
+
+        @Override
+        public Long validate(Object item) {
+<span class="nc bnc" id="L320" title="All 2 branches missed.">            if (item instanceof Long)</span>
+<span class="nc" id="L321">                return (Long) item;</span>
+            else
+<span class="nc" id="L323">                throw new SchemaException(item + &quot; is not an a Long (encoding an unsigned integer).&quot;);</span>
+        }
+
+        @Override
+        public String documentation() {
+<span class="nc" id="L328">            return &quot;Represents an integer between 0 and 2&lt;sup&gt;32&lt;/sup&gt;-1 inclusive. &quot; +</span>
+                    &quot;The values are encoded using four bytes in network byte order (big-endian).&quot;;
+        }
+    };
+
+<span class="fc" id="L333">    public static final DocumentedType INT64 = new DocumentedType() {</span>
+        @Override
+        public void write(ByteBuffer buffer, Object o) {
+<span class="nc" id="L336">            buffer.putLong((Long) o);</span>
+<span class="nc" id="L337">        }</span>
+
+        @Override
+        public Object read(ByteBuffer buffer) {
+<span class="nc" id="L341">            return buffer.getLong();</span>
+        }
+
+        @Override
+        public int sizeOf(Object o) {
+<span class="nc" id="L346">            return 8;</span>
+        }
+
+        @Override
+        public String typeName() {
+<span class="nc" id="L351">            return &quot;INT64&quot;;</span>
+        }
+
+        @Override
+        public Long validate(Object item) {
+<span class="nc bnc" id="L356" title="All 2 branches missed.">            if (item instanceof Long)</span>
+<span class="nc" id="L357">                return (Long) item;</span>
+            else
+<span class="nc" id="L359">                throw new SchemaException(item + &quot; is not a Long.&quot;);</span>
+        }
+
+        @Override
+        public String documentation() {
+<span class="nc" id="L364">            return &quot;Represents an integer between -2&lt;sup&gt;63&lt;/sup&gt; and 2&lt;sup&gt;63&lt;/sup&gt;-1 inclusive. &quot; +</span>
+                    &quot;The values are encoded using eight bytes in network byte order (big-endian).&quot;;
+        }
+    };
+
+<span class="fc" id="L369">    public static final DocumentedType UUID = new DocumentedType() {</span>
+        @Override
+        public void write(ByteBuffer buffer, Object o) {
+<span class="nc" id="L372">            final Uuid uuid = (Uuid) o;</span>
+<span class="nc" id="L373">            buffer.putLong(uuid.getMostSignificantBits());</span>
+<span class="nc" id="L374">            buffer.putLong(uuid.getLeastSignificantBits());</span>
+<span class="nc" id="L375">        }</span>
+
+        @Override
+        public Object read(ByteBuffer buffer) {
+<span class="nc" id="L379">            return new Uuid(buffer.getLong(), buffer.getLong());</span>
+        }
+
+        @Override
+        public int sizeOf(Object o) {
+<span class="nc" id="L384">            return 16;</span>
+        }
+
+        @Override
+        public String typeName() {
+<span class="nc" id="L389">            return &quot;UUID&quot;;</span>
+        }
+
+        @Override
+        public Uuid validate(Object item) {
+<span class="nc bnc" id="L394" title="All 2 branches missed.">            if (item instanceof Uuid)</span>
+<span class="nc" id="L395">                return (Uuid) item;</span>
+            else
+<span class="nc" id="L397">                throw new SchemaException(item + &quot; is not a Uuid.&quot;);</span>
+        }
+
+        @Override
+        public String documentation() {
+<span class="nc" id="L402">            return &quot;Represents a type 4 immutable universally unique identifier (Uuid). &quot; +</span>
+                    &quot;The values are encoded using sixteen bytes in network byte order (big-endian).&quot;;
+        }
+    };
+
+<span class="fc" id="L407">    public static final DocumentedType FLOAT64 = new DocumentedType() {</span>
+        @Override
+        public void write(ByteBuffer buffer, Object o) {
+<span class="nc" id="L410">            ByteUtils.writeDouble((Double) o, buffer);</span>
+<span class="nc" id="L411">        }</span>
+
+        @Override
+        public Object read(ByteBuffer buffer) {
+<span class="nc" id="L415">            return ByteUtils.readDouble(buffer);</span>
+        }
+
+        @Override
+        public int sizeOf(Object o) {
+<span class="nc" id="L420">            return 8;</span>
+        }
+
+        @Override
+        public String typeName() {
+<span class="nc" id="L425">            return &quot;FLOAT64&quot;;</span>
+        }
+
+        @Override
+        public Double validate(Object item) {
+<span class="nc bnc" id="L430" title="All 2 branches missed.">            if (item instanceof Double)</span>
+<span class="nc" id="L431">                return (Double) item;</span>
+            else
+<span class="nc" id="L433">                throw new SchemaException(item + &quot; is not a Double.&quot;);</span>
+        }
+
+        @Override
+        public String documentation() {
+<span class="nc" id="L438">            return &quot;Represents a double-precision 64-bit format IEEE 754 value. &quot; +</span>
+                    &quot;The values are encoded using eight bytes in network byte order (big-endian).&quot;;
+        }
+    };
+
+<span class="fc" id="L443">    public static final DocumentedType STRING = new DocumentedType() {</span>
+        @Override
+        public void write(ByteBuffer buffer, Object o) {
+<span class="nc" id="L446">            byte[] bytes = Utils.utf8((String) o);</span>
+<span class="nc bnc" id="L447" title="All 2 branches missed.">            if (bytes.length &gt; Short.MAX_VALUE)</span>
+<span class="nc" id="L448">                throw new SchemaException(&quot;String length &quot; + bytes.length + &quot; is larger than the maximum string length.&quot;);</span>
+<span class="nc" id="L449">            buffer.putShort((short) bytes.length);</span>
+<span class="nc" id="L450">            buffer.put(bytes);</span>
+<span class="nc" id="L451">        }</span>
+
+        @Override
+        public String read(ByteBuffer buffer) {
+<span class="nc" id="L455">            short length = buffer.getShort();</span>
+<span class="nc bnc" id="L456" title="All 2 branches missed.">            if (length &lt; 0)</span>
+<span class="nc" id="L457">                throw new SchemaException(&quot;String length &quot; + length + &quot; cannot be negative&quot;);</span>
+<span class="nc bnc" id="L458" title="All 2 branches missed.">            if (length &gt; buffer.remaining())</span>
+<span class="nc" id="L459">                throw new SchemaException(&quot;Error reading string of length &quot; + length + &quot;, only &quot; + buffer.remaining() + &quot; bytes available&quot;);</span>
+<span class="nc" id="L460">            String result = Utils.utf8(buffer, length);</span>
+<span class="nc" id="L461">            buffer.position(buffer.position() + length);</span>
+<span class="nc" id="L462">            return result;</span>
+        }
+
+        @Override
+        public int sizeOf(Object o) {
+<span class="nc" id="L467">            return 2 + Utils.utf8Length((String) o);</span>
+        }
+
+        @Override
+        public String typeName() {
+<span class="nc" id="L472">            return &quot;STRING&quot;;</span>
+        }
+
+        @Override
+        public String validate(Object item) {
+<span class="nc bnc" id="L477" title="All 2 branches missed.">            if (item instanceof String)</span>
+<span class="nc" id="L478">                return (String) item;</span>
+            else
+<span class="nc" id="L480">                throw new SchemaException(item + &quot; is not a String.&quot;);</span>
+        }
+
+        @Override
+        public String documentation() {
+<span class="nc" id="L485">            return &quot;Represents a sequence of characters. First the length N is given as an &quot; + INT16 +</span>
+                    &quot;. Then N bytes follow which are the UTF-8 encoding of the character sequence. &quot; +
+                    &quot;Length must not be negative.&quot;;
+        }
+    };
+
+<span class="fc" id="L491">    public static final DocumentedType COMPACT_STRING = new DocumentedType() {</span>
+        @Override
+        public void write(ByteBuffer buffer, Object o) {
+<span class="nc" id="L494">            byte[] bytes = Utils.utf8((String) o);</span>
+<span class="nc bnc" id="L495" title="All 2 branches missed.">            if (bytes.length &gt; Short.MAX_VALUE)</span>
+<span class="nc" id="L496">                throw new SchemaException(&quot;String length &quot; + bytes.length + &quot; is larger than the maximum string length.&quot;);</span>
+<span class="nc" id="L497">            ByteUtils.writeUnsignedVarint(bytes.length + 1, buffer);</span>
+<span class="nc" id="L498">            buffer.put(bytes);</span>
+<span class="nc" id="L499">        }</span>
+
+        @Override
+        public String read(ByteBuffer buffer) {
+<span class="nc" id="L503">            int length = ByteUtils.readUnsignedVarint(buffer) - 1;</span>
+<span class="nc bnc" id="L504" title="All 2 branches missed.">            if (length &lt; 0)</span>
+<span class="nc" id="L505">                throw new SchemaException(&quot;String length &quot; + length + &quot; cannot be negative&quot;);</span>
+<span class="nc bnc" id="L506" title="All 2 branches missed.">            if (length &gt; Short.MAX_VALUE)</span>
+<span class="nc" id="L507">                throw new SchemaException(&quot;String length &quot; + length + &quot; is larger than the maximum string length.&quot;);</span>
+<span class="nc bnc" id="L508" title="All 2 branches missed.">            if (length &gt; buffer.remaining())</span>
+<span class="nc" id="L509">                throw new SchemaException(&quot;Error reading string of length &quot; + length + &quot;, only &quot; + buffer.remaining() + &quot; bytes available&quot;);</span>
+<span class="nc" id="L510">            String result = Utils.utf8(buffer, length);</span>
+<span class="nc" id="L511">            buffer.position(buffer.position() + length);</span>
+<span class="nc" id="L512">            return result;</span>
+        }
+
+        @Override
+        public int sizeOf(Object o) {
+<span class="nc" id="L517">            int length = Utils.utf8Length((String) o);</span>
+<span class="nc" id="L518">            return ByteUtils.sizeOfUnsignedVarint(length + 1) + length;</span>
+        }
+
+        @Override
+        public String typeName() {
+<span class="nc" id="L523">            return &quot;COMPACT_STRING&quot;;</span>
+        }
+
+        @Override
+        public String validate(Object item) {
+<span class="nc bnc" id="L528" title="All 2 branches missed.">            if (item instanceof String)</span>
+<span class="nc" id="L529">                return (String) item;</span>
+            else
+<span class="nc" id="L531">                throw new SchemaException(item + &quot; is not a String.&quot;);</span>
+        }
+
+        @Override
+        public String documentation() {
+<span class="nc" id="L536">            return &quot;Represents a sequence of characters. First the length N + 1 is given as an UNSIGNED_VARINT &quot; +</span>
+                    &quot;. Then N bytes follow which are the UTF-8 encoding of the character sequence.&quot;;
+        }
+    };
+
+<span class="fc" id="L541">    public static final DocumentedType NULLABLE_STRING = new DocumentedType() {</span>
+        @Override
+        public boolean isNullable() {
+<span class="nc" id="L544">            return true;</span>
+        }
+
+        @Override
+        public void write(ByteBuffer buffer, Object o) {
+<span class="nc bnc" id="L549" title="All 2 branches missed.">            if (o == null) {</span>
+<span class="nc" id="L550">                buffer.putShort((short) -1);</span>
+<span class="nc" id="L551">                return;</span>
+            }
+
+<span class="nc" id="L554">            byte[] bytes = Utils.utf8((String) o);</span>
+<span class="nc bnc" id="L555" title="All 2 branches missed.">            if (bytes.length &gt; Short.MAX_VALUE)</span>
+<span class="nc" id="L556">                throw new SchemaException(&quot;String length &quot; + bytes.length + &quot; is larger than the maximum string length.&quot;);</span>
+<span class="nc" id="L557">            buffer.putShort((short) bytes.length);</span>
+<span class="nc" id="L558">            buffer.put(bytes);</span>
+<span class="nc" id="L559">        }</span>
+
+        @Override
+        public String read(ByteBuffer buffer) {
+<span class="nc" id="L563">            short length = buffer.getShort();</span>
+<span class="nc bnc" id="L564" title="All 2 branches missed.">            if (length &lt; 0)</span>
+<span class="nc" id="L565">                return null;</span>
+<span class="nc bnc" id="L566" title="All 2 branches missed.">            if (length &gt; buffer.remaining())</span>
+<span class="nc" id="L567">                throw new SchemaException(&quot;Error reading string of length &quot; + length + &quot;, only &quot; + buffer.remaining() + &quot; bytes available&quot;);</span>
+<span class="nc" id="L568">            String result = Utils.utf8(buffer, length);</span>
+<span class="nc" id="L569">            buffer.position(buffer.position() + length);</span>
+<span class="nc" id="L570">            return result;</span>
+        }
+
+        @Override
+        public int sizeOf(Object o) {
+<span class="nc bnc" id="L575" title="All 2 branches missed.">            if (o == null)</span>
+<span class="nc" id="L576">                return 2;</span>
+
+<span class="nc" id="L578">            return 2 + Utils.utf8Length((String) o);</span>
+        }
+
+        @Override
+        public String typeName() {
+<span class="nc" id="L583">            return &quot;NULLABLE_STRING&quot;;</span>
+        }
+
+        @Override
+        public String validate(Object item) {
+<span class="nc bnc" id="L588" title="All 2 branches missed.">            if (item == null)</span>
+<span class="nc" id="L589">                return null;</span>
+
+<span class="nc bnc" id="L591" title="All 2 branches missed.">            if (item instanceof String)</span>
+<span class="nc" id="L592">                return (String) item;</span>
+            else
+<span class="nc" id="L594">                throw new SchemaException(item + &quot; is not a String.&quot;);</span>
+        }
+
+        @Override
+        public String documentation() {
+<span class="nc" id="L599">            return &quot;Represents a sequence of characters or null. For non-null strings, first the length N is given as an &quot; + INT16 +</span>
+                    &quot;. Then N bytes follow which are the UTF-8 encoding of the character sequence. &quot; +
+                    &quot;A null value is encoded with length of -1 and there are no following bytes.&quot;;
+        }
+    };
+
+<span class="fc" id="L605">    public static final DocumentedType COMPACT_NULLABLE_STRING = new DocumentedType() {</span>
+        @Override
+        public boolean isNullable() {
+<span class="nc" id="L608">            return true;</span>
+        }
+
+        @Override
+        public void write(ByteBuffer buffer, Object o) {
+<span class="nc bnc" id="L613" title="All 2 branches missed.">            if (o == null) {</span>
+<span class="nc" id="L614">                ByteUtils.writeUnsignedVarint(0, buffer);</span>
+            } else {
+<span class="nc" id="L616">                byte[] bytes = Utils.utf8((String) o);</span>
+<span class="nc bnc" id="L617" title="All 2 branches missed.">                if (bytes.length &gt; Short.MAX_VALUE)</span>
+<span class="nc" id="L618">                    throw new SchemaException(&quot;String length &quot; + bytes.length + &quot; is larger than the maximum string length.&quot;);</span>
+<span class="nc" id="L619">                ByteUtils.writeUnsignedVarint(bytes.length + 1, buffer);</span>
+<span class="nc" id="L620">                buffer.put(bytes);</span>
+            }
+<span class="nc" id="L622">        }</span>
+
+        @Override
+        public String read(ByteBuffer buffer) {
+<span class="nc" id="L626">            int length = ByteUtils.readUnsignedVarint(buffer) - 1;</span>
+<span class="nc bnc" id="L627" title="All 2 branches missed.">            if (length &lt; 0) {</span>
+<span class="nc" id="L628">                return null;</span>
+<span class="nc bnc" id="L629" title="All 2 branches missed.">            } else if (length &gt; Short.MAX_VALUE) {</span>
+<span class="nc" id="L630">                throw new SchemaException(&quot;String length &quot; + length + &quot; is larger than the maximum string length.&quot;);</span>
+<span class="nc bnc" id="L631" title="All 2 branches missed.">            } else if (length &gt; buffer.remaining()) {</span>
+<span class="nc" id="L632">                throw new SchemaException(&quot;Error reading string of length &quot; + length + &quot;, only &quot; + buffer.remaining() + &quot; bytes available&quot;);</span>
+            } else {
+<span class="nc" id="L634">                String result = Utils.utf8(buffer, length);</span>
+<span class="nc" id="L635">                buffer.position(buffer.position() + length);</span>
+<span class="nc" id="L636">                return result;</span>
+            }
+        }
+
+        @Override
+        public int sizeOf(Object o) {
+<span class="nc bnc" id="L642" title="All 2 branches missed.">            if (o == null) {</span>
+<span class="nc" id="L643">                return 1;</span>
+            }
+<span class="nc" id="L645">            int length = Utils.utf8Length((String) o);</span>
+<span class="nc" id="L646">            return ByteUtils.sizeOfUnsignedVarint(length + 1) + length;</span>
+        }
+
+        @Override
+        public String typeName() {
+<span class="nc" id="L651">            return &quot;COMPACT_NULLABLE_STRING&quot;;</span>
+        }
+
+        @Override
+        public String validate(Object item) {
+<span class="nc bnc" id="L656" title="All 2 branches missed.">            if (item == null) {</span>
+<span class="nc" id="L657">                return null;</span>
+<span class="nc bnc" id="L658" title="All 2 branches missed.">            } else if (item instanceof String) {</span>
+<span class="nc" id="L659">                return (String) item;</span>
+            } else {
+<span class="nc" id="L661">                throw new SchemaException(item + &quot; is not a String.&quot;);</span>
+            }
+        }
+
+        @Override
+        public String documentation() {
+<span class="nc" id="L667">            return &quot;Represents a sequence of characters. First the length N + 1 is given as an UNSIGNED_VARINT &quot; +</span>
+                    &quot;. Then N bytes follow which are the UTF-8 encoding of the character sequence. &quot; +
+                    &quot;A null string is represented with a length of 0.&quot;;
+        }
+    };
+
+<span class="fc" id="L673">    public static final DocumentedType BYTES = new DocumentedType() {</span>
+        @Override
+        public void write(ByteBuffer buffer, Object o) {
+<span class="nc" id="L676">            ByteBuffer arg = (ByteBuffer) o;</span>
+<span class="nc" id="L677">            int pos = arg.position();</span>
+<span class="nc" id="L678">            buffer.putInt(arg.remaining());</span>
+<span class="nc" id="L679">            buffer.put(arg);</span>
+<span class="nc" id="L680">            arg.position(pos);</span>
+<span class="nc" id="L681">        }</span>
+
+        @Override
+        public Object read(ByteBuffer buffer) {
+<span class="nc" id="L685">            int size = buffer.getInt();</span>
+<span class="nc bnc" id="L686" title="All 2 branches missed.">            if (size &lt; 0)</span>
+<span class="nc" id="L687">                throw new SchemaException(&quot;Bytes size &quot; + size + &quot; cannot be negative&quot;);</span>
+<span class="nc bnc" id="L688" title="All 2 branches missed.">            if (size &gt; buffer.remaining())</span>
+<span class="nc" id="L689">                throw new SchemaException(&quot;Error reading bytes of size &quot; + size + &quot;, only &quot; + buffer.remaining() + &quot; bytes available&quot;);</span>
+
+<span class="nc" id="L691">            ByteBuffer val = buffer.slice();</span>
+<span class="nc" id="L692">            val.limit(size);</span>
+<span class="nc" id="L693">            buffer.position(buffer.position() + size);</span>
+<span class="nc" id="L694">            return val;</span>
+        }
+
+        @Override
+        public int sizeOf(Object o) {
+<span class="nc" id="L699">            ByteBuffer buffer = (ByteBuffer) o;</span>
+<span class="nc" id="L700">            return 4 + buffer.remaining();</span>
+        }
+
+        @Override
+        public String typeName() {
+<span class="nc" id="L705">            return &quot;BYTES&quot;;</span>
+        }
+
+        @Override
+        public ByteBuffer validate(Object item) {
+<span class="nc bnc" id="L710" title="All 2 branches missed.">            if (item instanceof ByteBuffer)</span>
+<span class="nc" id="L711">                return (ByteBuffer) item;</span>
+            else
+<span class="nc" id="L713">                throw new SchemaException(item + &quot; is not a java.nio.ByteBuffer.&quot;);</span>
+        }
+
+        @Override
+        public String documentation() {
+<span class="nc" id="L718">            return &quot;Represents a raw sequence of bytes. First the length N is given as an &quot; + INT32 +</span>
+                    &quot;. Then N bytes follow.&quot;;
+        }
+    };
+
+<span class="fc" id="L723">    public static final DocumentedType COMPACT_BYTES = new DocumentedType() {</span>
+        @Override
+        public void write(ByteBuffer buffer, Object o) {
+<span class="nc" id="L726">            ByteBuffer arg = (ByteBuffer) o;</span>
+<span class="nc" id="L727">            int pos = arg.position();</span>
+<span class="nc" id="L728">            ByteUtils.writeUnsignedVarint(arg.remaining() + 1, buffer);</span>
+<span class="nc" id="L729">            buffer.put(arg);</span>
+<span class="nc" id="L730">            arg.position(pos);</span>
+<span class="nc" id="L731">        }</span>
+
+        @Override
+        public Object read(ByteBuffer buffer) {
+<span class="nc" id="L735">            int size = ByteUtils.readUnsignedVarint(buffer) - 1;</span>
+<span class="nc bnc" id="L736" title="All 2 branches missed.">            if (size &lt; 0)</span>
+<span class="nc" id="L737">                throw new SchemaException(&quot;Bytes size &quot; + size + &quot; cannot be negative&quot;);</span>
+<span class="nc bnc" id="L738" title="All 2 branches missed.">            if (size &gt; buffer.remaining())</span>
+<span class="nc" id="L739">                throw new SchemaException(&quot;Error reading bytes of size &quot; + size + &quot;, only &quot; + buffer.remaining() + &quot; bytes available&quot;);</span>
+
+<span class="nc" id="L741">            ByteBuffer val = buffer.slice();</span>
+<span class="nc" id="L742">            val.limit(size);</span>
+<span class="nc" id="L743">            buffer.position(buffer.position() + size);</span>
+<span class="nc" id="L744">            return val;</span>
+        }
+
+        @Override
+        public int sizeOf(Object o) {
+<span class="nc" id="L749">            ByteBuffer buffer = (ByteBuffer) o;</span>
+<span class="nc" id="L750">            int remaining = buffer.remaining();</span>
+<span class="nc" id="L751">            return ByteUtils.sizeOfUnsignedVarint(remaining + 1) + remaining;</span>
+        }
+
+        @Override
+        public String typeName() {
+<span class="nc" id="L756">            return &quot;COMPACT_BYTES&quot;;</span>
+        }
+
+        @Override
+        public ByteBuffer validate(Object item) {
+<span class="nc bnc" id="L761" title="All 2 branches missed.">            if (item instanceof ByteBuffer)</span>
+<span class="nc" id="L762">                return (ByteBuffer) item;</span>
+            else
+<span class="nc" id="L764">                throw new SchemaException(item + &quot; is not a java.nio.ByteBuffer.&quot;);</span>
+        }
+
+        @Override
+        public String documentation() {
+<span class="nc" id="L769">            return &quot;Represents a raw sequence of bytes. First the length N+1 is given as an UNSIGNED_VARINT.&quot; +</span>
+                    &quot;Then N bytes follow.&quot;;
+        }
+    };
+
+<span class="fc" id="L774">    public static final DocumentedType NULLABLE_BYTES = new DocumentedType() {</span>
+        @Override
+        public boolean isNullable() {
+<span class="nc" id="L777">            return true;</span>
+        }
+
+        @Override
+        public void write(ByteBuffer buffer, Object o) {
+<span class="nc bnc" id="L782" title="All 2 branches missed.">            if (o == null) {</span>
+<span class="nc" id="L783">                buffer.putInt(-1);</span>
+<span class="nc" id="L784">                return;</span>
+            }
+
+<span class="nc" id="L787">            ByteBuffer arg = (ByteBuffer) o;</span>
+<span class="nc" id="L788">            int pos = arg.position();</span>
+<span class="nc" id="L789">            buffer.putInt(arg.remaining());</span>
+<span class="nc" id="L790">            buffer.put(arg);</span>
+<span class="nc" id="L791">            arg.position(pos);</span>
+<span class="nc" id="L792">        }</span>
+
+        @Override
+        public Object read(ByteBuffer buffer) {
+<span class="nc" id="L796">            int size = buffer.getInt();</span>
+<span class="nc bnc" id="L797" title="All 2 branches missed.">            if (size &lt; 0)</span>
+<span class="nc" id="L798">                return null;</span>
+<span class="nc bnc" id="L799" title="All 2 branches missed.">            if (size &gt; buffer.remaining())</span>
+<span class="nc" id="L800">                throw new SchemaException(&quot;Error reading bytes of size &quot; + size + &quot;, only &quot; + buffer.remaining() + &quot; bytes available&quot;);</span>
+
+<span class="nc" id="L802">            ByteBuffer val = buffer.slice();</span>
+<span class="nc" id="L803">            val.limit(size);</span>
+<span class="nc" id="L804">            buffer.position(buffer.position() + size);</span>
+<span class="nc" id="L805">            return val;</span>
+        }
+
+        @Override
+        public int sizeOf(Object o) {
+<span class="nc bnc" id="L810" title="All 2 branches missed.">            if (o == null)</span>
+<span class="nc" id="L811">                return 4;</span>
+
+<span class="nc" id="L813">            ByteBuffer buffer = (ByteBuffer) o;</span>
+<span class="nc" id="L814">            return 4 + buffer.remaining();</span>
+        }
+
+        @Override
+        public String typeName() {
+<span class="nc" id="L819">            return &quot;NULLABLE_BYTES&quot;;</span>
+        }
+
+        @Override
+        public ByteBuffer validate(Object item) {
+<span class="nc bnc" id="L824" title="All 2 branches missed.">            if (item == null)</span>
+<span class="nc" id="L825">                return null;</span>
+
+<span class="nc bnc" id="L827" title="All 2 branches missed.">            if (item instanceof ByteBuffer)</span>
+<span class="nc" id="L828">                return (ByteBuffer) item;</span>
+
+<span class="nc" id="L830">            throw new SchemaException(item + &quot; is not a java.nio.ByteBuffer.&quot;);</span>
+        }
+
+        @Override
+        public String documentation() {
+<span class="nc" id="L835">            return &quot;Represents a raw sequence of bytes or null. For non-null values, first the length N is given as an &quot; + INT32 +</span>
+                    &quot;. Then N bytes follow. A null value is encoded with length of -1 and there are no following bytes.&quot;;
+        }
+    };
+
+<span class="fc" id="L840">    public static final DocumentedType COMPACT_NULLABLE_BYTES = new DocumentedType() {</span>
+        @Override
+        public boolean isNullable() {
+<span class="nc" id="L843">            return true;</span>
+        }
+
+        @Override
+        public void write(ByteBuffer buffer, Object o) {
+<span class="nc bnc" id="L848" title="All 2 branches missed.">            if (o == null) {</span>
+<span class="nc" id="L849">                ByteUtils.writeUnsignedVarint(0, buffer);</span>
+            } else {
+<span class="nc" id="L851">                ByteBuffer arg = (ByteBuffer) o;</span>
+<span class="nc" id="L852">                int pos = arg.position();</span>
+<span class="nc" id="L853">                ByteUtils.writeUnsignedVarint(arg.remaining() + 1, buffer);</span>
+<span class="nc" id="L854">                buffer.put(arg);</span>
+<span class="nc" id="L855">                arg.position(pos);</span>
+            }
+<span class="nc" id="L857">        }</span>
+
+        @Override
+        public Object read(ByteBuffer buffer) {
+<span class="nc" id="L861">            int size = ByteUtils.readUnsignedVarint(buffer) - 1;</span>
+<span class="nc bnc" id="L862" title="All 2 branches missed.">            if (size &lt; 0)</span>
+<span class="nc" id="L863">                return null;</span>
+<span class="nc bnc" id="L864" title="All 2 branches missed.">            if (size &gt; buffer.remaining())</span>
+<span class="nc" id="L865">                throw new SchemaException(&quot;Error reading bytes of size &quot; + size + &quot;, only &quot; + buffer.remaining() + &quot; bytes available&quot;);</span>
+
+<span class="nc" id="L867">            ByteBuffer val = buffer.slice();</span>
+<span class="nc" id="L868">            val.limit(size);</span>
+<span class="nc" id="L869">            buffer.position(buffer.position() + size);</span>
+<span class="nc" id="L870">            return val;</span>
+        }
+
+        @Override
+        public int sizeOf(Object o) {
+<span class="nc bnc" id="L875" title="All 2 branches missed.">            if (o == null) {</span>
+<span class="nc" id="L876">                return 1;</span>
+            }
+<span class="nc" id="L878">            ByteBuffer buffer = (ByteBuffer) o;</span>
+<span class="nc" id="L879">            int remaining = buffer.remaining();</span>
+<span class="nc" id="L880">            return ByteUtils.sizeOfUnsignedVarint(remaining + 1) + remaining;</span>
+        }
+
+        @Override
+        public String typeName() {
+<span class="nc" id="L885">            return &quot;COMPACT_NULLABLE_BYTES&quot;;</span>
+        }
+
+        @Override
+        public ByteBuffer validate(Object item) {
+<span class="nc bnc" id="L890" title="All 2 branches missed.">            if (item == null)</span>
+<span class="nc" id="L891">                return null;</span>
+
+<span class="nc bnc" id="L893" title="All 2 branches missed.">            if (item instanceof ByteBuffer)</span>
+<span class="nc" id="L894">                return (ByteBuffer) item;</span>
+
+<span class="nc" id="L896">            throw new SchemaException(item + &quot; is not a java.nio.ByteBuffer.&quot;);</span>
+        }
+
+        @Override
+        public String documentation() {
+<span class="nc" id="L901">            return &quot;Represents a raw sequence of bytes. First the length N+1 is given as an UNSIGNED_VARINT.&quot; +</span>
+                    &quot;Then N bytes follow. A null object is represented with a length of 0.&quot;;
+        }
+    };
+
+<span class="fc" id="L906">    public static final DocumentedType COMPACT_RECORDS = new DocumentedType() {</span>
+        @Override
+        public boolean isNullable() {
+<span class="nc" id="L909">            return true;</span>
+        }
+
+        @Override
+        public void write(ByteBuffer buffer, Object o) {
+<span class="nc bnc" id="L914" title="All 2 branches missed.">            if (o == null) {</span>
+<span class="nc" id="L915">                COMPACT_NULLABLE_BYTES.write(buffer, null);</span>
+<span class="nc bnc" id="L916" title="All 2 branches missed.">            } else if (o instanceof MemoryRecords) {</span>
+<span class="nc" id="L917">                MemoryRecords records = (MemoryRecords) o;</span>
+<span class="nc" id="L918">                COMPACT_NULLABLE_BYTES.write(buffer, records.buffer().duplicate());</span>
+<span class="nc" id="L919">            } else {</span>
+<span class="nc" id="L920">                throw new IllegalArgumentException(&quot;Unexpected record type: &quot; + o.getClass());</span>
+            }
+<span class="nc" id="L922">        }</span>
+
+        @Override
+        public MemoryRecords read(ByteBuffer buffer) {
+<span class="nc" id="L926">            ByteBuffer recordsBuffer = (ByteBuffer) COMPACT_NULLABLE_BYTES.read(buffer);</span>
+<span class="nc bnc" id="L927" title="All 2 branches missed.">            if (recordsBuffer == null) {</span>
+<span class="nc" id="L928">                return null;</span>
+            } else {
+<span class="nc" id="L930">                return MemoryRecords.readableRecords(recordsBuffer);</span>
+            }
+        }
+
+        @Override
+        public int sizeOf(Object o) {
+<span class="nc bnc" id="L936" title="All 2 branches missed.">            if (o == null) {</span>
+<span class="nc" id="L937">                return 1;</span>
+            }
+
+<span class="nc" id="L940">            BaseRecords records = (BaseRecords) o;</span>
+<span class="nc" id="L941">            int recordsSize = records.sizeInBytes();</span>
+<span class="nc" id="L942">            return ByteUtils.sizeOfUnsignedVarint(recordsSize + 1) + recordsSize;</span>
+        }
+
+        @Override
+        public String typeName() {
+<span class="nc" id="L947">            return &quot;COMPACT_RECORDS&quot;;</span>
+        }
+
+        @Override
+        public BaseRecords validate(Object item) {
+<span class="nc bnc" id="L952" title="All 2 branches missed.">            if (item == null)</span>
+<span class="nc" id="L953">                return null;</span>
+
+<span class="nc bnc" id="L955" title="All 2 branches missed.">            if (item instanceof BaseRecords)</span>
+<span class="nc" id="L956">                return (BaseRecords) item;</span>
+
+<span class="nc" id="L958">            throw new SchemaException(item + &quot; is not an instance of &quot; + BaseRecords.class.getName());</span>
+        }
+
+        @Override
+        public String documentation() {
+<span class="nc" id="L963">            return &quot;Represents a sequence of Kafka records as &quot; + COMPACT_NULLABLE_BYTES + &quot;. &quot; +</span>
+                &quot;For a detailed description of records see &quot; +
+                &quot;&lt;a href=\&quot;/documentation/#messageformat\&quot;&gt;Message Sets&lt;/a&gt;.&quot;;
+        }
+    };
+
+<span class="fc" id="L969">    public static final DocumentedType RECORDS = new DocumentedType() {</span>
+        @Override
+        public boolean isNullable() {
+<span class="nc" id="L972">            return true;</span>
+        }
+
+        @Override
+        public void write(ByteBuffer buffer, Object o) {
+<span class="nc bnc" id="L977" title="All 2 branches missed.">            if (o == null) {</span>
+<span class="nc" id="L978">                NULLABLE_BYTES.write(buffer, null);</span>
+<span class="nc bnc" id="L979" title="All 2 branches missed.">            } else if (o instanceof MemoryRecords) {</span>
+<span class="nc" id="L980">                MemoryRecords records = (MemoryRecords) o;</span>
+<span class="nc" id="L981">                NULLABLE_BYTES.write(buffer, records.buffer().duplicate());</span>
+<span class="nc" id="L982">            } else {</span>
+<span class="nc" id="L983">                throw new IllegalArgumentException(&quot;Unexpected record type: &quot; + o.getClass());</span>
+            }
+<span class="nc" id="L985">        }</span>
+
+        @Override
+        public MemoryRecords read(ByteBuffer buffer) {
+<span class="nc" id="L989">            ByteBuffer recordsBuffer = (ByteBuffer) NULLABLE_BYTES.read(buffer);</span>
+<span class="nc bnc" id="L990" title="All 2 branches missed.">            if (recordsBuffer == null) {</span>
+<span class="nc" id="L991">                return null;</span>
+            } else {
+<span class="nc" id="L993">                return MemoryRecords.readableRecords(recordsBuffer);</span>
+            }
+        }
+
+        @Override
+        public int sizeOf(Object o) {
+<span class="nc bnc" id="L999" title="All 2 branches missed.">            if (o == null)</span>
+<span class="nc" id="L1000">                return 4;</span>
+
+<span class="nc" id="L1002">            BaseRecords records = (BaseRecords) o;</span>
+<span class="nc" id="L1003">            return 4 + records.sizeInBytes();</span>
+        }
+
+        @Override
+        public String typeName() {
+<span class="nc" id="L1008">            return &quot;RECORDS&quot;;</span>
+        }
+
+        @Override
+        public BaseRecords validate(Object item) {
+<span class="nc bnc" id="L1013" title="All 2 branches missed.">            if (item == null)</span>
+<span class="nc" id="L1014">                return null;</span>
+
+<span class="nc bnc" id="L1016" title="All 2 branches missed.">            if (item instanceof BaseRecords)</span>
+<span class="nc" id="L1017">                return (BaseRecords) item;</span>
+
+<span class="nc" id="L1019">            throw new SchemaException(item + &quot; is not an instance of &quot; + BaseRecords.class.getName());</span>
+        }
+
+        @Override
+        public String documentation() {
+<span class="nc" id="L1024">            return &quot;Represents a sequence of Kafka records as &quot; + NULLABLE_BYTES + &quot;. &quot; +</span>
+                    &quot;For a detailed description of records see &quot; +
+                    &quot;&lt;a href=\&quot;/documentation/#messageformat\&quot;&gt;Message Sets&lt;/a&gt;.&quot;;
+        }
+    };
+
+<span class="fc" id="L1030">    public static final DocumentedType VARINT = new DocumentedType() {</span>
+        @Override
+        public void write(ByteBuffer buffer, Object o) {
+<span class="nc" id="L1033">            ByteUtils.writeVarint((Integer) o, buffer);</span>
+<span class="nc" id="L1034">        }</span>
+
+        @Override
+        public Integer read(ByteBuffer buffer) {
+<span class="nc" id="L1038">            return ByteUtils.readVarint(buffer);</span>
+        }
+
+        @Override
+        public Integer validate(Object item) {
+<span class="nc bnc" id="L1043" title="All 2 branches missed.">            if (item instanceof Integer)</span>
+<span class="nc" id="L1044">                return (Integer) item;</span>
+<span class="nc" id="L1045">            throw new SchemaException(item + &quot; is not an integer&quot;);</span>
+        }
+
+        public String typeName() {
+<span class="nc" id="L1049">            return &quot;VARINT&quot;;</span>
+        }
+
+        @Override
+        public int sizeOf(Object o) {
+<span class="nc" id="L1054">            return ByteUtils.sizeOfVarint((Integer) o);</span>
+        }
+
+        @Override
+        public String documentation() {
+<span class="nc" id="L1059">            return &quot;Represents an integer between -2&lt;sup&gt;31&lt;/sup&gt; and 2&lt;sup&gt;31&lt;/sup&gt;-1 inclusive. &quot; +</span>
+                    &quot;Encoding follows the variable-length zig-zag encoding from &quot; +
+                    &quot; &lt;a href=\&quot;http://code.google.com/apis/protocolbuffers/docs/encoding.html\&quot;&gt; Google Protocol Buffers&lt;/a&gt;.&quot;;
+        }
+    };
+
+<span class="fc" id="L1065">    public static final DocumentedType VARLONG = new DocumentedType() {</span>
+        @Override
+        public void write(ByteBuffer buffer, Object o) {
+<span class="nc" id="L1068">            ByteUtils.writeVarlong((Long) o, buffer);</span>
+<span class="nc" id="L1069">        }</span>
+
+        @Override
+        public Long read(ByteBuffer buffer) {
+<span class="nc" id="L1073">            return ByteUtils.readVarlong(buffer);</span>
+        }
+
+        @Override
+        public Long validate(Object item) {
+<span class="nc bnc" id="L1078" title="All 2 branches missed.">            if (item instanceof Long)</span>
+<span class="nc" id="L1079">                return (Long) item;</span>
+<span class="nc" id="L1080">            throw new SchemaException(item + &quot; is not a long&quot;);</span>
+        }
+
+        public String typeName() {
+<span class="nc" id="L1084">            return &quot;VARLONG&quot;;</span>
+        }
+
+        @Override
+        public int sizeOf(Object o) {
+<span class="nc" id="L1089">            return ByteUtils.sizeOfVarlong((Long) o);</span>
+        }
+
+        @Override
+        public String documentation() {
+<span class="nc" id="L1094">            return &quot;Represents an integer between -2&lt;sup&gt;63&lt;/sup&gt; and 2&lt;sup&gt;63&lt;/sup&gt;-1 inclusive. &quot; +</span>
+                    &quot;Encoding follows the variable-length zig-zag encoding from &quot; +
+                    &quot; &lt;a href=\&quot;http://code.google.com/apis/protocolbuffers/docs/encoding.html\&quot;&gt; Google Protocol Buffers&lt;/a&gt;.&quot;;
+        }
+    };
+
+    private static String toHtml() {
+<span class="nc" id="L1101">        DocumentedType[] types = {</span>
+            BOOLEAN, INT8, INT16, INT32, INT64,
+            UNSIGNED_INT32, VARINT, VARLONG, UUID, FLOAT64,
+            STRING, COMPACT_STRING, NULLABLE_STRING, COMPACT_NULLABLE_STRING,
+            BYTES, COMPACT_BYTES, NULLABLE_BYTES, COMPACT_NULLABLE_BYTES,
+            RECORDS, new ArrayOf(STRING), new CompactArrayOf(COMPACT_STRING)};
+<span class="nc" id="L1107">        final StringBuilder b = new StringBuilder();</span>
+<span class="nc" id="L1108">        b.append(&quot;&lt;table class=\&quot;data-table\&quot;&gt;&lt;tbody&gt;\n&quot;);</span>
+<span class="nc" id="L1109">        b.append(&quot;&lt;tr&gt;&quot;);</span>
+<span class="nc" id="L1110">        b.append(&quot;&lt;th&gt;Type&lt;/th&gt;\n&quot;);</span>
+<span class="nc" id="L1111">        b.append(&quot;&lt;th&gt;Description&lt;/th&gt;\n&quot;);</span>
+<span class="nc" id="L1112">        b.append(&quot;&lt;/tr&gt;\n&quot;);</span>
+<span class="nc bnc" id="L1113" title="All 2 branches missed.">        for (DocumentedType type : types) {</span>
+<span class="nc" id="L1114">            b.append(&quot;&lt;tr&gt;&quot;);</span>
+<span class="nc" id="L1115">            b.append(&quot;&lt;td&gt;&quot;);</span>
+<span class="nc" id="L1116">            b.append(type.typeName());</span>
+<span class="nc" id="L1117">            b.append(&quot;&lt;/td&gt;&quot;);</span>
+<span class="nc" id="L1118">            b.append(&quot;&lt;td&gt;&quot;);</span>
+<span class="nc" id="L1119">            b.append(type.documentation());</span>
+<span class="nc" id="L1120">            b.append(&quot;&lt;/td&gt;&quot;);</span>
+<span class="nc" id="L1121">            b.append(&quot;&lt;/tr&gt;\n&quot;);</span>
+        }
+<span class="nc" id="L1123">        b.append(&quot;&lt;/table&gt;\n&quot;);</span>
+<span class="nc" id="L1124">        return b.toString();</span>
+    }
+
+    public static void main(String[] args) {
+<span class="nc" id="L1128">        System.out.println(toHtml());</span>
+<span class="nc" id="L1129">    }</span>
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

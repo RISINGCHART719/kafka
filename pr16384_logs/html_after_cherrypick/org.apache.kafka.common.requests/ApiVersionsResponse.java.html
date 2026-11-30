@@ -1,0 +1,275 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>ApiVersionsResponse.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common.requests</a> &gt; <span class="el_source">ApiVersionsResponse.java</span></div><h1>ApiVersionsResponse.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.common.requests;
+
+import org.apache.kafka.common.feature.Features;
+import org.apache.kafka.common.feature.FinalizedVersionRange;
+import org.apache.kafka.common.feature.SupportedVersionRange;
+import org.apache.kafka.common.message.ApiMessageType;
+import org.apache.kafka.common.message.ApiVersionsResponseData;
+import org.apache.kafka.common.message.ApiVersionsResponseData.ApiVersion;
+import org.apache.kafka.common.message.ApiVersionsResponseData.ApiVersionCollection;
+import org.apache.kafka.common.message.ApiVersionsResponseData.FinalizedFeatureKey;
+import org.apache.kafka.common.message.ApiVersionsResponseData.FinalizedFeatureKeyCollection;
+import org.apache.kafka.common.message.ApiVersionsResponseData.SupportedFeatureKey;
+import org.apache.kafka.common.message.ApiVersionsResponseData.SupportedFeatureKeyCollection;
+import org.apache.kafka.common.protocol.ApiKeys;
+import org.apache.kafka.common.protocol.ByteBufferAccessor;
+import org.apache.kafka.common.protocol.Errors;
+import org.apache.kafka.common.record.RecordVersion;
+
+import java.nio.ByteBuffer;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+
+/**
+ * Possible error codes:
+ * - {@link Errors#UNSUPPORTED_VERSION}
+ * - {@link Errors#INVALID_REQUEST}
+ */
+public class ApiVersionsResponse extends AbstractResponse {
+
+    public static final long UNKNOWN_FINALIZED_FEATURES_EPOCH = -1L;
+
+    private final ApiVersionsResponseData data;
+
+    public ApiVersionsResponse(ApiVersionsResponseData data) {
+<span class="fc" id="L52">        super(ApiKeys.API_VERSIONS);</span>
+<span class="fc" id="L53">        this.data = data;</span>
+<span class="fc" id="L54">    }</span>
+
+    @Override
+    public ApiVersionsResponseData data() {
+<span class="fc" id="L58">        return data;</span>
+    }
+
+    public ApiVersion apiVersion(short apiKey) {
+<span class="fc" id="L62">        return data.apiKeys().find(apiKey);</span>
+    }
+
+    @Override
+    public Map&lt;Errors, Integer&gt; errorCounts() {
+<span class="nc" id="L67">        return errorCounts(Errors.forCode(this.data.errorCode()));</span>
+    }
+
+    @Override
+    public int throttleTimeMs() {
+<span class="nc" id="L72">        return this.data.throttleTimeMs();</span>
+    }
+
+    @Override
+    public boolean shouldClientThrottle(short version) {
+<span class="nc bnc" id="L77" title="All 2 branches missed.">        return version &gt;= 2;</span>
+    }
+
+    public static ApiVersionsResponse parse(ByteBuffer buffer, short version) {
+        // Fallback to version 0 for ApiVersions response. If a client sends an ApiVersionsRequest
+        // using a version higher than that supported by the broker, a version 0 response is sent
+        // to the client indicating UNSUPPORTED_VERSION. When the client receives the response, it
+        // falls back while parsing it which means that the version received by this
+        // method is not necessarily the real one. It may be version 0 as well.
+<span class="fc" id="L86">        int prev = buffer.position();</span>
+        try {
+<span class="fc" id="L88">            return new ApiVersionsResponse(new ApiVersionsResponseData(new ByteBufferAccessor(buffer), version));</span>
+<span class="nc" id="L89">        } catch (RuntimeException e) {</span>
+<span class="nc" id="L90">            buffer.position(prev);</span>
+<span class="nc bnc" id="L91" title="All 2 branches missed.">            if (version != 0)</span>
+<span class="nc" id="L92">                return new ApiVersionsResponse(new ApiVersionsResponseData(new ByteBufferAccessor(buffer), (short) 0));</span>
+            else
+<span class="nc" id="L94">                throw e;</span>
+        }
+    }
+
+    public static ApiVersionsResponse defaultApiVersionsResponse(
+        ApiMessageType.ListenerType listenerType
+    ) {
+<span class="fc" id="L101">        return defaultApiVersionsResponse(0, listenerType);</span>
+    }
+
+    public static ApiVersionsResponse defaultApiVersionsResponse(
+        int throttleTimeMs,
+        ApiMessageType.ListenerType listenerType
+    ) {
+<span class="fc" id="L108">        return createApiVersionsResponse(throttleTimeMs, filterApis(RecordVersion.current(), listenerType));</span>
+    }
+
+    public static ApiVersionsResponse createApiVersionsResponse(
+        int throttleTimeMs,
+        ApiVersionCollection apiVersions
+    ) {
+<span class="fc" id="L115">        return createApiVersionsResponse(</span>
+            throttleTimeMs,
+            apiVersions,
+<span class="fc" id="L118">            Features.emptySupportedFeatures(),</span>
+<span class="fc" id="L119">            Features.emptyFinalizedFeatures(),</span>
+            UNKNOWN_FINALIZED_FEATURES_EPOCH
+        );
+    }
+
+    public static ApiVersionsResponse createApiVersionsResponse(
+        int throttleTimeMs,
+        ApiVersionCollection apiVersions,
+        Features&lt;SupportedVersionRange&gt; latestSupportedFeatures,
+        Features&lt;FinalizedVersionRange&gt; finalizedFeatures,
+        long finalizedFeaturesEpoch
+    ) {
+<span class="fc" id="L131">        return new ApiVersionsResponse(</span>
+<span class="fc" id="L132">            createApiVersionsResponseData(</span>
+                throttleTimeMs,
+                Errors.NONE,
+                apiVersions,
+                latestSupportedFeatures,
+                finalizedFeatures,
+                finalizedFeaturesEpoch
+            )
+        );
+    }
+
+    public static ApiVersionCollection filterApis(
+        RecordVersion minRecordVersion,
+        ApiMessageType.ListenerType listenerType
+    ) {
+<span class="fc" id="L147">        ApiVersionCollection apiKeys = new ApiVersionCollection();</span>
+<span class="fc bfc" id="L148" title="All 2 branches covered.">        for (ApiKeys apiKey : ApiKeys.apisForListener(listenerType)) {</span>
+<span class="pc bpc" id="L149" title="1 of 2 branches missed.">            if (apiKey.minRequiredInterBrokerMagic &lt;= minRecordVersion.value) {</span>
+<span class="fc" id="L150">                apiKeys.add(ApiVersionsResponse.toApiVersion(apiKey));</span>
+            }
+<span class="fc" id="L152">        }</span>
+<span class="fc" id="L153">        return apiKeys;</span>
+    }
+
+    public static ApiVersionCollection collectApis(Set&lt;ApiKeys&gt; apiKeys) {
+<span class="nc" id="L157">        ApiVersionCollection res = new ApiVersionCollection();</span>
+<span class="nc bnc" id="L158" title="All 2 branches missed.">        for (ApiKeys apiKey : apiKeys) {</span>
+<span class="nc" id="L159">            res.add(ApiVersionsResponse.toApiVersion(apiKey));</span>
+<span class="nc" id="L160">        }</span>
+<span class="nc" id="L161">        return res;</span>
+    }
+
+    /**
+     * Find the common range of supported API versions between the locally
+     * known range and that of another set.
+     *
+     * @param listenerType the listener type which constrains the set of exposed APIs
+     * @param minRecordVersion min inter broker magic
+     * @param activeControllerApiVersions controller ApiVersions
+     * @return commonly agreed ApiVersion collection
+     */
+    public static ApiVersionCollection intersectForwardableApis(
+        final ApiMessageType.ListenerType listenerType,
+        final RecordVersion minRecordVersion,
+        final Map&lt;ApiKeys, ApiVersion&gt; activeControllerApiVersions
+    ) {
+<span class="nc" id="L178">        ApiVersionCollection apiKeys = new ApiVersionCollection();</span>
+<span class="nc bnc" id="L179" title="All 2 branches missed.">        for (ApiKeys apiKey : ApiKeys.apisForListener(listenerType)) {</span>
+<span class="nc bnc" id="L180" title="All 2 branches missed.">            if (apiKey.minRequiredInterBrokerMagic &lt;= minRecordVersion.value) {</span>
+<span class="nc" id="L181">                ApiVersion brokerApiVersion = toApiVersion(apiKey);</span>
+
+                final ApiVersion finalApiVersion;
+<span class="nc bnc" id="L184" title="All 2 branches missed.">                if (!apiKey.forwardable) {</span>
+<span class="nc" id="L185">                    finalApiVersion = brokerApiVersion;</span>
+                } else {
+<span class="nc" id="L187">                    Optional&lt;ApiVersion&gt; intersectVersion = intersect(brokerApiVersion,</span>
+<span class="nc" id="L188">                        activeControllerApiVersions.getOrDefault(apiKey, null));</span>
+<span class="nc bnc" id="L189" title="All 2 branches missed.">                    if (intersectVersion.isPresent()) {</span>
+<span class="nc" id="L190">                        finalApiVersion = intersectVersion.get();</span>
+                    } else {
+                        // Controller doesn't support this API key, or there is no intersection.
+                        continue;
+                    }
+                }
+
+<span class="nc" id="L197">                apiKeys.add(finalApiVersion.duplicate());</span>
+            }
+<span class="nc" id="L199">        }</span>
+<span class="nc" id="L200">        return apiKeys;</span>
+    }
+
+    private static ApiVersionsResponseData createApiVersionsResponseData(
+        final int throttleTimeMs,
+        final Errors error,
+        final ApiVersionCollection apiKeys,
+        final Features&lt;SupportedVersionRange&gt; latestSupportedFeatures,
+        final Features&lt;FinalizedVersionRange&gt; finalizedFeatures,
+        final long finalizedFeaturesEpoch
+    ) {
+<span class="fc" id="L211">        final ApiVersionsResponseData data = new ApiVersionsResponseData();</span>
+<span class="fc" id="L212">        data.setThrottleTimeMs(throttleTimeMs);</span>
+<span class="fc" id="L213">        data.setErrorCode(error.code());</span>
+<span class="fc" id="L214">        data.setApiKeys(apiKeys);</span>
+<span class="fc" id="L215">        data.setSupportedFeatures(createSupportedFeatureKeys(latestSupportedFeatures));</span>
+<span class="fc" id="L216">        data.setFinalizedFeatures(createFinalizedFeatureKeys(finalizedFeatures));</span>
+<span class="fc" id="L217">        data.setFinalizedFeaturesEpoch(finalizedFeaturesEpoch);</span>
+
+<span class="fc" id="L219">        return data;</span>
+    }
+
+    private static SupportedFeatureKeyCollection createSupportedFeatureKeys(
+        Features&lt;SupportedVersionRange&gt; latestSupportedFeatures) {
+<span class="fc" id="L224">        SupportedFeatureKeyCollection converted = new SupportedFeatureKeyCollection();</span>
+<span class="pc bpc" id="L225" title="1 of 2 branches missed.">        for (Map.Entry&lt;String, SupportedVersionRange&gt; feature : latestSupportedFeatures.features().entrySet()) {</span>
+<span class="nc" id="L226">            final SupportedFeatureKey key = new SupportedFeatureKey();</span>
+<span class="nc" id="L227">            final SupportedVersionRange versionRange = feature.getValue();</span>
+<span class="nc" id="L228">            key.setName(feature.getKey());</span>
+<span class="nc" id="L229">            key.setMinVersion(versionRange.min());</span>
+<span class="nc" id="L230">            key.setMaxVersion(versionRange.max());</span>
+<span class="nc" id="L231">            converted.add(key);</span>
+<span class="nc" id="L232">        }</span>
+
+<span class="fc" id="L234">        return converted;</span>
+    }
+
+    private static FinalizedFeatureKeyCollection createFinalizedFeatureKeys(
+        Features&lt;FinalizedVersionRange&gt; finalizedFeatures) {
+<span class="fc" id="L239">        FinalizedFeatureKeyCollection converted = new FinalizedFeatureKeyCollection();</span>
+<span class="pc bpc" id="L240" title="1 of 2 branches missed.">        for (Map.Entry&lt;String, FinalizedVersionRange&gt; feature : finalizedFeatures.features().entrySet()) {</span>
+<span class="nc" id="L241">            final FinalizedFeatureKey key = new FinalizedFeatureKey();</span>
+<span class="nc" id="L242">            final FinalizedVersionRange versionLevelRange = feature.getValue();</span>
+<span class="nc" id="L243">            key.setName(feature.getKey());</span>
+<span class="nc" id="L244">            key.setMinVersionLevel(versionLevelRange.min());</span>
+<span class="nc" id="L245">            key.setMaxVersionLevel(versionLevelRange.max());</span>
+<span class="nc" id="L246">            converted.add(key);</span>
+<span class="nc" id="L247">        }</span>
+
+<span class="fc" id="L249">        return converted;</span>
+    }
+
+    public static Optional&lt;ApiVersion&gt; intersect(ApiVersion thisVersion,
+                                                 ApiVersion other) {
+<span class="nc bnc" id="L254" title="All 4 branches missed.">        if (thisVersion == null || other == null) return Optional.empty();</span>
+<span class="nc bnc" id="L255" title="All 2 branches missed.">        if (thisVersion.apiKey() != other.apiKey())</span>
+<span class="nc" id="L256">            throw new IllegalArgumentException(&quot;thisVersion.apiKey: &quot; + thisVersion.apiKey()</span>
+<span class="nc" id="L257">                + &quot; must be equal to other.apiKey: &quot; + other.apiKey());</span>
+<span class="nc" id="L258">        short minVersion = (short) Math.max(thisVersion.minVersion(), other.minVersion());</span>
+<span class="nc" id="L259">        short maxVersion = (short) Math.min(thisVersion.maxVersion(), other.maxVersion());</span>
+<span class="nc bnc" id="L260" title="All 2 branches missed.">        return minVersion &gt; maxVersion</span>
+<span class="nc" id="L261">                ? Optional.empty()</span>
+<span class="nc" id="L262">                : Optional.of(new ApiVersion()</span>
+<span class="nc" id="L263">                    .setApiKey(thisVersion.apiKey())</span>
+<span class="nc" id="L264">                    .setMinVersion(minVersion)</span>
+<span class="nc" id="L265">                    .setMaxVersion(maxVersion));</span>
+    }
+
+    public static ApiVersion toApiVersion(ApiKeys apiKey) {
+<span class="fc" id="L269">        return new ApiVersion()</span>
+<span class="fc" id="L270">            .setApiKey(apiKey.id)</span>
+<span class="fc" id="L271">            .setMinVersion(apiKey.oldestVersion())</span>
+<span class="fc" id="L272">            .setMaxVersion(apiKey.latestVersion());</span>
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

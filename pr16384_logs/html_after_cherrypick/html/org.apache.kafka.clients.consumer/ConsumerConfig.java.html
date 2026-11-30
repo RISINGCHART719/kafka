@@ -1,0 +1,717 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>ConsumerConfig.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.clients.consumer</a> &gt; <span class="el_source">ConsumerConfig.java</span></div><h1>ConsumerConfig.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.clients.consumer;
+
+import org.apache.kafka.clients.ClientDnsLookup;
+import org.apache.kafka.clients.CommonClientConfigs;
+import org.apache.kafka.clients.LeastLoadedNodeAlgorithm;
+import org.apache.kafka.common.IsolationLevel;
+import org.apache.kafka.common.config.AbstractConfig;
+import org.apache.kafka.common.config.ConfigDef;
+import org.apache.kafka.common.config.ConfigDef.Importance;
+import org.apache.kafka.common.config.ConfigDef.Type;
+import org.apache.kafka.common.config.EnumValueValidator;
+import org.apache.kafka.common.config.SecurityConfig;
+import org.apache.kafka.common.errors.InvalidConfigurationException;
+import org.apache.kafka.common.metrics.Sensor;
+import org.apache.kafka.common.requests.JoinGroupRequest;
+import org.apache.kafka.common.serialization.Deserializer;
+
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Properties;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import static org.apache.kafka.clients.consumer.CooperativeStickyAssignor.COOPERATIVE_STICKY_ASSIGNOR_NAME;
+import static org.apache.kafka.clients.consumer.RangeAssignor.RANGE_ASSIGNOR_NAME;
+import static org.apache.kafka.clients.consumer.RoundRobinAssignor.ROUNDROBIN_ASSIGNOR_NAME;
+import static org.apache.kafka.clients.consumer.StickyAssignor.STICKY_ASSIGNOR_NAME;
+import static org.apache.kafka.common.config.ConfigDef.Range.atLeast;
+import static org.apache.kafka.common.config.ConfigDef.ValidString.in;
+
+/**
+ * The consumer configuration keys
+ */
+public class ConsumerConfig extends AbstractConfig {
+    private static final ConfigDef CONFIG;
+
+    // a list contains all the assignor names that only assign subscribed topics to consumer. Should be updated when new assignor added.
+    // This is to help optimize ConsumerCoordinator#performAssignment method
+<span class="fc" id="L60">    public static final List&lt;String&gt; ASSIGN_FROM_SUBSCRIBED_ASSIGNORS =</span>
+<span class="fc" id="L61">        Collections.unmodifiableList(Arrays.asList(</span>
+            RANGE_ASSIGNOR_NAME,
+            ROUNDROBIN_ASSIGNOR_NAME,
+            STICKY_ASSIGNOR_NAME,
+            COOPERATIVE_STICKY_ASSIGNOR_NAME
+        ));
+
+    /*
+     * NOTE: DO NOT CHANGE EITHER CONFIG STRINGS OR THEIR JAVA VARIABLE NAMES AS
+     * THESE ARE PART OF THE PUBLIC API AND CHANGE WILL BREAK USER CODE.
+     */
+
+    /**
+     * &lt;code&gt;group.id&lt;/code&gt;
+     */
+    public static final String GROUP_ID_CONFIG = CommonClientConfigs.GROUP_ID_CONFIG;
+    private static final String GROUP_ID_DOC = CommonClientConfigs.GROUP_ID_DOC;
+
+    /**
+     * &lt;code&gt;group.instance.id&lt;/code&gt;
+     */
+    public static final String GROUP_INSTANCE_ID_CONFIG = CommonClientConfigs.GROUP_INSTANCE_ID_CONFIG;
+    private static final String GROUP_INSTANCE_ID_DOC = CommonClientConfigs.GROUP_INSTANCE_ID_DOC;
+
+    /** &lt;code&gt;max.poll.records&lt;/code&gt; */
+    public static final String MAX_POLL_RECORDS_CONFIG = &quot;max.poll.records&quot;;
+    private static final String MAX_POLL_RECORDS_DOC = &quot;The maximum number of records returned in a single call to poll().&quot;
+        + &quot; Note, that &lt;code&gt;&quot; + MAX_POLL_RECORDS_CONFIG + &quot;&lt;/code&gt; does not impact the underlying fetching behavior.&quot;
+        + &quot; The consumer will cache the records from each fetch request and returns them incrementally from each poll.&quot;;
+
+    /** &lt;code&gt;max.poll.interval.ms&lt;/code&gt; */
+    public static final String MAX_POLL_INTERVAL_MS_CONFIG = CommonClientConfigs.MAX_POLL_INTERVAL_MS_CONFIG;
+    private static final String MAX_POLL_INTERVAL_MS_DOC = CommonClientConfigs.MAX_POLL_INTERVAL_MS_DOC;
+    /**
+     * &lt;code&gt;session.timeout.ms&lt;/code&gt;
+     */
+    public static final String SESSION_TIMEOUT_MS_CONFIG = CommonClientConfigs.SESSION_TIMEOUT_MS_CONFIG;
+    private static final String SESSION_TIMEOUT_MS_DOC = CommonClientConfigs.SESSION_TIMEOUT_MS_DOC;
+
+    /**
+     * &lt;code&gt;heartbeat.interval.ms&lt;/code&gt;
+     */
+    public static final String HEARTBEAT_INTERVAL_MS_CONFIG = CommonClientConfigs.HEARTBEAT_INTERVAL_MS_CONFIG;
+    private static final String HEARTBEAT_INTERVAL_MS_DOC = CommonClientConfigs.HEARTBEAT_INTERVAL_MS_DOC;
+
+    /**
+     * &lt;code&gt;bootstrap.servers&lt;/code&gt;
+     */
+    public static final String BOOTSTRAP_SERVERS_CONFIG = CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG;
+
+    /** &lt;code&gt;client.dns.lookup&lt;/code&gt; */
+    public static final String CLIENT_DNS_LOOKUP_CONFIG = CommonClientConfigs.CLIENT_DNS_LOOKUP_CONFIG;
+
+    /**
+     * &lt;code&gt;enable.auto.commit&lt;/code&gt;
+     */
+    public static final String ENABLE_AUTO_COMMIT_CONFIG = &quot;enable.auto.commit&quot;;
+    private static final String ENABLE_AUTO_COMMIT_DOC = &quot;If true the consumer's offset will be periodically committed in the background.&quot;;
+
+    /**
+     * &lt;code&gt;auto.commit.interval.ms&lt;/code&gt;
+     */
+    public static final String AUTO_COMMIT_INTERVAL_MS_CONFIG = &quot;auto.commit.interval.ms&quot;;
+    private static final String AUTO_COMMIT_INTERVAL_MS_DOC = &quot;The frequency in milliseconds that the consumer offsets are auto-committed to Kafka if &lt;code&gt;enable.auto.commit&lt;/code&gt; is set to &lt;code&gt;true&lt;/code&gt;.&quot;;
+
+    /**
+     * &lt;code&gt;partition.assignment.strategy&lt;/code&gt;
+     */
+    public static final String PARTITION_ASSIGNMENT_STRATEGY_CONFIG = &quot;partition.assignment.strategy&quot;;
+    private static final String PARTITION_ASSIGNMENT_STRATEGY_DOC = &quot;A list of class names or class types, &quot; +
+        &quot;ordered by preference, of supported partition assignment strategies that the client will use to distribute &quot; +
+        &quot;partition ownership amongst consumer instances when group management is used. Available options are:&quot; +
+        &quot;&lt;ul&gt;&quot; +
+        &quot;&lt;li&gt;&lt;code&gt;org.apache.kafka.clients.consumer.RangeAssignor&lt;/code&gt;: Assigns partitions on a per-topic basis.&lt;/li&gt;&quot; +
+        &quot;&lt;li&gt;&lt;code&gt;org.apache.kafka.clients.consumer.RoundRobinAssignor&lt;/code&gt;: Assigns partitions to consumers in a round-robin fashion.&lt;/li&gt;&quot; +
+        &quot;&lt;li&gt;&lt;code&gt;org.apache.kafka.clients.consumer.StickyAssignor&lt;/code&gt;: Guarantees an assignment that is &quot; +
+        &quot;maximally balanced while preserving as many existing partition assignments as possible.&lt;/li&gt;&quot; +
+        &quot;&lt;li&gt;&lt;code&gt;org.apache.kafka.clients.consumer.CooperativeStickyAssignor&lt;/code&gt;: Follows the same StickyAssignor &quot; +
+        &quot;logic, but allows for cooperative rebalancing.&lt;/li&gt;&quot; +
+        &quot;&lt;/ul&gt;&quot; +
+        &quot;&lt;p&gt;The default assignor is [RangeAssignor, CooperativeStickyAssignor], which will use the RangeAssignor by default, &quot; +
+        &quot;but allows upgrading to the CooperativeStickyAssignor with just a single rolling bounce that removes the RangeAssignor from the list.&lt;/p&gt;&quot; +
+        &quot;&lt;p&gt;Implementing the &lt;code&gt;org.apache.kafka.clients.consumer.ConsumerPartitionAssignor&lt;/code&gt; &quot; +
+        &quot;interface allows you to plug in a custom assignment strategy.&lt;/p&gt;&quot;;
+
+    /**
+     * &lt;code&gt;auto.offset.reset&lt;/code&gt;
+     */
+    public static final String AUTO_OFFSET_RESET_CONFIG = &quot;auto.offset.reset&quot;;
+    public static final String AUTO_OFFSET_RESET_DOC = &quot;What to do when there is no initial offset in Kafka or if the current offset does not exist any more on the server (e.g. because that data has been deleted): &lt;ul&gt;&lt;li&gt;earliest: automatically reset the offset to the earliest offset&lt;li&gt;latest: automatically reset the offset to the latest offset&lt;/li&gt;&lt;li&gt;liclosest: uses 'earliest' reset strategy when there is no committed offset or when fetched offset is smaller than Log Start Offset (LSO) and uses 'latest' reset strategy when the fetched offset is greater than Log End Offset (LEO)&lt;/li&gt;&lt;li&gt;none: throw exception to the caller if no previous offset is found for the consumer's group&lt;/li&gt;&lt;&lt;li&gt;anything else: throw exception to the caller.&lt;/li&gt;&lt;/ul&gt;&quot;;
+
+    /**
+     * &lt;code&gt;fetch.min.bytes&lt;/code&gt;
+     */
+    public static final String FETCH_MIN_BYTES_CONFIG = &quot;fetch.min.bytes&quot;;
+    private static final String FETCH_MIN_BYTES_DOC = &quot;The minimum amount of data the server should return for a fetch request. If insufficient data is available the request will wait for that much data to accumulate before answering the request. The default setting of 1 byte means that fetch requests are answered as soon as a single byte of data is available or the fetch request times out waiting for data to arrive. Setting this to something greater than 1 will cause the server to wait for larger amounts of data to accumulate which can improve server throughput a bit at the cost of some additional latency.&quot;;
+
+    /**
+     * &lt;code&gt;fetch.max.bytes&lt;/code&gt;
+     */
+    public static final String FETCH_MAX_BYTES_CONFIG = &quot;fetch.max.bytes&quot;;
+    private static final String FETCH_MAX_BYTES_DOC = &quot;The maximum amount of data the server should return for a fetch request. &quot; +
+            &quot;Records are fetched in batches by the consumer, and if the first record batch in the first non-empty partition of the fetch is larger than &quot; +
+            &quot;this value, the record batch will still be returned to ensure that the consumer can make progress. As such, this is not a absolute maximum. &quot; +
+            &quot;The maximum record batch size accepted by the broker is defined via &lt;code&gt;message.max.bytes&lt;/code&gt; (broker config) or &quot; +
+            &quot;&lt;code&gt;max.message.bytes&lt;/code&gt; (topic config). Note that the consumer performs multiple fetches in parallel.&quot;;
+    public static final int DEFAULT_FETCH_MAX_BYTES = 50 * 1024 * 1024;
+
+    /**
+     * &lt;code&gt;fetch.max.wait.ms&lt;/code&gt;
+     */
+    public static final String FETCH_MAX_WAIT_MS_CONFIG = &quot;fetch.max.wait.ms&quot;;
+    private static final String FETCH_MAX_WAIT_MS_DOC = &quot;The maximum amount of time the server will block before answering the fetch request if there isn't sufficient data to immediately satisfy the requirement given by fetch.min.bytes.&quot;;
+
+    /** &lt;code&gt;metadata.max.age.ms&lt;/code&gt; */
+    public static final String METADATA_MAX_AGE_CONFIG = CommonClientConfigs.METADATA_MAX_AGE_CONFIG;
+
+    /**
+     * &lt;code&gt;max.partition.fetch.bytes&lt;/code&gt;
+     */
+    public static final String MAX_PARTITION_FETCH_BYTES_CONFIG = &quot;max.partition.fetch.bytes&quot;;
+    private static final String MAX_PARTITION_FETCH_BYTES_DOC = &quot;The maximum amount of data per-partition the server &quot; +
+            &quot;will return. Records are fetched in batches by the consumer. If the first record batch in the first non-empty &quot; +
+            &quot;partition of the fetch is larger than this limit, the &quot; +
+            &quot;batch will still be returned to ensure that the consumer can make progress. The maximum record batch size &quot; +
+            &quot;accepted by the broker is defined via &lt;code&gt;message.max.bytes&lt;/code&gt; (broker config) or &quot; +
+            &quot;&lt;code&gt;max.message.bytes&lt;/code&gt; (topic config). See &quot; + FETCH_MAX_BYTES_CONFIG + &quot; for limiting the consumer request size.&quot;;
+    public static final int DEFAULT_MAX_PARTITION_FETCH_BYTES = 1 * 1024 * 1024;
+
+    /** &lt;code&gt;send.buffer.bytes&lt;/code&gt; */
+    public static final String SEND_BUFFER_CONFIG = CommonClientConfigs.SEND_BUFFER_CONFIG;
+
+    /** &lt;code&gt;receive.buffer.bytes&lt;/code&gt; */
+    public static final String RECEIVE_BUFFER_CONFIG = CommonClientConfigs.RECEIVE_BUFFER_CONFIG;
+
+    /**
+     * &lt;code&gt;client.id&lt;/code&gt;
+     */
+    public static final String CLIENT_ID_CONFIG = CommonClientConfigs.CLIENT_ID_CONFIG;
+
+    /**
+     * &lt;code&gt;li.client.software.name.and.commit&lt;/code&gt;
+     * */
+    public static final String LI_CLIENT_SOFTWARE_NAME_AND_COMMIT_CONFIG = CommonClientConfigs.LI_CLIENT_SOFTWARE_NAME_AND_COMMIT_CONFIG;
+
+    /**
+     * &lt;code&gt;client.rack&lt;/code&gt;
+     */
+    public static final String CLIENT_RACK_CONFIG = CommonClientConfigs.CLIENT_RACK_CONFIG;
+
+    /**
+     * &lt;code&gt;reconnect.backoff.ms&lt;/code&gt;
+     */
+    public static final String RECONNECT_BACKOFF_MS_CONFIG = CommonClientConfigs.RECONNECT_BACKOFF_MS_CONFIG;
+
+    /**
+     * &lt;code&gt;reconnect.backoff.max.ms&lt;/code&gt;
+     */
+    public static final String RECONNECT_BACKOFF_MAX_MS_CONFIG = CommonClientConfigs.RECONNECT_BACKOFF_MAX_MS_CONFIG;
+
+    /**
+     * &lt;code&gt;retry.backoff.ms&lt;/code&gt;
+     */
+    public static final String RETRY_BACKOFF_MS_CONFIG = CommonClientConfigs.RETRY_BACKOFF_MS_CONFIG;
+
+    /**
+     * &lt;code&gt;metrics.sample.window.ms&lt;/code&gt;
+     */
+    public static final String METRICS_SAMPLE_WINDOW_MS_CONFIG = CommonClientConfigs.METRICS_SAMPLE_WINDOW_MS_CONFIG;
+
+    /**
+     * &lt;code&gt;metrics.num.samples&lt;/code&gt;
+     */
+    public static final String METRICS_NUM_SAMPLES_CONFIG = CommonClientConfigs.METRICS_NUM_SAMPLES_CONFIG;
+
+    /**
+     * &lt;code&gt;metrics.log.level&lt;/code&gt;
+     */
+    public static final String METRICS_RECORDING_LEVEL_CONFIG = CommonClientConfigs.METRICS_RECORDING_LEVEL_CONFIG;
+
+    /**
+     * &lt;code&gt;metric.reporters&lt;/code&gt;
+     */
+    public static final String METRIC_REPORTER_CLASSES_CONFIG = CommonClientConfigs.METRIC_REPORTER_CLASSES_CONFIG;
+
+    /**
+     * &lt;code&gt;metrics.replace.on.duplicate&lt;/code&gt;
+     */
+    public static final String METRIC_REPLACE_ON_DUPLICATE_CONFIG = CommonClientConfigs.METRICS_REPLACE_ON_DUPLICATE_CONFIG;
+
+    /**
+     * &lt;code&gt;check.crcs&lt;/code&gt;
+     */
+    public static final String CHECK_CRCS_CONFIG = &quot;check.crcs&quot;;
+    private static final String CHECK_CRCS_DOC = &quot;Automatically check the CRC32 of the records consumed. This ensures no on-the-wire or on-disk corruption to the messages occurred. This check adds some overhead, so it may be disabled in cases seeking extreme performance.&quot;;
+
+    /**
+     * &lt;code&gt;enable.shallow.iterator&lt;/code&gt;
+     */
+    public static final String ENABLE_SHALLOW_ITERATOR_CONFIG = &quot;enable.shallow.iterator&quot;;
+    private static final String ENABLE_SHALLOW_ITERATOR_DOC = &quot;Shallow iterate message batches in the consumer, returning message batches (potentially compressed) instead of individual records&quot;;
+
+    /** &lt;code&gt;key.deserializer&lt;/code&gt; */
+    public static final String KEY_DESERIALIZER_CLASS_CONFIG = &quot;key.deserializer&quot;;
+    public static final String KEY_DESERIALIZER_CLASS_DOC = &quot;Deserializer class for key that implements the &lt;code&gt;org.apache.kafka.common.serialization.Deserializer&lt;/code&gt; interface.&quot;;
+
+    /** &lt;code&gt;value.deserializer&lt;/code&gt; */
+    public static final String VALUE_DESERIALIZER_CLASS_CONFIG = &quot;value.deserializer&quot;;
+    public static final String VALUE_DESERIALIZER_CLASS_DOC = &quot;Deserializer class for value that implements the &lt;code&gt;org.apache.kafka.common.serialization.Deserializer&lt;/code&gt; interface.&quot;;
+
+    /** &lt;code&gt;socket.connection.setup.timeout.ms&lt;/code&gt; */
+    public static final String SOCKET_CONNECTION_SETUP_TIMEOUT_MS_CONFIG = CommonClientConfigs.SOCKET_CONNECTION_SETUP_TIMEOUT_MS_CONFIG;
+
+    /** &lt;code&gt;socket.connection.setup.timeout.max.ms&lt;/code&gt; */
+    public static final String SOCKET_CONNECTION_SETUP_TIMEOUT_MAX_MS_CONFIG = CommonClientConfigs.SOCKET_CONNECTION_SETUP_TIMEOUT_MAX_MS_CONFIG;
+
+    /** &lt;code&gt;connections.max.idle.ms&lt;/code&gt; */
+    public static final String CONNECTIONS_MAX_IDLE_MS_CONFIG = CommonClientConfigs.CONNECTIONS_MAX_IDLE_MS_CONFIG;
+
+    /** &lt;code&gt;request.timeout.ms&lt;/code&gt; */
+    public static final String REQUEST_TIMEOUT_MS_CONFIG = CommonClientConfigs.REQUEST_TIMEOUT_MS_CONFIG;
+    private static final String REQUEST_TIMEOUT_MS_DOC = CommonClientConfigs.REQUEST_TIMEOUT_MS_DOC;
+
+    /** &lt;code&gt;default.api.timeout.ms&lt;/code&gt; */
+    public static final String DEFAULT_API_TIMEOUT_MS_CONFIG = CommonClientConfigs.DEFAULT_API_TIMEOUT_MS_CONFIG;
+    public static final String DEFAULT_API_TIMEOUT_MS_DOC = CommonClientConfigs.DEFAULT_API_TIMEOUT_MS_DOC;
+
+    /** &lt;code&gt;interceptor.classes&lt;/code&gt; */
+    public static final String INTERCEPTOR_CLASSES_CONFIG = &quot;interceptor.classes&quot;;
+    public static final String INTERCEPTOR_CLASSES_DOC = &quot;A list of classes to use as interceptors. &quot;
+                                                        + &quot;Implementing the &lt;code&gt;org.apache.kafka.clients.consumer.ConsumerInterceptor&lt;/code&gt; interface allows you to intercept (and possibly mutate) records &quot;
+                                                        + &quot;received by the consumer. By default, there are no interceptors.&quot;;
+
+
+    /** &lt;code&gt;exclude.internal.topics&lt;/code&gt; */
+    public static final String EXCLUDE_INTERNAL_TOPICS_CONFIG = &quot;exclude.internal.topics&quot;;
+    private static final String EXCLUDE_INTERNAL_TOPICS_DOC = &quot;Whether internal topics matching a subscribed pattern should &quot; +
+            &quot;be excluded from the subscription. It is always possible to explicitly subscribe to an internal topic.&quot;;
+    public static final boolean DEFAULT_EXCLUDE_INTERNAL_TOPICS = true;
+
+    /**
+     * &lt;code&gt;internal.leave.group.on.close&lt;/code&gt;
+     * Whether or not the consumer should leave the group on close. If set to &lt;code&gt;false&lt;/code&gt; then a rebalance
+     * won't occur until &lt;code&gt;session.timeout.ms&lt;/code&gt; expires.
+     *
+     * &lt;p&gt;
+     * Note: this is an internal configuration and could be changed in the future in a backward incompatible way
+     *
+     */
+    static final String LEAVE_GROUP_ON_CLOSE_CONFIG = &quot;internal.leave.group.on.close&quot;;
+
+    /**
+     * &lt;code&gt;internal.throw.on.fetch.stable.offset.unsupported&lt;/code&gt;
+     * Whether or not the consumer should throw when the new stable offset feature is supported.
+     * If set to &lt;code&gt;true&lt;/code&gt; then the client shall crash upon hitting it.
+     * The purpose of this flag is to prevent unexpected broker downgrade which makes
+     * the offset fetch protection against pending commit invalid. The safest approach
+     * is to fail fast to avoid introducing correctness issue.
+     *
+     * &lt;p&gt;
+     * Note: this is an internal configuration and could be changed in the future in a backward incompatible way
+     *
+     */
+    static final String THROW_ON_FETCH_STABLE_OFFSET_UNSUPPORTED = &quot;internal.throw.on.fetch.stable.offset.unsupported&quot;;
+
+    /** &lt;code&gt;isolation.level&lt;/code&gt; */
+    public static final String ISOLATION_LEVEL_CONFIG = &quot;isolation.level&quot;;
+    public static final String ISOLATION_LEVEL_DOC = &quot;Controls how to read messages written transactionally. If set to &lt;code&gt;read_committed&lt;/code&gt;, consumer.poll() will only return&quot; +
+            &quot; transactional messages which have been committed. If set to &lt;code&gt;read_uncommitted&lt;/code&gt; (the default), consumer.poll() will return all messages, even transactional messages&quot; +
+            &quot; which have been aborted. Non-transactional messages will be returned unconditionally in either mode. &lt;p&gt;Messages will always be returned in offset order. Hence, in &quot; +
+            &quot; &lt;code&gt;read_committed&lt;/code&gt; mode, consumer.poll() will only return messages up to the last stable offset (LSO), which is the one less than the offset of the first open transaction.&quot; +
+            &quot; In particular any messages appearing after messages belonging to ongoing transactions will be withheld until the relevant transaction has been completed. As a result, &lt;code&gt;read_committed&lt;/code&gt;&quot; +
+            &quot; consumers will not be able to read up to the high watermark when there are in flight transactions.&lt;/p&gt;&lt;p&gt; Further, when in &lt;code&gt;read_committed&lt;/code&gt; the seekToEnd method will&quot; +
+            &quot; return the LSO&quot;;
+
+<span class="fc" id="L336">    public static final String DEFAULT_ISOLATION_LEVEL = IsolationLevel.READ_UNCOMMITTED.toString().toLowerCase(Locale.ROOT);</span>
+
+    /** &lt;code&gt;allow.auto.create.topics&lt;/code&gt; */
+    public static final String ALLOW_AUTO_CREATE_TOPICS_CONFIG = &quot;allow.auto.create.topics&quot;;
+    private static final String ALLOW_AUTO_CREATE_TOPICS_DOC = &quot;Allow automatic topic creation on the broker when&quot; +
+            &quot; subscribing to or assigning a topic. A topic being subscribed to will be automatically created only if the&quot; +
+            &quot; broker allows for it using `auto.create.topics.enable` broker configuration. This configuration must&quot; +
+            &quot; be set to `false` when using brokers older than 0.11.0&quot;;
+    public static final boolean DEFAULT_ALLOW_AUTO_CREATE_TOPICS = false;
+
+    /** &lt;code&gt;skip.metadata.cache.update.upon.unassign&lt;/code&gt; */
+    public static final String SKIP_METADATA_CACHE_UPDATE_UPON_UNASSIGN = &quot;linkedin.skip.metadata.cache.update.upon.unassign&quot;;
+    private static final String SKIP_METADATA_CACHE_UPDATE_UPON_UNASSIGN_DOC = &quot;Skip metadata cache update if the new &quot; +
+            &quot;partition assignment passed to the &lt;code&gt;assign&lt;/code&gt; method is a subset of the current assignment since &quot; +
+            &quot;the consumer instance should already have metadata for assigned partitions.&quot;;
+    public static final boolean DEFAULT_SKIP_METADATA_CACHE_UPDATE_UPON_UNASSIGN = false;
+
+    /**
+     * &lt;code&gt;security.providers&lt;/code&gt;
+     */
+    public static final String SECURITY_PROVIDERS_CONFIG = SecurityConfig.SECURITY_PROVIDERS_CONFIG;
+    private static final String SECURITY_PROVIDERS_DOC = SecurityConfig.SECURITY_PROVIDERS_DOC;
+
+<span class="fc" id="L359">    private static final AtomicInteger CONSUMER_CLIENT_ID_SEQUENCE = new AtomicInteger(1);</span>
+
+    // LinkedIn Hotfixes
+    public static final String LEAST_LOADED_NODE_ALGORITHM_CONFIG = CommonClientConfigs.LEAST_LOADED_NODE_ALGORITHM_CONFIG;
+    public static final String LEAST_LOADED_NODE_ALGORITHM_DOC = CommonClientConfigs.LEAST_LOADED_NODE_ALGORITHM_DOC;
+<span class="fc" id="L364">    public static final String DEFAULT_LEAST_LOADED_NODE_ALGORITHM = CommonClientConfigs.DEFAULT_LEAST_LOADED_NODE_ALGORITHM;</span>
+
+    public static final String LI_CLIENT_CLUSTER_METADATA_EXPIRE_TIME_MS_CONFIG = CommonClientConfigs.LI_CLIENT_CLUSTER_METADATA_EXPIRE_TIME_MS_CONFIG;
+
+    public static final int DEFAULT_FETCH_MAX_WAIT_MS = 500;
+
+    static {
+<span class="fc" id="L371">        CONFIG = new ConfigDef().define(BOOTSTRAP_SERVERS_CONFIG,</span>
+                                        Type.LIST,
+<span class="fc" id="L373">                                        Collections.emptyList(),</span>
+                                        new ConfigDef.NonNullValidator(),
+                                        Importance.HIGH,
+                                        CommonClientConfigs.BOOTSTRAP_SERVERS_DOC)
+<span class="fc" id="L377">                                .define(CLIENT_DNS_LOOKUP_CONFIG,</span>
+                                        Type.STRING,
+<span class="fc" id="L379">                                        ClientDnsLookup.USE_ALL_DNS_IPS.toString(),</span>
+<span class="fc" id="L380">                                        in(ClientDnsLookup.USE_ALL_DNS_IPS.toString(),</span>
+<span class="fc" id="L381">                                           ClientDnsLookup.RESOLVE_CANONICAL_BOOTSTRAP_SERVERS_ONLY.toString()),</span>
+                                        Importance.MEDIUM,
+                                        CommonClientConfigs.CLIENT_DNS_LOOKUP_DOC)
+<span class="fc" id="L384">                                .define(GROUP_ID_CONFIG, Type.STRING, null, Importance.HIGH, GROUP_ID_DOC)</span>
+<span class="fc" id="L385">                                .define(GROUP_INSTANCE_ID_CONFIG,</span>
+                                        Type.STRING,
+                                        null,
+                                        Importance.MEDIUM,
+                                        GROUP_INSTANCE_ID_DOC)
+<span class="fc" id="L390">                                .define(SESSION_TIMEOUT_MS_CONFIG,</span>
+                                        Type.INT,
+<span class="fc" id="L392">                                        45000,</span>
+                                        Importance.HIGH,
+                                        SESSION_TIMEOUT_MS_DOC)
+<span class="fc" id="L395">                                .define(HEARTBEAT_INTERVAL_MS_CONFIG,</span>
+                                        Type.INT,
+<span class="fc" id="L397">                                        3000,</span>
+                                        Importance.HIGH,
+                                        HEARTBEAT_INTERVAL_MS_DOC)
+<span class="fc" id="L400">                                .define(PARTITION_ASSIGNMENT_STRATEGY_CONFIG,</span>
+                                        Type.LIST,
+<span class="fc" id="L402">                                        Arrays.asList(RangeAssignor.class, CooperativeStickyAssignor.class),</span>
+                                        new ConfigDef.NonNullValidator(),
+                                        Importance.MEDIUM,
+                                        PARTITION_ASSIGNMENT_STRATEGY_DOC)
+<span class="fc" id="L406">                                .define(METADATA_MAX_AGE_CONFIG,</span>
+                                        Type.LONG,
+<span class="fc" id="L408">                                        5 * 60 * 1000,</span>
+<span class="fc" id="L409">                                        atLeast(0),</span>
+                                        Importance.LOW,
+                                        CommonClientConfigs.METADATA_MAX_AGE_DOC)
+<span class="fc" id="L412">                                .define(LI_CLIENT_CLUSTER_METADATA_EXPIRE_TIME_MS_CONFIG,</span>
+                                        Type.LONG,
+<span class="fc" id="L414">                                        60 * 60 * 1000,</span>
+<span class="fc" id="L415">                                        atLeast(0),</span>
+                                        Importance.LOW,
+                                        CommonClientConfigs.LI_CLIENT_CLUSTER_METADATA_EXPIRE_TIME_MS_DOC)
+<span class="fc" id="L418">                                .define(ENABLE_AUTO_COMMIT_CONFIG,</span>
+                                        Type.BOOLEAN,
+<span class="fc" id="L420">                                        true,</span>
+                                        Importance.MEDIUM,
+                                        ENABLE_AUTO_COMMIT_DOC)
+<span class="fc" id="L423">                                .define(AUTO_COMMIT_INTERVAL_MS_CONFIG,</span>
+                                        Type.INT,
+<span class="fc" id="L425">                                        5000,</span>
+<span class="fc" id="L426">                                        atLeast(0),</span>
+                                        Importance.LOW,
+                                        AUTO_COMMIT_INTERVAL_MS_DOC)
+<span class="fc" id="L429">                                .define(CLIENT_ID_CONFIG,</span>
+                                        Type.STRING,
+                                        &quot;&quot;,
+                                        Importance.LOW,
+                                        CommonClientConfigs.CLIENT_ID_DOC)
+<span class="fc" id="L434">                                .define(LI_CLIENT_SOFTWARE_NAME_AND_COMMIT_CONFIG,</span>
+                                        Type.STRING,
+                                        &quot;li-oss-consumer-java&quot;,
+                                        Importance.LOW,
+                                        CommonClientConfigs.LI_CLIENT_SOFTWARE_NAME_AND_COMMIT_DOC)
+<span class="fc" id="L439">                                .define(CLIENT_RACK_CONFIG,</span>
+                                        Type.STRING,
+                                        &quot;&quot;,
+                                        Importance.LOW,
+                                        CommonClientConfigs.CLIENT_RACK_DOC)
+<span class="fc" id="L444">                                .define(MAX_PARTITION_FETCH_BYTES_CONFIG,</span>
+                                        Type.INT,
+<span class="fc" id="L446">                                        DEFAULT_MAX_PARTITION_FETCH_BYTES,</span>
+<span class="fc" id="L447">                                        atLeast(0),</span>
+                                        Importance.HIGH,
+                                        MAX_PARTITION_FETCH_BYTES_DOC)
+<span class="fc" id="L450">                                .define(SEND_BUFFER_CONFIG,</span>
+                                        Type.INT,
+<span class="fc" id="L452">                                        128 * 1024,</span>
+<span class="fc" id="L453">                                        atLeast(CommonClientConfigs.SEND_BUFFER_LOWER_BOUND),</span>
+                                        Importance.MEDIUM,
+                                        CommonClientConfigs.SEND_BUFFER_DOC)
+<span class="fc" id="L456">                                .define(RECEIVE_BUFFER_CONFIG,</span>
+                                        Type.INT,
+<span class="fc" id="L458">                                        64 * 1024,</span>
+<span class="fc" id="L459">                                        atLeast(CommonClientConfigs.RECEIVE_BUFFER_LOWER_BOUND),</span>
+                                        Importance.MEDIUM,
+                                        CommonClientConfigs.RECEIVE_BUFFER_DOC)
+<span class="fc" id="L462">                                .define(FETCH_MIN_BYTES_CONFIG,</span>
+                                        Type.INT,
+<span class="fc" id="L464">                                        1,</span>
+<span class="fc" id="L465">                                        atLeast(0),</span>
+                                        Importance.HIGH,
+                                        FETCH_MIN_BYTES_DOC)
+<span class="fc" id="L468">                                .define(FETCH_MAX_BYTES_CONFIG,</span>
+                                        Type.INT,
+<span class="fc" id="L470">                                        DEFAULT_FETCH_MAX_BYTES,</span>
+<span class="fc" id="L471">                                        atLeast(0),</span>
+                                        Importance.MEDIUM,
+                                        FETCH_MAX_BYTES_DOC)
+<span class="fc" id="L474">                                .define(FETCH_MAX_WAIT_MS_CONFIG,</span>
+                                        Type.INT,
+<span class="fc" id="L476">                                        DEFAULT_FETCH_MAX_WAIT_MS,</span>
+<span class="fc" id="L477">                                        atLeast(0),</span>
+                                        Importance.LOW,
+                                        FETCH_MAX_WAIT_MS_DOC)
+<span class="fc" id="L480">                                .define(RECONNECT_BACKOFF_MS_CONFIG,</span>
+                                        Type.LONG,
+<span class="fc" id="L482">                                        50L,</span>
+<span class="fc" id="L483">                                        atLeast(0L),</span>
+                                        Importance.LOW,
+                                        CommonClientConfigs.RECONNECT_BACKOFF_MS_DOC)
+<span class="fc" id="L486">                                .define(RECONNECT_BACKOFF_MAX_MS_CONFIG,</span>
+                                        Type.LONG,
+<span class="fc" id="L488">                                        1000L,</span>
+<span class="fc" id="L489">                                        atLeast(0L),</span>
+                                        Importance.LOW,
+                                        CommonClientConfigs.RECONNECT_BACKOFF_MAX_MS_DOC)
+<span class="fc" id="L492">                                .define(RETRY_BACKOFF_MS_CONFIG,</span>
+                                        Type.LONG,
+<span class="fc" id="L494">                                        100L,</span>
+<span class="fc" id="L495">                                        atLeast(0L),</span>
+                                        Importance.LOW,
+                                        CommonClientConfigs.RETRY_BACKOFF_MS_DOC)
+<span class="fc" id="L498">                                .define(AUTO_OFFSET_RESET_CONFIG,</span>
+                                        Type.STRING,
+                                        &quot;latest&quot;,
+<span class="fc" id="L501">                                        in(&quot;latest&quot;, &quot;earliest&quot;, &quot;none&quot;),</span>
+                                        Importance.MEDIUM,
+                                        AUTO_OFFSET_RESET_DOC)
+<span class="fc" id="L504">                                .define(CHECK_CRCS_CONFIG,</span>
+                                        Type.BOOLEAN,
+<span class="fc" id="L506">                                        true,</span>
+                                        Importance.LOW,
+                                        CHECK_CRCS_DOC)
+<span class="fc" id="L509">                                .define(ENABLE_SHALLOW_ITERATOR_CONFIG,</span>
+                                        Type.BOOLEAN,
+<span class="fc" id="L511">                                        false,</span>
+                                        Importance.LOW,
+                                        ENABLE_SHALLOW_ITERATOR_DOC)
+<span class="fc" id="L514">                                .define(METRICS_SAMPLE_WINDOW_MS_CONFIG,</span>
+                                        Type.LONG,
+<span class="fc" id="L516">                                        30000,</span>
+<span class="fc" id="L517">                                        atLeast(0),</span>
+                                        Importance.LOW,
+                                        CommonClientConfigs.METRICS_SAMPLE_WINDOW_MS_DOC)
+<span class="fc" id="L520">                                .define(METRICS_NUM_SAMPLES_CONFIG,</span>
+                                        Type.INT,
+<span class="fc" id="L522">                                        2,</span>
+<span class="fc" id="L523">                                        atLeast(1),</span>
+                                        Importance.LOW,
+                                        CommonClientConfigs.METRICS_NUM_SAMPLES_DOC)
+<span class="fc" id="L526">                                .define(METRICS_RECORDING_LEVEL_CONFIG,</span>
+                                        Type.STRING,
+<span class="fc" id="L528">                                        Sensor.RecordingLevel.INFO.toString(),</span>
+<span class="fc" id="L529">                                        in(Sensor.RecordingLevel.INFO.toString(), Sensor.RecordingLevel.DEBUG.toString(), Sensor.RecordingLevel.TRACE.toString()),</span>
+                                        Importance.LOW,
+                                        CommonClientConfigs.METRICS_RECORDING_LEVEL_DOC)
+<span class="fc" id="L532">                                .define(METRIC_REPORTER_CLASSES_CONFIG,</span>
+                                        Type.LIST,
+<span class="fc" id="L534">                                        Collections.emptyList(),</span>
+                                        new ConfigDef.NonNullValidator(),
+                                        Importance.LOW,
+                                        CommonClientConfigs.METRIC_REPORTER_CLASSES_DOC)
+<span class="fc" id="L538">                                .define(METRIC_REPLACE_ON_DUPLICATE_CONFIG,</span>
+                                        Type.BOOLEAN,
+<span class="fc" id="L540">                                        false,</span>
+                                        Importance.LOW,
+                                        CommonClientConfigs.METRICS_REPLACE_ON_DUPLICATE_DOC)
+<span class="fc" id="L543">                                .define(KEY_DESERIALIZER_CLASS_CONFIG,</span>
+                                        Type.CLASS,
+                                        Importance.HIGH,
+                                        KEY_DESERIALIZER_CLASS_DOC)
+<span class="fc" id="L547">                                .define(VALUE_DESERIALIZER_CLASS_CONFIG,</span>
+                                        Type.CLASS,
+                                        Importance.HIGH,
+                                        VALUE_DESERIALIZER_CLASS_DOC)
+<span class="fc" id="L551">                                .define(REQUEST_TIMEOUT_MS_CONFIG,</span>
+                                        Type.INT,
+<span class="fc" id="L553">                                        30000,</span>
+<span class="fc" id="L554">                                        atLeast(0),</span>
+                                        Importance.MEDIUM,
+                                        REQUEST_TIMEOUT_MS_DOC)
+<span class="fc" id="L557">                                .define(DEFAULT_API_TIMEOUT_MS_CONFIG,</span>
+                                        Type.INT,
+<span class="fc" id="L559">                                        60 * 1000,</span>
+<span class="fc" id="L560">                                        atLeast(0),</span>
+                                        Importance.MEDIUM,
+                                        CommonClientConfigs.DEFAULT_API_TIMEOUT_MS_DOC)
+<span class="fc" id="L563">                                .define(SOCKET_CONNECTION_SETUP_TIMEOUT_MS_CONFIG,</span>
+                                        Type.LONG,
+                                        CommonClientConfigs.DEFAULT_SOCKET_CONNECTION_SETUP_TIMEOUT_MS,
+                                        Importance.MEDIUM,
+                                        CommonClientConfigs.SOCKET_CONNECTION_SETUP_TIMEOUT_MS_DOC)
+<span class="fc" id="L568">                                .define(SOCKET_CONNECTION_SETUP_TIMEOUT_MAX_MS_CONFIG,</span>
+                                        Type.LONG,
+                                        CommonClientConfigs.DEFAULT_SOCKET_CONNECTION_SETUP_TIMEOUT_MAX_MS,
+                                        Importance.MEDIUM,
+                                        CommonClientConfigs.SOCKET_CONNECTION_SETUP_TIMEOUT_MAX_MS_DOC)
+                                /* default is set to be a bit lower than the server default (10 min), to avoid both client and server closing connection at same time */
+<span class="fc" id="L574">                                .define(CONNECTIONS_MAX_IDLE_MS_CONFIG,</span>
+                                        Type.LONG,
+<span class="fc" id="L576">                                        9 * 60 * 1000,</span>
+                                        Importance.MEDIUM,
+                                        CommonClientConfigs.CONNECTIONS_MAX_IDLE_MS_DOC)
+<span class="fc" id="L579">                                .define(INTERCEPTOR_CLASSES_CONFIG,</span>
+                                        Type.LIST,
+<span class="fc" id="L581">                                        Collections.emptyList(),</span>
+                                        new ConfigDef.NonNullValidator(),
+                                        Importance.LOW,
+                                        INTERCEPTOR_CLASSES_DOC)
+<span class="fc" id="L585">                                .define(MAX_POLL_RECORDS_CONFIG,</span>
+                                        Type.INT,
+<span class="fc" id="L587">                                        500,</span>
+<span class="fc" id="L588">                                        atLeast(1),</span>
+                                        Importance.MEDIUM,
+                                        MAX_POLL_RECORDS_DOC)
+<span class="fc" id="L591">                                .define(MAX_POLL_INTERVAL_MS_CONFIG,</span>
+                                        Type.INT,
+<span class="fc" id="L593">                                        300000,</span>
+<span class="fc" id="L594">                                        atLeast(1),</span>
+                                        Importance.MEDIUM,
+                                        MAX_POLL_INTERVAL_MS_DOC)
+<span class="fc" id="L597">                                .define(EXCLUDE_INTERNAL_TOPICS_CONFIG,</span>
+                                        Type.BOOLEAN,
+<span class="fc" id="L599">                                        DEFAULT_EXCLUDE_INTERNAL_TOPICS,</span>
+                                        Importance.MEDIUM,
+                                        EXCLUDE_INTERNAL_TOPICS_DOC)
+<span class="fc" id="L602">                                .defineInternal(LEAVE_GROUP_ON_CLOSE_CONFIG,</span>
+                                        Type.BOOLEAN,
+<span class="fc" id="L604">                                        true,</span>
+                                        Importance.LOW)
+<span class="fc" id="L606">                                .defineInternal(THROW_ON_FETCH_STABLE_OFFSET_UNSUPPORTED,</span>
+                                        Type.BOOLEAN,
+<span class="fc" id="L608">                                        false,</span>
+                                        Importance.LOW)
+<span class="fc" id="L610">                                .define(ISOLATION_LEVEL_CONFIG,</span>
+                                        Type.STRING,
+                                        DEFAULT_ISOLATION_LEVEL,
+<span class="fc" id="L613">                                        in(IsolationLevel.READ_COMMITTED.toString().toLowerCase(Locale.ROOT), IsolationLevel.READ_UNCOMMITTED.toString().toLowerCase(Locale.ROOT)),</span>
+                                        Importance.MEDIUM,
+                                        ISOLATION_LEVEL_DOC)
+<span class="fc" id="L616">                                .define(ALLOW_AUTO_CREATE_TOPICS_CONFIG,</span>
+                                        Type.BOOLEAN,
+<span class="fc" id="L618">                                        DEFAULT_ALLOW_AUTO_CREATE_TOPICS,</span>
+                                        Importance.MEDIUM,
+                                        ALLOW_AUTO_CREATE_TOPICS_DOC)
+<span class="fc" id="L621">                                .define(SKIP_METADATA_CACHE_UPDATE_UPON_UNASSIGN,</span>
+                                        Type.BOOLEAN,
+<span class="fc" id="L623">                                        DEFAULT_SKIP_METADATA_CACHE_UPDATE_UPON_UNASSIGN,</span>
+                                        Importance.LOW,
+                                        SKIP_METADATA_CACHE_UPDATE_UPON_UNASSIGN_DOC)
+                                // security support
+<span class="fc" id="L627">                                .define(SECURITY_PROVIDERS_CONFIG,</span>
+                                        Type.STRING,
+                                        null,
+                                        Importance.LOW,
+                                        SECURITY_PROVIDERS_DOC)
+<span class="fc" id="L632">                                .define(CommonClientConfigs.SECURITY_PROTOCOL_CONFIG,</span>
+                                        Type.STRING,
+                                        CommonClientConfigs.DEFAULT_SECURITY_PROTOCOL,
+                                        Importance.MEDIUM,
+                                        CommonClientConfigs.SECURITY_PROTOCOL_DOC)
+<span class="fc" id="L637">                                .define(LEAST_LOADED_NODE_ALGORITHM_CONFIG,</span>
+                                        Type.STRING,
+                                        DEFAULT_LEAST_LOADED_NODE_ALGORITHM,
+                                        new EnumValueValidator&lt;&gt;(LeastLoadedNodeAlgorithm.class),
+                                        Importance.MEDIUM,
+                                        LEAST_LOADED_NODE_ALGORITHM_DOC)
+<span class="fc" id="L643">                                .withClientSslSupport()</span>
+<span class="fc" id="L644">                                .withClientSaslSupport();</span>
+<span class="fc" id="L645">    }</span>
+
+    @Override
+    protected Map&lt;String, Object&gt; postProcessParsedConfig(final Map&lt;String, Object&gt; parsedValues) {
+<span class="fc" id="L649">        Map&lt;String, Object&gt; refinedConfigs = CommonClientConfigs.postProcessReconnectBackoffConfigs(this, parsedValues);</span>
+<span class="fc" id="L650">        maybeOverrideClientId(refinedConfigs);</span>
+<span class="fc" id="L651">        return refinedConfigs;</span>
+    }
+
+    private void maybeOverrideClientId(Map&lt;String, Object&gt; configs) {
+<span class="fc" id="L655">        final String clientId = this.getString(CLIENT_ID_CONFIG);</span>
+<span class="pc bpc" id="L656" title="2 of 4 branches missed.">        if (clientId == null || clientId.isEmpty()) {</span>
+<span class="fc" id="L657">            final String groupId = this.getString(GROUP_ID_CONFIG);</span>
+<span class="fc" id="L658">            String groupInstanceId = this.getString(GROUP_INSTANCE_ID_CONFIG);</span>
+<span class="pc bpc" id="L659" title="1 of 2 branches missed.">            if (groupInstanceId != null)</span>
+<span class="nc" id="L660">                JoinGroupRequest.validateGroupInstanceId(groupInstanceId);</span>
+
+<span class="pc bpc" id="L662" title="1 of 2 branches missed.">            String groupInstanceIdPart = groupInstanceId != null ? groupInstanceId : CONSUMER_CLIENT_ID_SEQUENCE.getAndIncrement() + &quot;&quot;;</span>
+<span class="fc" id="L663">            String generatedClientId = String.format(&quot;consumer-%s-%s&quot;, groupId, groupInstanceIdPart);</span>
+<span class="fc" id="L664">            configs.put(CLIENT_ID_CONFIG, generatedClientId);</span>
+        }
+<span class="fc" id="L666">    }</span>
+
+    protected static Map&lt;String, Object&gt; appendDeserializerToConfig(Map&lt;String, Object&gt; configs,
+                                                                    Deserializer&lt;?&gt; keyDeserializer,
+                                                                    Deserializer&lt;?&gt; valueDeserializer) {
+<span class="fc" id="L671">        Map&lt;String, Object&gt; newConfigs = new HashMap&lt;&gt;(configs);</span>
+<span class="pc bpc" id="L672" title="1 of 2 branches missed.">        if (keyDeserializer != null)</span>
+<span class="fc" id="L673">            newConfigs.put(KEY_DESERIALIZER_CLASS_CONFIG, keyDeserializer.getClass());</span>
+<span class="pc bpc" id="L674" title="1 of 2 branches missed.">        if (valueDeserializer != null)</span>
+<span class="fc" id="L675">            newConfigs.put(VALUE_DESERIALIZER_CLASS_CONFIG, valueDeserializer.getClass());</span>
+<span class="fc" id="L676">        return newConfigs;</span>
+    }
+
+    boolean maybeOverrideEnableAutoCommit() {
+<span class="fc" id="L680">        Optional&lt;String&gt; groupId = Optional.ofNullable(getString(CommonClientConfigs.GROUP_ID_CONFIG));</span>
+<span class="fc" id="L681">        boolean enableAutoCommit = getBoolean(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG);</span>
+<span class="pc bpc" id="L682" title="1 of 2 branches missed.">        if (!groupId.isPresent()) { // overwrite in case of default group id where the config is not explicitly provided</span>
+<span class="nc bnc" id="L683" title="All 2 branches missed.">            if (!originals().containsKey(ENABLE_AUTO_COMMIT_CONFIG)) {</span>
+<span class="nc" id="L684">                enableAutoCommit = false;</span>
+<span class="nc bnc" id="L685" title="All 2 branches missed.">            } else if (enableAutoCommit) {</span>
+<span class="nc" id="L686">                throw new InvalidConfigurationException(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG + &quot; cannot be set to true when default group id (null) is used.&quot;);</span>
+            }
+        }
+<span class="fc" id="L689">        return enableAutoCommit;</span>
+    }
+
+    public ConsumerConfig(Properties props) {
+<span class="nc" id="L693">        super(CONFIG, props);</span>
+<span class="nc" id="L694">    }</span>
+
+    public ConsumerConfig(Map&lt;String, Object&gt; props) {
+<span class="fc" id="L697">        super(CONFIG, props);</span>
+<span class="fc" id="L698">    }</span>
+
+    protected ConsumerConfig(Map&lt;?, ?&gt; props, boolean doLog) {
+<span class="nc" id="L701">        super(CONFIG, props, doLog);</span>
+<span class="nc" id="L702">    }</span>
+
+    public static Set&lt;String&gt; configNames() {
+<span class="nc" id="L705">        return CONFIG.names();</span>
+    }
+
+    public static ConfigDef configDef() {
+<span class="nc" id="L709">        return new ConfigDef(CONFIG);</span>
+    }
+
+    public static void main(String[] args) {
+<span class="nc" id="L713">        System.out.println(CONFIG.toHtml(4, config -&gt; &quot;consumerconfigs_&quot; + config));</span>
+<span class="nc" id="L714">    }</span>
+
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

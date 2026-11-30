@@ -1,0 +1,299 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>ConsumerPartitionAssignor.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.clients.consumer</a> &gt; <span class="el_source">ConsumerPartitionAssignor.java</span></div><h1>ConsumerPartitionAssignor.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.clients.consumer;
+
+import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.Optional;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import org.apache.kafka.common.Cluster;
+import org.apache.kafka.common.Configurable;
+import org.apache.kafka.common.KafkaException;
+import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.utils.Utils;
+
+/**
+ * This interface is used to define custom partition assignment for use in
+ * {@link org.apache.kafka.clients.consumer.KafkaConsumer}. Members of the consumer group subscribe
+ * to the topics they are interested in and forward their subscriptions to a Kafka broker serving
+ * as the group coordinator. The coordinator selects one member to perform the group assignment and
+ * propagates the subscriptions of all members to it. Then {@link #assign(Cluster, GroupSubscription)} is called
+ * to perform the assignment and the results are forwarded back to each respective members
+ *
+ * In some cases, it is useful to forward additional metadata to the assignor in order to make
+ * assignment decisions. For this, you can override {@link #subscriptionUserData(Set)} and provide custom
+ * userData in the returned Subscription. For example, to have a rack-aware assignor, an implementation
+ * can use this user data to forward the rackId belonging to each member.
+ */
+public interface ConsumerPartitionAssignor {
+
+    /**
+     * Return serialized data that will be included in the {@link Subscription} sent to the leader
+     * and can be leveraged in {@link #assign(Cluster, GroupSubscription)} ((e.g. local host/rack information)
+     *
+     * @param topics Topics subscribed to through {@link org.apache.kafka.clients.consumer.KafkaConsumer#subscribe(java.util.Collection)}
+     *               and variants
+     * @return nullable subscription user data
+     */
+    default ByteBuffer subscriptionUserData(Set&lt;String&gt; topics) {
+<span class="nc" id="L56">        return null;</span>
+    }
+
+    /**
+     * Perform the group assignment given the member subscriptions and current cluster metadata.
+     * @param metadata Current topic/broker metadata known by consumer
+     * @param groupSubscription Subscriptions from all members including metadata provided through {@link #subscriptionUserData(Set)}
+     * @return A map from the members to their respective assignments. This should have one entry
+     *         for each member in the input subscription map.
+     */
+    GroupAssignment assign(Cluster metadata, GroupSubscription groupSubscription);
+
+    /**
+     * Callback which is invoked when a group member receives its assignment from the leader.
+     * @param assignment The local member's assignment as provided by the leader in {@link #assign(Cluster, GroupSubscription)}
+     * @param metadata Additional metadata on the consumer (optional)
+     */
+    default void onAssignment(Assignment assignment, ConsumerGroupMetadata metadata) {
+<span class="nc" id="L74">    }</span>
+
+    /**
+     * Indicate which rebalance protocol this assignor works with;
+     * By default it should always work with {@link RebalanceProtocol#EAGER}.
+     */
+    default List&lt;RebalanceProtocol&gt; supportedProtocols() {
+<span class="nc" id="L81">        return Collections.singletonList(RebalanceProtocol.EAGER);</span>
+    }
+
+    /**
+     * Return the version of the assignor which indicates how the user metadata encodings
+     * and the assignment algorithm gets evolved.
+     */
+    default short version() {
+<span class="nc" id="L89">        return (short) 0;</span>
+    }
+
+    /**
+     * Unique name for this assignor (e.g. &quot;range&quot; or &quot;roundrobin&quot; or &quot;sticky&quot;). Note, this is not required
+     * to be the same as the class name specified in {@link ConsumerConfig#PARTITION_ASSIGNMENT_STRATEGY_CONFIG}
+     * @return non-null unique name
+     */
+    String name();
+
+    final class Subscription {
+        private final List&lt;String&gt; topics;
+        private final ByteBuffer userData;
+        private final List&lt;TopicPartition&gt; ownedPartitions;
+        private Optional&lt;String&gt; groupInstanceId;
+
+<span class="nc" id="L105">        public Subscription(List&lt;String&gt; topics, ByteBuffer userData, List&lt;TopicPartition&gt; ownedPartitions) {</span>
+<span class="nc" id="L106">            this.topics = topics;</span>
+<span class="nc" id="L107">            this.userData = userData;</span>
+<span class="nc" id="L108">            this.ownedPartitions = ownedPartitions;</span>
+<span class="nc" id="L109">            this.groupInstanceId = Optional.empty();</span>
+<span class="nc" id="L110">        }</span>
+
+        public Subscription(List&lt;String&gt; topics, ByteBuffer userData) {
+<span class="nc" id="L113">            this(topics, userData, Collections.emptyList());</span>
+<span class="nc" id="L114">        }</span>
+
+        public Subscription(List&lt;String&gt; topics) {
+<span class="nc" id="L117">            this(topics, null, Collections.emptyList());</span>
+<span class="nc" id="L118">        }</span>
+
+        public List&lt;String&gt; topics() {
+<span class="nc" id="L121">            return topics;</span>
+        }
+
+        public ByteBuffer userData() {
+<span class="nc" id="L125">            return userData;</span>
+        }
+
+        public List&lt;TopicPartition&gt; ownedPartitions() {
+<span class="nc" id="L129">            return ownedPartitions;</span>
+        }
+
+        public void setGroupInstanceId(Optional&lt;String&gt; groupInstanceId) {
+<span class="nc" id="L133">            this.groupInstanceId = groupInstanceId;</span>
+<span class="nc" id="L134">        }</span>
+
+        public Optional&lt;String&gt; groupInstanceId() {
+<span class="nc" id="L137">            return groupInstanceId;</span>
+        }
+
+        @Override
+        public String toString() {
+<span class="nc" id="L142">            return &quot;Subscription(&quot; +</span>
+                &quot;topics=&quot; + topics +
+<span class="nc bnc" id="L144" title="All 2 branches missed.">                (userData == null ? &quot;&quot; : &quot;, userDataSize=&quot; + userData.remaining()) +</span>
+                &quot;, ownedPartitions=&quot; + ownedPartitions +
+<span class="nc" id="L146">                &quot;, groupInstanceId=&quot; + (groupInstanceId.map(String::toString).orElse(&quot;null&quot;)) +</span>
+                &quot;)&quot;;
+        }
+    }
+
+    final class Assignment {
+        private List&lt;TopicPartition&gt; partitions;
+        private ByteBuffer userData;
+
+<span class="nc" id="L155">        public Assignment(List&lt;TopicPartition&gt; partitions, ByteBuffer userData) {</span>
+<span class="nc" id="L156">            this.partitions = partitions;</span>
+<span class="nc" id="L157">            this.userData = userData;</span>
+<span class="nc" id="L158">        }</span>
+
+        public Assignment(List&lt;TopicPartition&gt; partitions) {
+<span class="nc" id="L161">            this(partitions, null);</span>
+<span class="nc" id="L162">        }</span>
+
+        public List&lt;TopicPartition&gt; partitions() {
+<span class="nc" id="L165">            return partitions;</span>
+        }
+
+        public ByteBuffer userData() {
+<span class="nc" id="L169">            return userData;</span>
+        }
+
+        @Override
+        public String toString() {
+<span class="nc" id="L174">            return &quot;Assignment(&quot; +</span>
+                &quot;partitions=&quot; + partitions +
+<span class="nc bnc" id="L176" title="All 2 branches missed.">                (userData == null ? &quot;&quot; : &quot;, userDataSize=&quot; + userData.remaining()) +</span>
+                ')';
+        }
+    }
+
+    final class GroupSubscription {
+        private final Map&lt;String, Subscription&gt; subscriptions;
+
+<span class="nc" id="L184">        public GroupSubscription(Map&lt;String, Subscription&gt; subscriptions) {</span>
+<span class="nc" id="L185">            this.subscriptions = subscriptions;</span>
+<span class="nc" id="L186">        }</span>
+
+        public Map&lt;String, Subscription&gt; groupSubscription() {
+<span class="nc" id="L189">            return subscriptions;</span>
+        }
+
+        @Override
+        public String toString() {
+<span class="nc" id="L194">            return &quot;GroupSubscription(&quot; +</span>
+                &quot;subscriptions=&quot; + subscriptions +
+                &quot;)&quot;;
+        }
+    }
+
+    final class GroupAssignment {
+        private final Map&lt;String, Assignment&gt; assignments;
+
+<span class="nc" id="L203">        public GroupAssignment(Map&lt;String, Assignment&gt; assignments) {</span>
+<span class="nc" id="L204">            this.assignments = assignments;</span>
+<span class="nc" id="L205">        }</span>
+
+        public Map&lt;String, Assignment&gt; groupAssignment() {
+<span class="nc" id="L208">            return assignments;</span>
+        }
+
+        @Override
+        public String toString() {
+<span class="nc" id="L213">            return &quot;GroupAssignment(&quot; +</span>
+                &quot;assignments=&quot; + assignments +
+                &quot;)&quot;;
+        }
+    }
+
+    /**
+     * The rebalance protocol defines partition assignment and revocation semantics. The purpose is to establish a
+     * consistent set of rules that all consumers in a group follow in order to transfer ownership of a partition.
+     * {@link ConsumerPartitionAssignor} implementors can claim supporting one or more rebalance protocols via the
+     * {@link ConsumerPartitionAssignor#supportedProtocols()}, and it is their responsibility to respect the rules
+     * of those protocols in their {@link ConsumerPartitionAssignor#assign(Cluster, GroupSubscription)} implementations.
+     * Failures to follow the rules of the supported protocols would lead to runtime error or undefined behavior.
+     *
+     * The {@link RebalanceProtocol#EAGER} rebalance protocol requires a consumer to always revoke all its owned
+     * partitions before participating in a rebalance event. It therefore allows a complete reshuffling of the assignment.
+     *
+     * {@link RebalanceProtocol#COOPERATIVE} rebalance protocol allows a consumer to retain its currently owned
+     * partitions before participating in a rebalance event. The assignor should not reassign any owned partitions
+     * immediately, but instead may indicate consumers the need for partition revocation so that the revoked
+     * partitions can be reassigned to other consumers in the next rebalance event. This is designed for sticky assignment
+     * logic which attempts to minimize partition reassignment with cooperative adjustments.
+     */
+<span class="nc" id="L236">    enum RebalanceProtocol {</span>
+<span class="nc" id="L237">        EAGER((byte) 0), COOPERATIVE((byte) 1);</span>
+
+        private final byte id;
+
+<span class="nc" id="L241">        RebalanceProtocol(byte id) {</span>
+<span class="nc" id="L242">            this.id = id;</span>
+<span class="nc" id="L243">        }</span>
+
+        public byte id() {
+<span class="nc" id="L246">            return id;</span>
+        }
+
+        public static RebalanceProtocol forId(byte id) {
+<span class="nc bnc" id="L250" title="All 3 branches missed.">            switch (id) {</span>
+                case 0:
+<span class="nc" id="L252">                    return EAGER;</span>
+                case 1:
+<span class="nc" id="L254">                    return COOPERATIVE;</span>
+                default:
+<span class="nc" id="L256">                    throw new IllegalArgumentException(&quot;Unknown rebalance protocol id: &quot; + id);</span>
+            }
+        }
+    }
+
+    /**
+     * Get a list of configured instances of {@link org.apache.kafka.clients.consumer.ConsumerPartitionAssignor}
+     * based on the class names/types specified by {@link org.apache.kafka.clients.consumer.ConsumerConfig#PARTITION_ASSIGNMENT_STRATEGY_CONFIG}
+     */
+    static List&lt;ConsumerPartitionAssignor&gt; getAssignorInstances(List&lt;String&gt; assignorClasses, Map&lt;String, Object&gt; configs) {
+<span class="nc" id="L266">        List&lt;ConsumerPartitionAssignor&gt; assignors = new ArrayList&lt;&gt;();</span>
+
+<span class="nc bnc" id="L268" title="All 2 branches missed.">        if (assignorClasses == null)</span>
+<span class="nc" id="L269">            return assignors;</span>
+
+<span class="nc bnc" id="L271" title="All 2 branches missed.">        for (Object klass : assignorClasses) {</span>
+            // first try to get the class if passed in as a string
+<span class="nc bnc" id="L273" title="All 2 branches missed.">            if (klass instanceof String) {</span>
+                try {
+<span class="nc" id="L275">                    klass = Class.forName((String) klass, true, Utils.getContextOrKafkaClassLoader());</span>
+<span class="nc" id="L276">                } catch (ClassNotFoundException classNotFound) {</span>
+<span class="nc" id="L277">                    throw new KafkaException(klass + &quot; ClassNotFoundException exception occurred&quot;, classNotFound);</span>
+<span class="nc" id="L278">                }</span>
+            }
+
+<span class="nc bnc" id="L281" title="All 2 branches missed.">            if (klass instanceof Class&lt;?&gt;) {</span>
+<span class="nc" id="L282">                Object assignor = Utils.newInstance((Class&lt;?&gt;) klass);</span>
+<span class="nc bnc" id="L283" title="All 2 branches missed.">                if (assignor instanceof Configurable)</span>
+<span class="nc" id="L284">                    ((Configurable) assignor).configure(configs);</span>
+
+<span class="nc bnc" id="L286" title="All 2 branches missed.">                if (assignor instanceof ConsumerPartitionAssignor) {</span>
+<span class="nc" id="L287">                    assignors.add((ConsumerPartitionAssignor) assignor);</span>
+                } else {
+<span class="nc" id="L289">                    throw new KafkaException(klass + &quot; is not an instance of &quot; + ConsumerPartitionAssignor.class.getName());</span>
+                }
+<span class="nc" id="L291">            } else {</span>
+<span class="nc" id="L292">                throw new KafkaException(&quot;List contains element of type &quot; + klass.getClass().getName() + &quot;, expected String or Class&quot;);</span>
+            }
+<span class="nc" id="L294">        }</span>
+<span class="nc" id="L295">        return assignors;</span>
+    }
+
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

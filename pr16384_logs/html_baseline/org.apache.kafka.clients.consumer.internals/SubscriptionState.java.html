@@ -1,0 +1,1191 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>SubscriptionState.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.clients.consumer.internals</a> &gt; <span class="el_source">SubscriptionState.java</span></div><h1>SubscriptionState.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.clients.consumer.internals;
+
+import org.apache.kafka.clients.ApiVersions;
+import org.apache.kafka.clients.Metadata;
+import org.apache.kafka.clients.NodeApiVersions;
+import org.apache.kafka.clients.consumer.ConsumerRebalanceListener;
+import org.apache.kafka.clients.consumer.NoOffsetForPartitionException;
+import org.apache.kafka.clients.consumer.OffsetAndMetadata;
+import org.apache.kafka.clients.consumer.OffsetResetStrategy;
+import org.apache.kafka.common.IsolationLevel;
+import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.internals.PartitionStates;
+import org.apache.kafka.common.message.OffsetForLeaderEpochResponseData.EpochEndOffset;
+import org.apache.kafka.common.utils.LogContext;
+import org.slf4j.Logger;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
+import java.util.function.LongSupplier;
+import java.util.function.Predicate;
+import java.util.regex.Pattern;
+
+import static org.apache.kafka.clients.consumer.internals.Fetcher.hasUsableOffsetForLeaderEpochVersion;
+import static org.apache.kafka.common.requests.OffsetsForLeaderEpochResponse.UNDEFINED_EPOCH;
+import static org.apache.kafka.common.requests.OffsetsForLeaderEpochResponse.UNDEFINED_EPOCH_OFFSET;
+
+/**
+ * A class for tracking the topics, partitions, and offsets for the consumer. A partition
+ * is &quot;assigned&quot; either directly with {@link #assignFromUser(Set)} (manual assignment)
+ * or with {@link #assignFromSubscribed(Collection)} (automatic assignment from subscription).
+ *
+ * Once assigned, the partition is not considered &quot;fetchable&quot; until its initial position has
+ * been set with {@link #seekValidated(TopicPartition, FetchPosition)}. Fetchable partitions track a fetch
+ * position which is used to set the offset of the next fetch, and a consumed position
+ * which is the last offset that has been returned to the user. You can suspend fetching
+ * from a partition through {@link #pause(TopicPartition)} without affecting the fetched/consumed
+ * offsets. The partition will remain unfetchable until the {@link #resume(TopicPartition)} is
+ * used. You can also query the pause state independently with {@link #isPaused(TopicPartition)}.
+ *
+ * Note that pause state as well as fetch/consumed positions are not preserved when partition
+ * assignment is changed whether directly by the user or through a group rebalance.
+ *
+ * Thread Safety: this class is thread-safe.
+ */
+public class SubscriptionState {
+    private static final String SUBSCRIPTION_EXCEPTION_MESSAGE =
+            &quot;Subscription to topics, partitions and pattern are mutually exclusive&quot;;
+
+    private final Logger log;
+
+<span class="nc" id="L77">    private enum SubscriptionType {</span>
+<span class="nc" id="L78">        NONE, AUTO_TOPICS, AUTO_PATTERN, USER_ASSIGNED</span>
+    }
+
+    /* the type of subscription */
+    private SubscriptionType subscriptionType;
+
+    /* the pattern user has requested */
+    private Pattern subscribedPattern;
+
+    /* the list of topics the user has requested */
+    private Set&lt;String&gt; subscription;
+
+    /* The list of topics the group has subscribed to. This may include some topics which are not part
+     * of `subscription` for the leader of a group since it is responsible for detecting metadata changes
+     * which require a group rebalance. */
+    private Set&lt;String&gt; groupSubscription;
+
+    /* the partitions that are currently assigned, note that the order of partition matters (see FetchBuilder for more details) */
+    private final PartitionStates&lt;TopicPartitionState&gt; assignment;
+
+    /* Default offset reset strategy */
+    private final OffsetResetStrategy defaultResetStrategy;
+
+    /* User-provided listener to be invoked when assignment changes */
+    private ConsumerRebalanceListener rebalanceListener;
+
+<span class="nc" id="L104">    private int assignmentId = 0;</span>
+
+    @Override
+    public synchronized String toString() {
+<span class="nc" id="L108">        return &quot;SubscriptionState{&quot; +</span>
+            &quot;type=&quot; + subscriptionType +
+            &quot;, subscribedPattern=&quot; + subscribedPattern +
+<span class="nc" id="L111">            &quot;, subscription=&quot; + String.join(&quot;,&quot;, subscription) +</span>
+<span class="nc" id="L112">            &quot;, groupSubscription=&quot; + String.join(&quot;,&quot;, groupSubscription) +</span>
+            &quot;, defaultResetStrategy=&quot; + defaultResetStrategy +
+<span class="nc" id="L114">            &quot;, assignment=&quot; + assignment.partitionStateValues() + &quot; (id=&quot; + assignmentId + &quot;)}&quot;;</span>
+    }
+
+    public synchronized String prettyString() {
+<span class="nc bnc" id="L118" title="All 5 branches missed.">        switch (subscriptionType) {</span>
+            case NONE:
+<span class="nc" id="L120">                return &quot;None&quot;;</span>
+            case AUTO_TOPICS:
+<span class="nc" id="L122">                return &quot;Subscribe(&quot; + String.join(&quot;,&quot;, subscription) + &quot;)&quot;;</span>
+            case AUTO_PATTERN:
+<span class="nc" id="L124">                return &quot;Subscribe(&quot; + subscribedPattern + &quot;)&quot;;</span>
+            case USER_ASSIGNED:
+<span class="nc" id="L126">                return &quot;Assign(&quot; + assignedPartitions() + &quot; , id=&quot; + assignmentId + &quot;)&quot;;</span>
+            default:
+<span class="nc" id="L128">                throw new IllegalStateException(&quot;Unrecognized subscription type: &quot; + subscriptionType);</span>
+        }
+    }
+
+<span class="nc" id="L132">    public SubscriptionState(LogContext logContext, OffsetResetStrategy defaultResetStrategy) {</span>
+<span class="nc" id="L133">        this.log = logContext.logger(this.getClass());</span>
+<span class="nc" id="L134">        this.defaultResetStrategy = defaultResetStrategy;</span>
+<span class="nc" id="L135">        this.subscription = new HashSet&lt;&gt;();</span>
+<span class="nc" id="L136">        this.assignment = new PartitionStates&lt;&gt;();</span>
+<span class="nc" id="L137">        this.groupSubscription = new HashSet&lt;&gt;();</span>
+<span class="nc" id="L138">        this.subscribedPattern = null;</span>
+<span class="nc" id="L139">        this.subscriptionType = SubscriptionType.NONE;</span>
+<span class="nc" id="L140">    }</span>
+
+    /**
+     * Monotonically increasing id which is incremented after every assignment change. This can
+     * be used to check when an assignment has changed.
+     *
+     * @return The current assignment Id
+     */
+    synchronized int assignmentId() {
+<span class="nc" id="L149">        return assignmentId;</span>
+    }
+
+    /**
+     * This method sets the subscription type if it is not already set (i.e. when it is NONE),
+     * or verifies that the subscription type is equal to the give type when it is set (i.e.
+     * when it is not NONE)
+     * @param type The given subscription type
+     */
+    private void setSubscriptionType(SubscriptionType type) {
+<span class="nc bnc" id="L159" title="All 2 branches missed.">        if (this.subscriptionType == SubscriptionType.NONE)</span>
+<span class="nc" id="L160">            this.subscriptionType = type;</span>
+<span class="nc bnc" id="L161" title="All 2 branches missed.">        else if (this.subscriptionType != type)</span>
+<span class="nc" id="L162">            throw new IllegalStateException(SUBSCRIPTION_EXCEPTION_MESSAGE);</span>
+<span class="nc" id="L163">    }</span>
+
+    public synchronized boolean subscribe(Set&lt;String&gt; topics, ConsumerRebalanceListener listener) {
+<span class="nc" id="L166">        registerRebalanceListener(listener);</span>
+<span class="nc" id="L167">        setSubscriptionType(SubscriptionType.AUTO_TOPICS);</span>
+<span class="nc" id="L168">        return changeSubscription(topics);</span>
+    }
+
+    public synchronized void subscribe(Pattern pattern, ConsumerRebalanceListener listener) {
+<span class="nc" id="L172">        registerRebalanceListener(listener);</span>
+<span class="nc" id="L173">        setSubscriptionType(SubscriptionType.AUTO_PATTERN);</span>
+<span class="nc" id="L174">        this.subscribedPattern = pattern;</span>
+<span class="nc" id="L175">    }</span>
+
+    public synchronized boolean subscribeFromPattern(Set&lt;String&gt; topics) {
+<span class="nc bnc" id="L178" title="All 2 branches missed.">        if (subscriptionType != SubscriptionType.AUTO_PATTERN)</span>
+<span class="nc" id="L179">            throw new IllegalArgumentException(&quot;Attempt to subscribe from pattern while subscription type set to &quot; +</span>
+                    subscriptionType);
+
+<span class="nc" id="L182">        return changeSubscription(topics);</span>
+    }
+
+    private boolean changeSubscription(Set&lt;String&gt; topicsToSubscribe) {
+<span class="nc bnc" id="L186" title="All 2 branches missed.">        if (subscription.equals(topicsToSubscribe))</span>
+<span class="nc" id="L187">            return false;</span>
+
+<span class="nc" id="L189">        subscription = topicsToSubscribe;</span>
+<span class="nc" id="L190">        return true;</span>
+    }
+
+    /**
+     * Set the current group subscription. This is used by the group leader to ensure
+     * that it receives metadata updates for all topics that the group is interested in.
+     *
+     * @param topics All topics from the group subscription
+     * @return true if the group subscription contains topics which are not part of the local subscription
+     */
+    synchronized boolean groupSubscribe(Collection&lt;String&gt; topics) {
+<span class="nc bnc" id="L201" title="All 2 branches missed.">        if (!hasAutoAssignedPartitions())</span>
+<span class="nc" id="L202">            throw new IllegalStateException(SUBSCRIPTION_EXCEPTION_MESSAGE);</span>
+<span class="nc" id="L203">        groupSubscription = new HashSet&lt;&gt;(topics);</span>
+<span class="nc bnc" id="L204" title="All 2 branches missed.">        return !subscription.containsAll(groupSubscription);</span>
+    }
+
+    /**
+     * Reset the group's subscription to only contain topics subscribed by this consumer.
+     */
+    synchronized void resetGroupSubscription() {
+<span class="nc" id="L211">        groupSubscription = Collections.emptySet();</span>
+<span class="nc" id="L212">    }</span>
+
+    /**
+     * Change the assignment to the specified partitions provided by the user,
+     * note this is different from {@link #assignFromSubscribed(Collection)}
+     * whose input partitions are provided from the subscribed topics.
+     */
+    public synchronized boolean assignFromUser(Set&lt;TopicPartition&gt; partitions) {
+<span class="nc" id="L220">        setSubscriptionType(SubscriptionType.USER_ASSIGNED);</span>
+
+<span class="nc bnc" id="L222" title="All 2 branches missed.">        if (this.assignment.partitionSet().equals(partitions))</span>
+<span class="nc" id="L223">            return false;</span>
+
+<span class="nc" id="L225">        assignmentId++;</span>
+
+        // update the subscribed topics
+<span class="nc" id="L228">        Set&lt;String&gt; manualSubscribedTopics = new HashSet&lt;&gt;();</span>
+<span class="nc" id="L229">        Map&lt;TopicPartition, TopicPartitionState&gt; partitionToState = new HashMap&lt;&gt;();</span>
+<span class="nc bnc" id="L230" title="All 2 branches missed.">        for (TopicPartition partition : partitions) {</span>
+<span class="nc" id="L231">            TopicPartitionState state = assignment.stateValue(partition);</span>
+<span class="nc bnc" id="L232" title="All 2 branches missed.">            if (state == null)</span>
+<span class="nc" id="L233">                state = new TopicPartitionState();</span>
+<span class="nc" id="L234">            partitionToState.put(partition, state);</span>
+
+<span class="nc" id="L236">            manualSubscribedTopics.add(partition.topic());</span>
+<span class="nc" id="L237">        }</span>
+
+<span class="nc" id="L239">        this.assignment.set(partitionToState);</span>
+<span class="nc" id="L240">        return changeSubscription(manualSubscribedTopics);</span>
+    }
+
+    /**
+     * @return true if assignments matches subscription, otherwise false
+     */
+    public synchronized boolean checkAssignmentMatchedSubscription(Collection&lt;TopicPartition&gt; assignments) {
+<span class="nc bnc" id="L247" title="All 2 branches missed.">        for (TopicPartition topicPartition : assignments) {</span>
+<span class="nc bnc" id="L248" title="All 2 branches missed.">            if (this.subscribedPattern != null) {</span>
+<span class="nc bnc" id="L249" title="All 2 branches missed.">                if (!this.subscribedPattern.matcher(topicPartition.topic()).matches()) {</span>
+<span class="nc" id="L250">                    log.info(&quot;Assigned partition {} for non-subscribed topic regex pattern; subscription pattern is {}&quot;,</span>
+                        topicPartition,
+                        this.subscribedPattern);
+
+<span class="nc" id="L254">                    return false;</span>
+                }
+            } else {
+<span class="nc bnc" id="L257" title="All 2 branches missed.">                if (!this.subscription.contains(topicPartition.topic())) {</span>
+<span class="nc" id="L258">                    log.info(&quot;Assigned partition {} for non-subscribed topic; subscription is {}&quot;, topicPartition, this.subscription);</span>
+
+<span class="nc" id="L260">                    return false;</span>
+                }
+            }
+<span class="nc" id="L263">        }</span>
+
+<span class="nc" id="L265">        return true;</span>
+    }
+
+    /**
+     * Change the assignment to the specified partitions returned from the coordinator, note this is
+     * different from {@link #assignFromUser(Set)} which directly set the assignment from user inputs.
+     */
+    public synchronized void assignFromSubscribed(Collection&lt;TopicPartition&gt; assignments) {
+<span class="nc bnc" id="L273" title="All 2 branches missed.">        if (!this.hasAutoAssignedPartitions())</span>
+<span class="nc" id="L274">            throw new IllegalArgumentException(&quot;Attempt to dynamically assign partitions while manual assignment in use&quot;);</span>
+
+<span class="nc" id="L276">        Map&lt;TopicPartition, TopicPartitionState&gt; assignedPartitionStates = new HashMap&lt;&gt;(assignments.size());</span>
+<span class="nc bnc" id="L277" title="All 2 branches missed.">        for (TopicPartition tp : assignments) {</span>
+<span class="nc" id="L278">            TopicPartitionState state = this.assignment.stateValue(tp);</span>
+<span class="nc bnc" id="L279" title="All 2 branches missed.">            if (state == null)</span>
+<span class="nc" id="L280">                state = new TopicPartitionState();</span>
+<span class="nc" id="L281">            assignedPartitionStates.put(tp, state);</span>
+<span class="nc" id="L282">        }</span>
+
+<span class="nc" id="L284">        assignmentId++;</span>
+<span class="nc" id="L285">        this.assignment.set(assignedPartitionStates);</span>
+<span class="nc" id="L286">    }</span>
+
+    private void registerRebalanceListener(ConsumerRebalanceListener listener) {
+<span class="nc bnc" id="L289" title="All 2 branches missed.">        if (listener == null)</span>
+<span class="nc" id="L290">            throw new IllegalArgumentException(&quot;RebalanceListener cannot be null&quot;);</span>
+<span class="nc" id="L291">        this.rebalanceListener = listener;</span>
+<span class="nc" id="L292">    }</span>
+
+    /**
+     * Check whether pattern subscription is in use.
+     *
+     */
+    synchronized boolean hasPatternSubscription() {
+<span class="nc bnc" id="L299" title="All 2 branches missed.">        return this.subscriptionType == SubscriptionType.AUTO_PATTERN;</span>
+    }
+
+    public synchronized boolean hasNoSubscriptionOrUserAssignment() {
+<span class="nc bnc" id="L303" title="All 2 branches missed.">        return this.subscriptionType == SubscriptionType.NONE;</span>
+    }
+
+    public synchronized void unsubscribe() {
+<span class="nc" id="L307">        this.subscription = Collections.emptySet();</span>
+<span class="nc" id="L308">        this.groupSubscription = Collections.emptySet();</span>
+<span class="nc" id="L309">        this.assignment.clear();</span>
+<span class="nc" id="L310">        this.subscribedPattern = null;</span>
+<span class="nc" id="L311">        this.subscriptionType = SubscriptionType.NONE;</span>
+<span class="nc" id="L312">        this.assignmentId++;</span>
+<span class="nc" id="L313">    }</span>
+
+    /**
+     * Check whether a topic matches a subscribed pattern.
+     *
+     * @return true if pattern subscription is in use and the topic matches the subscribed pattern, false otherwise
+     */
+    synchronized boolean matchesSubscribedPattern(String topic) {
+<span class="nc" id="L321">        Pattern pattern = this.subscribedPattern;</span>
+<span class="nc bnc" id="L322" title="All 4 branches missed.">        if (hasPatternSubscription() &amp;&amp; pattern != null)</span>
+<span class="nc" id="L323">            return pattern.matcher(topic).matches();</span>
+<span class="nc" id="L324">        return false;</span>
+    }
+
+    public synchronized Set&lt;String&gt; subscription() {
+<span class="nc bnc" id="L328" title="All 2 branches missed.">        if (hasAutoAssignedPartitions())</span>
+<span class="nc" id="L329">            return this.subscription;</span>
+<span class="nc" id="L330">        return Collections.emptySet();</span>
+    }
+
+    public synchronized Set&lt;TopicPartition&gt; pausedPartitions() {
+<span class="nc" id="L334">        return collectPartitions(TopicPartitionState::isPaused);</span>
+    }
+
+    /**
+     * Get the subscription topics for which metadata is required. For the leader, this will include
+     * the union of the subscriptions of all group members. For followers, it is just that member's
+     * subscription. This is used when querying topic metadata to detect the metadata changes which would
+     * require rebalancing. The leader fetches metadata for all topics in the group so that it
+     * can do the partition assignment (which requires at least partition counts for all topics
+     * to be assigned).
+     *
+     * @return The union of all subscribed topics in the group if this member is the leader
+     *   of the current generation; otherwise it returns the same set as {@link #subscription()}
+     */
+    synchronized Set&lt;String&gt; metadataTopics() {
+<span class="nc bnc" id="L349" title="All 2 branches missed.">        if (groupSubscription.isEmpty())</span>
+<span class="nc" id="L350">            return subscription;</span>
+<span class="nc bnc" id="L351" title="All 2 branches missed.">        else if (groupSubscription.containsAll(subscription))</span>
+<span class="nc" id="L352">            return groupSubscription;</span>
+        else {
+            // When subscription changes `groupSubscription` may be outdated, ensure that
+            // new subscription topics are returned.
+<span class="nc" id="L356">            Set&lt;String&gt; topics = new HashSet&lt;&gt;(groupSubscription);</span>
+<span class="nc" id="L357">            topics.addAll(subscription);</span>
+<span class="nc" id="L358">            return topics;</span>
+        }
+    }
+
+    synchronized boolean needsMetadata(String topic) {
+<span class="nc bnc" id="L363" title="All 4 branches missed.">        return subscription.contains(topic) || groupSubscription.contains(topic);</span>
+    }
+
+    private TopicPartitionState assignedState(TopicPartition tp) {
+<span class="nc" id="L367">        TopicPartitionState state = this.assignment.stateValue(tp);</span>
+<span class="nc bnc" id="L368" title="All 2 branches missed.">        if (state == null)</span>
+<span class="nc" id="L369">            throw new IllegalStateException(&quot;No current assignment for partition &quot; + tp);</span>
+<span class="nc" id="L370">        return state;</span>
+    }
+
+    private TopicPartitionState assignedStateOrNull(TopicPartition tp) {
+<span class="nc" id="L374">        return this.assignment.stateValue(tp);</span>
+    }
+
+    public synchronized void seekValidated(TopicPartition tp, FetchPosition position) {
+<span class="nc" id="L378">        assignedState(tp).seekValidated(position);</span>
+<span class="nc" id="L379">    }</span>
+
+    public void seek(TopicPartition tp, long offset) {
+<span class="nc" id="L382">        seekValidated(tp, new FetchPosition(offset));</span>
+<span class="nc" id="L383">    }</span>
+
+    public void seekUnvalidated(TopicPartition tp, FetchPosition position) {
+<span class="nc" id="L386">        assignedState(tp).seekUnvalidated(position);</span>
+<span class="nc" id="L387">    }</span>
+
+    synchronized void maybeSeekUnvalidated(TopicPartition tp, FetchPosition position, OffsetResetStrategy requestedResetStrategy) {
+<span class="nc" id="L390">        TopicPartitionState state = assignedStateOrNull(tp);</span>
+<span class="nc bnc" id="L391" title="All 2 branches missed.">        if (state == null) {</span>
+<span class="nc" id="L392">            log.debug(&quot;Skipping reset of partition {} since it is no longer assigned&quot;, tp);</span>
+<span class="nc bnc" id="L393" title="All 2 branches missed.">        } else if (!state.awaitingReset()) {</span>
+<span class="nc" id="L394">            log.debug(&quot;Skipping reset of partition {} since reset is no longer needed&quot;, tp);</span>
+<span class="nc bnc" id="L395" title="All 2 branches missed.">        } else if (requestedResetStrategy != state.resetStrategy) {</span>
+<span class="nc" id="L396">            log.debug(&quot;Skipping reset of partition {} since an alternative reset has been requested&quot;, tp);</span>
+        } else {
+<span class="nc" id="L398">            log.info(&quot;Resetting offset for partition {} to position {}.&quot;, tp, position);</span>
+<span class="nc" id="L399">            state.seekUnvalidated(position);</span>
+        }
+<span class="nc" id="L401">    }</span>
+
+    /**
+     * @return a modifiable copy of the currently assigned partitions
+     */
+    public synchronized Set&lt;TopicPartition&gt; assignedPartitions() {
+<span class="nc" id="L407">        return new HashSet&lt;&gt;(this.assignment.partitionSet());</span>
+    }
+
+    /**
+     * @return a modifiable copy of the currently assigned partitions as a list
+     */
+    public synchronized List&lt;TopicPartition&gt; assignedPartitionsList() {
+<span class="nc" id="L414">        return new ArrayList&lt;&gt;(this.assignment.partitionSet());</span>
+    }
+
+    /**
+     * Provides the number of assigned partitions in a thread safe manner.
+     * @return the number of assigned partitions.
+     */
+    synchronized int numAssignedPartitions() {
+<span class="nc" id="L422">        return this.assignment.size();</span>
+    }
+
+    // Visible for testing
+    public synchronized List&lt;TopicPartition&gt; fetchablePartitions(Predicate&lt;TopicPartition&gt; isAvailable) {
+        // Since this is in the hot-path for fetching, we do this instead of using java.util.stream API
+<span class="nc" id="L428">        List&lt;TopicPartition&gt; result = new ArrayList&lt;&gt;();</span>
+<span class="nc" id="L429">        assignment.forEach((topicPartition, topicPartitionState) -&gt; {</span>
+            // Cheap check is first to avoid evaluating the predicate if possible
+<span class="nc bnc" id="L431" title="All 4 branches missed.">            if (topicPartitionState.isFetchable() &amp;&amp; isAvailable.test(topicPartition)) {</span>
+<span class="nc" id="L432">                result.add(topicPartition);</span>
+            }
+<span class="nc" id="L434">        });</span>
+<span class="nc" id="L435">        return result;</span>
+    }
+
+    public synchronized boolean hasAutoAssignedPartitions() {
+<span class="nc bnc" id="L439" title="All 4 branches missed.">        return this.subscriptionType == SubscriptionType.AUTO_TOPICS || this.subscriptionType == SubscriptionType.AUTO_PATTERN;</span>
+    }
+
+    public synchronized void position(TopicPartition tp, FetchPosition position) {
+<span class="nc" id="L443">        assignedState(tp).position(position);</span>
+<span class="nc" id="L444">    }</span>
+
+    /**
+     * Enter the offset validation state if the leader for this partition is known to support a usable version of the
+     * OffsetsForLeaderEpoch API. If the leader node does not support the API, simply complete the offset validation.
+     *
+     * @param apiVersions supported API versions
+     * @param tp topic partition to validate
+     * @param leaderAndEpoch leader epoch of the topic partition
+     * @return true if we enter the offset validation state
+     */
+    public synchronized boolean maybeValidatePositionForCurrentLeader(ApiVersions apiVersions,
+                                                                      TopicPartition tp,
+                                                                      Metadata.LeaderAndEpoch leaderAndEpoch) {
+<span class="nc bnc" id="L458" title="All 2 branches missed.">        if (leaderAndEpoch.leader.isPresent()) {</span>
+<span class="nc" id="L459">            NodeApiVersions nodeApiVersions = apiVersions.get(leaderAndEpoch.leader.get().idString());</span>
+<span class="nc bnc" id="L460" title="All 4 branches missed.">            if (nodeApiVersions == null || hasUsableOffsetForLeaderEpochVersion(nodeApiVersions)) {</span>
+<span class="nc" id="L461">                return assignedState(tp).maybeValidatePosition(leaderAndEpoch);</span>
+            } else {
+                // If the broker does not support a newer version of OffsetsForLeaderEpoch, we skip validation
+<span class="nc" id="L464">                assignedState(tp).updatePositionLeaderNoValidation(leaderAndEpoch);</span>
+<span class="nc" id="L465">                return false;</span>
+            }
+        } else {
+<span class="nc" id="L468">            return assignedState(tp).maybeValidatePosition(leaderAndEpoch);</span>
+        }
+    }
+
+    /**
+     * Attempt to complete validation with the end offset returned from the OffsetForLeaderEpoch request.
+     * @return Log truncation details if detected and no reset policy is defined.
+     */
+    public synchronized Optional&lt;LogTruncation&gt; maybeCompleteValidation(TopicPartition tp,
+                                                                        FetchPosition requestPosition,
+                                                                        EpochEndOffset epochEndOffset) {
+<span class="nc" id="L479">        TopicPartitionState state = assignedStateOrNull(tp);</span>
+<span class="nc bnc" id="L480" title="All 2 branches missed.">        if (state == null) {</span>
+<span class="nc" id="L481">            log.debug(&quot;Skipping completed validation for partition {} which is not currently assigned.&quot;, tp);</span>
+<span class="nc bnc" id="L482" title="All 2 branches missed.">        } else if (!state.awaitingValidation()) {</span>
+<span class="nc" id="L483">            log.debug(&quot;Skipping completed validation for partition {} which is no longer expecting validation.&quot;, tp);</span>
+        } else {
+<span class="nc" id="L485">            SubscriptionState.FetchPosition currentPosition = state.position;</span>
+<span class="nc bnc" id="L486" title="All 2 branches missed.">            if (!currentPosition.equals(requestPosition)) {</span>
+<span class="nc" id="L487">                log.debug(&quot;Skipping completed validation for partition {} since the current position {} &quot; +</span>
+                          &quot;no longer matches the position {} when the request was sent&quot;,
+                          tp, currentPosition, requestPosition);
+<span class="nc bnc" id="L490" title="All 2 branches missed.">            } else if (epochEndOffset.endOffset() == UNDEFINED_EPOCH_OFFSET ||</span>
+<span class="nc bnc" id="L491" title="All 2 branches missed.">                        epochEndOffset.leaderEpoch() == UNDEFINED_EPOCH) {</span>
+<span class="nc bnc" id="L492" title="All 2 branches missed.">                if (hasDefaultOffsetResetPolicy()) {</span>
+<span class="nc" id="L493">                    log.info(&quot;Truncation detected for partition {} at offset {}, resetting offset&quot;,</span>
+                             tp, currentPosition);
+<span class="nc" id="L495">                    requestOffsetReset(tp);</span>
+                } else {
+<span class="nc" id="L497">                    log.warn(&quot;Truncation detected for partition {} at offset {}, but no reset policy is set&quot;,</span>
+                             tp, currentPosition);
+<span class="nc" id="L499">                    return Optional.of(new LogTruncation(tp, requestPosition, Optional.empty()));</span>
+                }
+<span class="nc bnc" id="L501" title="All 2 branches missed.">            } else if (epochEndOffset.endOffset() &lt; currentPosition.offset) {</span>
+<span class="nc bnc" id="L502" title="All 2 branches missed.">                if (hasDefaultOffsetResetPolicy()) {</span>
+<span class="nc" id="L503">                    SubscriptionState.FetchPosition newPosition = new SubscriptionState.FetchPosition(</span>
+<span class="nc" id="L504">                            epochEndOffset.endOffset(), Optional.of(epochEndOffset.leaderEpoch()),</span>
+                            currentPosition.currentLeader);
+<span class="nc" id="L506">                    log.info(&quot;Truncation detected for partition {} at offset {}, resetting offset to &quot; +</span>
+                             &quot;the first offset known to diverge {}&quot;, tp, currentPosition, newPosition);
+<span class="nc" id="L508">                    state.seekValidated(newPosition);</span>
+<span class="nc" id="L509">                } else {</span>
+<span class="nc" id="L510">                    OffsetAndMetadata divergentOffset = new OffsetAndMetadata(epochEndOffset.endOffset(),</span>
+<span class="nc" id="L511">                        Optional.of(epochEndOffset.leaderEpoch()), null);</span>
+<span class="nc" id="L512">                    log.warn(&quot;Truncation detected for partition {} at offset {} (the end offset from the &quot; +</span>
+                             &quot;broker is {}), but no reset policy is set&quot;, tp, currentPosition, divergentOffset);
+<span class="nc" id="L514">                    return Optional.of(new LogTruncation(tp, requestPosition, Optional.of(divergentOffset)));</span>
+                }
+            } else {
+<span class="nc" id="L517">                state.completeValidation();</span>
+            }
+        }
+
+<span class="nc" id="L521">        return Optional.empty();</span>
+    }
+
+    public synchronized boolean awaitingValidation(TopicPartition tp) {
+<span class="nc" id="L525">        return assignedState(tp).awaitingValidation();</span>
+    }
+
+    public synchronized void completeValidation(TopicPartition tp) {
+<span class="nc" id="L529">        assignedState(tp).completeValidation();</span>
+<span class="nc" id="L530">    }</span>
+
+    public synchronized FetchPosition validPosition(TopicPartition tp) {
+<span class="nc" id="L533">        return assignedState(tp).validPosition();</span>
+    }
+
+    public synchronized FetchPosition position(TopicPartition tp) {
+<span class="nc" id="L537">        return assignedState(tp).position;</span>
+    }
+
+    public synchronized Long partitionLag(TopicPartition tp, IsolationLevel isolationLevel) {
+<span class="nc" id="L541">        TopicPartitionState topicPartitionState = assignedState(tp);</span>
+<span class="nc bnc" id="L542" title="All 2 branches missed.">        if (topicPartitionState.position == null) {</span>
+<span class="nc" id="L543">            return null;</span>
+<span class="nc bnc" id="L544" title="All 2 branches missed.">        } else if (isolationLevel == IsolationLevel.READ_COMMITTED) {</span>
+<span class="nc bnc" id="L545" title="All 2 branches missed.">            return topicPartitionState.lastStableOffset == null ? null : topicPartitionState.lastStableOffset - topicPartitionState.position.offset;</span>
+        } else {
+<span class="nc bnc" id="L547" title="All 2 branches missed.">            return topicPartitionState.highWatermark == null ? null : topicPartitionState.highWatermark - topicPartitionState.position.offset;</span>
+        }
+    }
+
+    public synchronized Long partitionEndOffset(TopicPartition tp, IsolationLevel isolationLevel) {
+<span class="nc" id="L552">        TopicPartitionState topicPartitionState = assignedState(tp);</span>
+<span class="nc bnc" id="L553" title="All 2 branches missed.">        if (isolationLevel == IsolationLevel.READ_COMMITTED) {</span>
+<span class="nc" id="L554">            return topicPartitionState.lastStableOffset;</span>
+        } else {
+<span class="nc" id="L556">            return topicPartitionState.highWatermark;</span>
+        }
+    }
+
+    public synchronized void requestPartitionEndOffset(TopicPartition tp) {
+<span class="nc" id="L561">        TopicPartitionState topicPartitionState = assignedState(tp);</span>
+<span class="nc" id="L562">        topicPartitionState.requestEndOffset();</span>
+<span class="nc" id="L563">    }</span>
+
+    public synchronized boolean partitionEndOffsetRequested(TopicPartition tp) {
+<span class="nc" id="L566">        TopicPartitionState topicPartitionState = assignedState(tp);</span>
+<span class="nc" id="L567">        return topicPartitionState.endOffsetRequested();</span>
+    }
+
+    synchronized Long partitionLead(TopicPartition tp) {
+<span class="nc" id="L571">        TopicPartitionState topicPartitionState = assignedState(tp);</span>
+<span class="nc bnc" id="L572" title="All 2 branches missed.">        return topicPartitionState.logStartOffset == null ? null : topicPartitionState.position.offset - topicPartitionState.logStartOffset;</span>
+    }
+
+    synchronized void updateHighWatermark(TopicPartition tp, long highWatermark) {
+<span class="nc" id="L576">        assignedState(tp).highWatermark(highWatermark);</span>
+<span class="nc" id="L577">    }</span>
+
+    synchronized void updateLogStartOffset(TopicPartition tp, long logStartOffset) {
+<span class="nc" id="L580">        assignedState(tp).logStartOffset(logStartOffset);</span>
+<span class="nc" id="L581">    }</span>
+
+    synchronized void updateLastStableOffset(TopicPartition tp, long lastStableOffset) {
+<span class="nc" id="L584">        assignedState(tp).lastStableOffset(lastStableOffset);</span>
+<span class="nc" id="L585">    }</span>
+
+    /**
+     * Set the preferred read replica with a lease timeout. After this time, the replica will no longer be valid and
+     * {@link #preferredReadReplica(TopicPartition, long)} will return an empty result.
+     *
+     * @param tp The topic partition
+     * @param preferredReadReplicaId The preferred read replica
+     * @param timeMs The time at which this preferred replica is no longer valid
+     */
+    public synchronized void updatePreferredReadReplica(TopicPartition tp, int preferredReadReplicaId, LongSupplier timeMs) {
+<span class="nc" id="L596">        assignedState(tp).updatePreferredReadReplica(preferredReadReplicaId, timeMs);</span>
+<span class="nc" id="L597">    }</span>
+
+    /**
+     * Get the preferred read replica
+     *
+     * @param tp The topic partition
+     * @param timeMs The current time
+     * @return Returns the current preferred read replica, if it has been set and if it has not expired.
+     */
+    public synchronized Optional&lt;Integer&gt; preferredReadReplica(TopicPartition tp, long timeMs) {
+<span class="nc" id="L607">        final TopicPartitionState topicPartitionState = assignedStateOrNull(tp);</span>
+<span class="nc bnc" id="L608" title="All 2 branches missed.">        if (topicPartitionState == null) {</span>
+<span class="nc" id="L609">            return Optional.empty();</span>
+        } else {
+<span class="nc" id="L611">            return topicPartitionState.preferredReadReplica(timeMs);</span>
+        }
+    }
+
+    /**
+     * Unset the preferred read replica. This causes the fetcher to go back to the leader for fetches.
+     *
+     * @param tp The topic partition
+     * @return true if the preferred read replica was set, false otherwise.
+     */
+    public synchronized Optional&lt;Integer&gt; clearPreferredReadReplica(TopicPartition tp) {
+<span class="nc" id="L622">        return assignedState(tp).clearPreferredReadReplica();</span>
+    }
+
+    public synchronized Map&lt;TopicPartition, OffsetAndMetadata&gt; allConsumed() {
+<span class="nc" id="L626">        Map&lt;TopicPartition, OffsetAndMetadata&gt; allConsumed = new HashMap&lt;&gt;();</span>
+<span class="nc" id="L627">        assignment.forEach((topicPartition, partitionState) -&gt; {</span>
+<span class="nc bnc" id="L628" title="All 2 branches missed.">            if (partitionState.hasValidPosition())</span>
+<span class="nc" id="L629">                allConsumed.put(topicPartition, new OffsetAndMetadata(partitionState.position.offset,</span>
+<span class="nc" id="L630">                        partitionState.position.offsetEpoch, &quot;&quot;));</span>
+<span class="nc" id="L631">        });</span>
+<span class="nc" id="L632">        return allConsumed;</span>
+    }
+
+    public synchronized void requestOffsetReset(TopicPartition partition, OffsetResetStrategy offsetResetStrategy) {
+<span class="nc" id="L636">        assignedState(partition).reset(offsetResetStrategy);</span>
+<span class="nc" id="L637">    }</span>
+
+    public synchronized void requestOffsetReset(Collection&lt;TopicPartition&gt; partitions, OffsetResetStrategy offsetResetStrategy) {
+<span class="nc" id="L640">        partitions.forEach(tp -&gt; {</span>
+<span class="nc" id="L641">            log.info(&quot;Seeking to {} offset of partition {}&quot;, offsetResetStrategy, tp);</span>
+<span class="nc" id="L642">            assignedState(tp).reset(offsetResetStrategy);</span>
+<span class="nc" id="L643">        });</span>
+<span class="nc" id="L644">    }</span>
+
+    public void requestOffsetReset(TopicPartition partition) {
+<span class="nc" id="L647">        requestOffsetReset(partition, defaultResetStrategy);</span>
+<span class="nc" id="L648">    }</span>
+
+    synchronized void setNextAllowedRetry(Set&lt;TopicPartition&gt; partitions, long nextAllowResetTimeMs) {
+<span class="nc bnc" id="L651" title="All 2 branches missed.">        for (TopicPartition partition : partitions) {</span>
+<span class="nc" id="L652">            assignedState(partition).setNextAllowedRetry(nextAllowResetTimeMs);</span>
+<span class="nc" id="L653">        }</span>
+<span class="nc" id="L654">    }</span>
+
+    boolean hasDefaultOffsetResetPolicy() {
+<span class="nc bnc" id="L657" title="All 2 branches missed.">        return defaultResetStrategy != OffsetResetStrategy.NONE;</span>
+    }
+
+    public synchronized boolean isOffsetResetNeeded(TopicPartition partition) {
+<span class="nc" id="L661">        return assignedState(partition).awaitingReset();</span>
+    }
+
+    public synchronized OffsetResetStrategy resetStrategy(TopicPartition partition) {
+<span class="nc" id="L665">        return assignedState(partition).resetStrategy();</span>
+    }
+
+    public synchronized boolean hasAllFetchPositions() {
+        // Since this is in the hot-path for fetching, we do this instead of using java.util.stream API
+<span class="nc" id="L670">        Iterator&lt;TopicPartitionState&gt; it = assignment.stateIterator();</span>
+<span class="nc bnc" id="L671" title="All 2 branches missed.">        while (it.hasNext()) {</span>
+<span class="nc bnc" id="L672" title="All 2 branches missed.">            if (!it.next().hasValidPosition()) {</span>
+<span class="nc" id="L673">                return false;</span>
+            }
+        }
+<span class="nc" id="L676">        return true;</span>
+    }
+
+    public synchronized Set&lt;TopicPartition&gt; initializingPartitions() {
+<span class="nc" id="L680">        return collectPartitions(state -&gt; state.fetchState.equals(FetchStates.INITIALIZING));</span>
+    }
+
+    private Set&lt;TopicPartition&gt; collectPartitions(Predicate&lt;TopicPartitionState&gt; filter) {
+<span class="nc" id="L684">        Set&lt;TopicPartition&gt; result = new HashSet&lt;&gt;();</span>
+<span class="nc" id="L685">        assignment.forEach((topicPartition, topicPartitionState) -&gt; {</span>
+<span class="nc bnc" id="L686" title="All 2 branches missed.">            if (filter.test(topicPartitionState)) {</span>
+<span class="nc" id="L687">                result.add(topicPartition);</span>
+            }
+<span class="nc" id="L689">        });</span>
+<span class="nc" id="L690">        return result;</span>
+    }
+
+
+    public synchronized void resetInitializingPositions() {
+<span class="nc" id="L695">        final Map&lt;TopicPartition, FetchState&gt; partitionsWithNoOffsetsAndStates = new HashMap&lt;&gt;();</span>
+<span class="nc" id="L696">        assignment.forEach((tp, partitionState) -&gt; {</span>
+<span class="nc bnc" id="L697" title="All 2 branches missed.">            if (partitionState.fetchState.equals(FetchStates.INITIALIZING)) {</span>
+<span class="nc bnc" id="L698" title="All 2 branches missed.">                if (defaultResetStrategy == OffsetResetStrategy.NONE)</span>
+<span class="nc" id="L699">                    partitionsWithNoOffsetsAndStates.put(tp, partitionState.fetchState);</span>
+                else
+<span class="nc" id="L701">                    requestOffsetReset(tp);</span>
+            }
+<span class="nc" id="L703">        });</span>
+
+<span class="nc bnc" id="L705" title="All 2 branches missed.">        if (!partitionsWithNoOffsetsAndStates.isEmpty())</span>
+<span class="nc" id="L706">            throw new NoOffsetForPartitionException(partitionsWithNoOffsetsAndStates);</span>
+<span class="nc" id="L707">    }</span>
+
+    public synchronized Set&lt;TopicPartition&gt; partitionsNeedingReset(long nowMs) {
+<span class="nc bnc" id="L710" title="All 4 branches missed.">        return collectPartitions(state -&gt; state.awaitingReset() &amp;&amp; !state.awaitingRetryBackoff(nowMs));</span>
+    }
+
+    public synchronized Set&lt;TopicPartition&gt; partitionsNeedingValidation(long nowMs) {
+<span class="nc bnc" id="L714" title="All 4 branches missed.">        return collectPartitions(state -&gt; state.awaitingValidation() &amp;&amp; !state.awaitingRetryBackoff(nowMs));</span>
+    }
+
+    public synchronized boolean isAssigned(TopicPartition tp) {
+<span class="nc" id="L718">        return assignment.contains(tp);</span>
+    }
+
+    public synchronized boolean areAllAssigned(Collection&lt;TopicPartition&gt; tps) {
+<span class="nc" id="L722">        return assignment.containsAll(tps);</span>
+    }
+
+    public synchronized boolean isPaused(TopicPartition tp) {
+<span class="nc" id="L726">        TopicPartitionState assignedOrNull = assignedStateOrNull(tp);</span>
+<span class="nc bnc" id="L727" title="All 4 branches missed.">        return assignedOrNull != null &amp;&amp; assignedOrNull.isPaused();</span>
+    }
+
+    synchronized boolean isFetchable(TopicPartition tp) {
+<span class="nc" id="L731">        TopicPartitionState assignedOrNull = assignedStateOrNull(tp);</span>
+<span class="nc bnc" id="L732" title="All 4 branches missed.">        return assignedOrNull != null &amp;&amp; assignedOrNull.isFetchable();</span>
+    }
+
+    public synchronized boolean hasValidPosition(TopicPartition tp) {
+<span class="nc" id="L736">        TopicPartitionState assignedOrNull = assignedStateOrNull(tp);</span>
+<span class="nc bnc" id="L737" title="All 4 branches missed.">        return assignedOrNull != null &amp;&amp; assignedOrNull.hasValidPosition();</span>
+    }
+
+    public synchronized void pause(TopicPartition tp) {
+<span class="nc" id="L741">        assignedState(tp).pause();</span>
+<span class="nc" id="L742">    }</span>
+
+    public synchronized void resume(TopicPartition tp) {
+<span class="nc" id="L745">        assignedState(tp).resume();</span>
+<span class="nc" id="L746">    }</span>
+
+    synchronized void requestFailed(Set&lt;TopicPartition&gt; partitions, long nextRetryTimeMs) {
+<span class="nc bnc" id="L749" title="All 2 branches missed.">        for (TopicPartition partition : partitions) {</span>
+            // by the time the request failed, the assignment may no longer
+            // contain this partition any more, in which case we would just ignore.
+<span class="nc" id="L752">            final TopicPartitionState state = assignedStateOrNull(partition);</span>
+<span class="nc bnc" id="L753" title="All 2 branches missed.">            if (state != null)</span>
+<span class="nc" id="L754">                state.requestFailed(nextRetryTimeMs);</span>
+<span class="nc" id="L755">        }</span>
+<span class="nc" id="L756">    }</span>
+
+    synchronized void movePartitionToEnd(TopicPartition tp) {
+<span class="nc" id="L759">        assignment.moveToEnd(tp);</span>
+<span class="nc" id="L760">    }</span>
+
+    public synchronized ConsumerRebalanceListener rebalanceListener() {
+<span class="nc" id="L763">        return rebalanceListener;</span>
+    }
+
+    private static class TopicPartitionState {
+
+        private FetchState fetchState;
+        private FetchPosition position; // last consumed position
+
+        private Long highWatermark; // the high watermark from last fetch
+        private Long logStartOffset; // the log start offset
+        private Long lastStableOffset;
+        private boolean paused;  // whether this partition has been paused by the user
+        private OffsetResetStrategy resetStrategy;  // the strategy to use if the offset needs resetting
+        private Long nextRetryTimeMs;
+        private Integer preferredReadReplica;
+        private Long preferredReadReplicaExpireTimeMs;
+        private boolean endOffsetRequested;
+
+<span class="nc" id="L781">        TopicPartitionState() {</span>
+<span class="nc" id="L782">            this.paused = false;</span>
+<span class="nc" id="L783">            this.endOffsetRequested = false;</span>
+<span class="nc" id="L784">            this.fetchState = FetchStates.INITIALIZING;</span>
+<span class="nc" id="L785">            this.position = null;</span>
+<span class="nc" id="L786">            this.highWatermark = null;</span>
+<span class="nc" id="L787">            this.logStartOffset = null;</span>
+<span class="nc" id="L788">            this.lastStableOffset = null;</span>
+<span class="nc" id="L789">            this.resetStrategy = null;</span>
+<span class="nc" id="L790">            this.nextRetryTimeMs = null;</span>
+<span class="nc" id="L791">            this.preferredReadReplica = null;</span>
+<span class="nc" id="L792">        }</span>
+
+        public boolean endOffsetRequested() {
+<span class="nc" id="L795">            return endOffsetRequested;</span>
+        }
+
+        public void requestEndOffset() {
+<span class="nc" id="L799">            endOffsetRequested = true;</span>
+<span class="nc" id="L800">        }</span>
+
+        public FetchState getFetchState() {
+<span class="nc" id="L803">            return fetchState;</span>
+        }
+
+        private void transitionState(FetchState newState, Runnable runIfTransitioned) {
+<span class="nc" id="L807">            FetchState nextState = this.fetchState.transitionTo(newState);</span>
+<span class="nc bnc" id="L808" title="All 2 branches missed.">            if (nextState.equals(newState)) {</span>
+<span class="nc" id="L809">                this.fetchState = nextState;</span>
+<span class="nc" id="L810">                runIfTransitioned.run();</span>
+<span class="nc bnc" id="L811" title="All 4 branches missed.">                if (this.position == null &amp;&amp; nextState.requiresPosition()) {</span>
+<span class="nc" id="L812">                    throw new IllegalStateException(&quot;Transitioned subscription state to &quot; + nextState + &quot;, but position is null&quot;);</span>
+<span class="nc bnc" id="L813" title="All 2 branches missed.">                } else if (!nextState.requiresPosition()) {</span>
+<span class="nc" id="L814">                    this.position = null;</span>
+                }
+            }
+<span class="nc" id="L817">        }</span>
+
+        private Optional&lt;Integer&gt; preferredReadReplica(long timeMs) {
+<span class="nc bnc" id="L820" title="All 4 branches missed.">            if (preferredReadReplicaExpireTimeMs != null &amp;&amp; timeMs &gt; preferredReadReplicaExpireTimeMs) {</span>
+<span class="nc" id="L821">                preferredReadReplica = null;</span>
+<span class="nc" id="L822">                return Optional.empty();</span>
+            } else {
+<span class="nc" id="L824">                return Optional.ofNullable(preferredReadReplica);</span>
+            }
+        }
+
+        private void updatePreferredReadReplica(int preferredReadReplica, LongSupplier timeMs) {
+<span class="nc bnc" id="L829" title="All 4 branches missed.">            if (this.preferredReadReplica == null || preferredReadReplica != this.preferredReadReplica) {</span>
+<span class="nc" id="L830">                this.preferredReadReplica = preferredReadReplica;</span>
+<span class="nc" id="L831">                this.preferredReadReplicaExpireTimeMs = timeMs.getAsLong();</span>
+            }
+<span class="nc" id="L833">        }</span>
+
+        private Optional&lt;Integer&gt; clearPreferredReadReplica() {
+<span class="nc bnc" id="L836" title="All 2 branches missed.">            if (preferredReadReplica != null) {</span>
+<span class="nc" id="L837">                int removedReplicaId = this.preferredReadReplica;</span>
+<span class="nc" id="L838">                this.preferredReadReplica = null;</span>
+<span class="nc" id="L839">                this.preferredReadReplicaExpireTimeMs = null;</span>
+<span class="nc" id="L840">                return Optional.of(removedReplicaId);</span>
+            } else {
+<span class="nc" id="L842">                return Optional.empty();</span>
+            }
+        }
+
+        private void reset(OffsetResetStrategy strategy) {
+<span class="nc" id="L847">            transitionState(FetchStates.AWAIT_RESET, () -&gt; {</span>
+<span class="nc" id="L848">                this.resetStrategy = strategy;</span>
+<span class="nc" id="L849">                this.nextRetryTimeMs = null;</span>
+<span class="nc" id="L850">            });</span>
+<span class="nc" id="L851">        }</span>
+
+        /**
+         * Check if the position exists and needs to be validated. If so, enter the AWAIT_VALIDATION state. This method
+         * also will update the position with the current leader and epoch.
+         *
+         * @param currentLeaderAndEpoch leader and epoch to compare the offset with
+         * @return true if the position is now awaiting validation
+         */
+        private boolean maybeValidatePosition(Metadata.LeaderAndEpoch currentLeaderAndEpoch) {
+<span class="nc bnc" id="L861" title="All 2 branches missed.">            if (this.fetchState.equals(FetchStates.AWAIT_RESET)) {</span>
+<span class="nc" id="L862">                return false;</span>
+            }
+
+<span class="nc bnc" id="L865" title="All 2 branches missed.">            if (!currentLeaderAndEpoch.leader.isPresent()) {</span>
+<span class="nc" id="L866">                return false;</span>
+            }
+
+<span class="nc bnc" id="L869" title="All 4 branches missed.">            if (position != null &amp;&amp; !position.currentLeader.equals(currentLeaderAndEpoch)) {</span>
+<span class="nc" id="L870">                FetchPosition newPosition = new FetchPosition(position.offset, position.offsetEpoch, currentLeaderAndEpoch);</span>
+<span class="nc" id="L871">                validatePosition(newPosition);</span>
+<span class="nc" id="L872">                preferredReadReplica = null;</span>
+            }
+<span class="nc" id="L874">            return this.fetchState.equals(FetchStates.AWAIT_VALIDATION);</span>
+        }
+
+        /**
+         * For older versions of the API, we cannot perform offset validation so we simply transition directly to FETCHING
+         */
+        private void updatePositionLeaderNoValidation(Metadata.LeaderAndEpoch currentLeaderAndEpoch) {
+<span class="nc bnc" id="L881" title="All 2 branches missed.">            if (position != null) {</span>
+<span class="nc" id="L882">                transitionState(FetchStates.FETCHING, () -&gt; {</span>
+<span class="nc" id="L883">                    this.position = new FetchPosition(position.offset, position.offsetEpoch, currentLeaderAndEpoch);</span>
+<span class="nc" id="L884">                    this.nextRetryTimeMs = null;</span>
+<span class="nc" id="L885">                });</span>
+            }
+<span class="nc" id="L887">        }</span>
+
+        private void validatePosition(FetchPosition position) {
+<span class="nc bnc" id="L890" title="All 4 branches missed.">            if (position.offsetEpoch.isPresent() &amp;&amp; position.currentLeader.epoch.isPresent()) {</span>
+<span class="nc" id="L891">                transitionState(FetchStates.AWAIT_VALIDATION, () -&gt; {</span>
+<span class="nc" id="L892">                    this.position = position;</span>
+<span class="nc" id="L893">                    this.nextRetryTimeMs = null;</span>
+<span class="nc" id="L894">                });</span>
+            } else {
+                // If we have no epoch information for the current position, then we can skip validation
+<span class="nc" id="L897">                transitionState(FetchStates.FETCHING, () -&gt; {</span>
+<span class="nc" id="L898">                    this.position = position;</span>
+<span class="nc" id="L899">                    this.nextRetryTimeMs = null;</span>
+<span class="nc" id="L900">                });</span>
+            }
+<span class="nc" id="L902">        }</span>
+
+        /**
+         * Clear the awaiting validation state and enter fetching.
+         */
+        private void completeValidation() {
+<span class="nc bnc" id="L908" title="All 2 branches missed.">            if (hasPosition()) {</span>
+<span class="nc" id="L909">                transitionState(FetchStates.FETCHING, () -&gt; this.nextRetryTimeMs = null);</span>
+            }
+<span class="nc" id="L911">        }</span>
+
+        private boolean awaitingValidation() {
+<span class="nc" id="L914">            return fetchState.equals(FetchStates.AWAIT_VALIDATION);</span>
+        }
+
+        private boolean awaitingRetryBackoff(long nowMs) {
+<span class="nc bnc" id="L918" title="All 4 branches missed.">            return nextRetryTimeMs != null &amp;&amp; nowMs &lt; nextRetryTimeMs;</span>
+        }
+
+        private boolean awaitingReset() {
+<span class="nc" id="L922">            return fetchState.equals(FetchStates.AWAIT_RESET);</span>
+        }
+
+        private void setNextAllowedRetry(long nextAllowedRetryTimeMs) {
+<span class="nc" id="L926">            this.nextRetryTimeMs = nextAllowedRetryTimeMs;</span>
+<span class="nc" id="L927">        }</span>
+
+        private void requestFailed(long nextAllowedRetryTimeMs) {
+<span class="nc" id="L930">            this.nextRetryTimeMs = nextAllowedRetryTimeMs;</span>
+<span class="nc" id="L931">        }</span>
+
+        private boolean hasValidPosition() {
+<span class="nc" id="L934">            return fetchState.hasValidPosition();</span>
+        }
+
+        private boolean hasPosition() {
+<span class="nc bnc" id="L938" title="All 2 branches missed.">            return position != null;</span>
+        }
+
+        private boolean isPaused() {
+<span class="nc" id="L942">            return paused;</span>
+        }
+
+        private void seekValidated(FetchPosition position) {
+<span class="nc" id="L946">            transitionState(FetchStates.FETCHING, () -&gt; {</span>
+<span class="nc" id="L947">                this.position = position;</span>
+<span class="nc" id="L948">                this.resetStrategy = null;</span>
+<span class="nc" id="L949">                this.nextRetryTimeMs = null;</span>
+<span class="nc" id="L950">            });</span>
+<span class="nc" id="L951">        }</span>
+
+        private void seekUnvalidated(FetchPosition fetchPosition) {
+<span class="nc" id="L954">            seekValidated(fetchPosition);</span>
+<span class="nc" id="L955">            validatePosition(fetchPosition);</span>
+<span class="nc" id="L956">        }</span>
+
+        private void position(FetchPosition position) {
+<span class="nc bnc" id="L959" title="All 2 branches missed.">            if (!hasValidPosition())</span>
+<span class="nc" id="L960">                throw new IllegalStateException(&quot;Cannot set a new position without a valid current position&quot;);</span>
+<span class="nc" id="L961">            this.position = position;</span>
+<span class="nc" id="L962">        }</span>
+
+        private FetchPosition validPosition() {
+<span class="nc bnc" id="L965" title="All 2 branches missed.">            if (hasValidPosition()) {</span>
+<span class="nc" id="L966">                return position;</span>
+            } else {
+<span class="nc" id="L968">                return null;</span>
+            }
+        }
+
+        private void pause() {
+<span class="nc" id="L973">            this.paused = true;</span>
+<span class="nc" id="L974">        }</span>
+
+        private void resume() {
+<span class="nc" id="L977">            this.paused = false;</span>
+<span class="nc" id="L978">        }</span>
+
+        private boolean isFetchable() {
+<span class="nc bnc" id="L981" title="All 4 branches missed.">            return !paused &amp;&amp; hasValidPosition();</span>
+        }
+
+        private void highWatermark(Long highWatermark) {
+<span class="nc" id="L985">            this.highWatermark = highWatermark;</span>
+<span class="nc" id="L986">            this.endOffsetRequested = false;</span>
+<span class="nc" id="L987">        }</span>
+
+        private void logStartOffset(Long logStartOffset) {
+<span class="nc" id="L990">            this.logStartOffset = logStartOffset;</span>
+<span class="nc" id="L991">        }</span>
+
+        private void lastStableOffset(Long lastStableOffset) {
+<span class="nc" id="L994">            this.lastStableOffset = lastStableOffset;</span>
+<span class="nc" id="L995">            this.endOffsetRequested = false;</span>
+<span class="nc" id="L996">        }</span>
+
+        private OffsetResetStrategy resetStrategy() {
+<span class="nc" id="L999">            return resetStrategy;</span>
+        }
+    }
+
+    /**
+     * The fetch state of a partition. This class is used to determine valid state transitions and expose the some of
+     * the behavior of the current fetch state. Actual state variables are stored in the {@link TopicPartitionState}.
+     */
+    public interface FetchState {
+        default FetchState transitionTo(FetchState newState) {
+<span class="nc bnc" id="L1009" title="All 2 branches missed.">            if (validTransitions().contains(newState)) {</span>
+<span class="nc" id="L1010">                return newState;</span>
+            } else {
+<span class="nc" id="L1012">                return this;</span>
+            }
+        }
+
+        /**
+         * Return the valid states which this state can transition to
+         */
+        Collection&lt;FetchState&gt; validTransitions();
+
+        /**
+         * Test if this state requires a position to be set
+         */
+        boolean requiresPosition();
+
+        /**
+         * Test if this state is considered to have a valid position which can be used for fetching
+         */
+        boolean hasValidPosition();
+    }
+
+    /**
+     * An enumeration of all the possible fetch states. The state transitions are encoded in the values returned by
+     * {@link FetchState#validTransitions}.
+     */
+<span class="nc" id="L1036">    enum FetchStates implements FetchState {</span>
+<span class="nc" id="L1037">        INITIALIZING() {</span>
+            @Override
+            public Collection&lt;FetchState&gt; validTransitions() {
+<span class="nc" id="L1040">                return Arrays.asList(FetchStates.FETCHING, FetchStates.AWAIT_RESET, FetchStates.AWAIT_VALIDATION);</span>
+            }
+
+            @Override
+            public boolean requiresPosition() {
+<span class="nc" id="L1045">                return false;</span>
+            }
+
+            @Override
+            public boolean hasValidPosition() {
+<span class="nc" id="L1050">                return false;</span>
+            }
+        },
+
+<span class="nc" id="L1054">        FETCHING() {</span>
+            @Override
+            public Collection&lt;FetchState&gt; validTransitions() {
+<span class="nc" id="L1057">                return Arrays.asList(FetchStates.FETCHING, FetchStates.AWAIT_RESET, FetchStates.AWAIT_VALIDATION);</span>
+            }
+
+            @Override
+            public boolean requiresPosition() {
+<span class="nc" id="L1062">                return true;</span>
+            }
+
+            @Override
+            public boolean hasValidPosition() {
+<span class="nc" id="L1067">                return true;</span>
+            }
+        },
+
+<span class="nc" id="L1071">        AWAIT_RESET() {</span>
+            @Override
+            public Collection&lt;FetchState&gt; validTransitions() {
+<span class="nc" id="L1074">                return Arrays.asList(FetchStates.FETCHING, FetchStates.AWAIT_RESET);</span>
+            }
+
+            @Override
+            public boolean requiresPosition() {
+<span class="nc" id="L1079">                return false;</span>
+            }
+
+            @Override
+            public boolean hasValidPosition() {
+<span class="nc" id="L1084">                return false;</span>
+            }
+        },
+
+<span class="nc" id="L1088">        AWAIT_VALIDATION() {</span>
+            @Override
+            public Collection&lt;FetchState&gt; validTransitions() {
+<span class="nc" id="L1091">                return Arrays.asList(FetchStates.FETCHING, FetchStates.AWAIT_RESET, FetchStates.AWAIT_VALIDATION);</span>
+            }
+
+            @Override
+            public boolean requiresPosition() {
+<span class="nc" id="L1096">                return true;</span>
+            }
+
+            @Override
+            public boolean hasValidPosition() {
+<span class="nc" id="L1101">                return false;</span>
+            }
+        }
+    }
+
+    /**
+     * Represents the position of a partition subscription.
+     *
+     * This includes the offset and epoch from the last record in
+     * the batch from a FetchResponse. It also includes the leader epoch at the time the batch was consumed.
+     */
+    public static class FetchPosition {
+        public final long offset;
+        final Optional&lt;Integer&gt; offsetEpoch;
+        final Metadata.LeaderAndEpoch currentLeader;
+
+        FetchPosition(long offset) {
+<span class="nc" id="L1118">            this(offset, Optional.empty(), Metadata.LeaderAndEpoch.noLeaderOrEpoch());</span>
+<span class="nc" id="L1119">        }</span>
+
+<span class="nc" id="L1121">        public FetchPosition(long offset, Optional&lt;Integer&gt; offsetEpoch, Metadata.LeaderAndEpoch currentLeader) {</span>
+<span class="nc" id="L1122">            this.offset = offset;</span>
+<span class="nc" id="L1123">            this.offsetEpoch = Objects.requireNonNull(offsetEpoch);</span>
+<span class="nc" id="L1124">            this.currentLeader = Objects.requireNonNull(currentLeader);</span>
+<span class="nc" id="L1125">        }</span>
+
+        @Override
+        public boolean equals(Object o) {
+<span class="nc bnc" id="L1129" title="All 2 branches missed.">            if (this == o) return true;</span>
+<span class="nc bnc" id="L1130" title="All 4 branches missed.">            if (o == null || getClass() != o.getClass()) return false;</span>
+<span class="nc" id="L1131">            FetchPosition that = (FetchPosition) o;</span>
+<span class="nc bnc" id="L1132" title="All 2 branches missed.">            return offset == that.offset &amp;&amp;</span>
+<span class="nc bnc" id="L1133" title="All 2 branches missed.">                    offsetEpoch.equals(that.offsetEpoch) &amp;&amp;</span>
+<span class="nc bnc" id="L1134" title="All 2 branches missed.">                    currentLeader.equals(that.currentLeader);</span>
+        }
+
+        @Override
+        public int hashCode() {
+<span class="nc" id="L1139">            return Objects.hash(offset, offsetEpoch, currentLeader);</span>
+        }
+
+        @Override
+        public String toString() {
+<span class="nc" id="L1144">            return &quot;FetchPosition{&quot; +</span>
+                    &quot;offset=&quot; + offset +
+                    &quot;, offsetEpoch=&quot; + offsetEpoch +
+                    &quot;, currentLeader=&quot; + currentLeader +
+                    '}';
+        }
+    }
+
+    public static class LogTruncation {
+        public final TopicPartition topicPartition;
+        public final FetchPosition fetchPosition;
+        public final Optional&lt;OffsetAndMetadata&gt; divergentOffsetOpt;
+
+        public LogTruncation(TopicPartition topicPartition,
+                             FetchPosition fetchPosition,
+<span class="nc" id="L1159">                             Optional&lt;OffsetAndMetadata&gt; divergentOffsetOpt) {</span>
+<span class="nc" id="L1160">            this.topicPartition = topicPartition;</span>
+<span class="nc" id="L1161">            this.fetchPosition = fetchPosition;</span>
+<span class="nc" id="L1162">            this.divergentOffsetOpt = divergentOffsetOpt;</span>
+<span class="nc" id="L1163">        }</span>
+
+        @Override
+        public String toString() {
+<span class="nc" id="L1167">            StringBuilder bldr = new StringBuilder()</span>
+<span class="nc" id="L1168">                .append(&quot;(partition=&quot;)</span>
+<span class="nc" id="L1169">                .append(topicPartition)</span>
+<span class="nc" id="L1170">                .append(&quot;, fetchOffset=&quot;)</span>
+<span class="nc" id="L1171">                .append(fetchPosition.offset)</span>
+<span class="nc" id="L1172">                .append(&quot;, fetchEpoch=&quot;)</span>
+<span class="nc" id="L1173">                .append(fetchPosition.offsetEpoch);</span>
+
+<span class="nc bnc" id="L1175" title="All 2 branches missed.">            if (divergentOffsetOpt.isPresent()) {</span>
+<span class="nc" id="L1176">                OffsetAndMetadata divergentOffset = divergentOffsetOpt.get();</span>
+<span class="nc" id="L1177">                bldr.append(&quot;, divergentOffset=&quot;)</span>
+<span class="nc" id="L1178">                    .append(divergentOffset.offset())</span>
+<span class="nc" id="L1179">                    .append(&quot;, divergentEpoch=&quot;)</span>
+<span class="nc" id="L1180">                    .append(divergentOffset.leaderEpoch());</span>
+<span class="nc" id="L1181">            } else {</span>
+<span class="nc" id="L1182">                bldr.append(&quot;, divergentOffset=unknown&quot;)</span>
+<span class="nc" id="L1183">                    .append(&quot;, divergentEpoch=unknown&quot;);</span>
+            }
+
+<span class="nc" id="L1186">            return bldr.append(&quot;)&quot;).toString();</span>
+
+        }
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

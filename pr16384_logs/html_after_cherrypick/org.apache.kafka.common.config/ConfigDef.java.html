@@ -1,0 +1,1589 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>ConfigDef.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common.config</a> &gt; <span class="el_source">ConfigDef.java</span></div><h1>ConfigDef.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.common.config;
+
+import java.util.function.Function;
+import java.util.stream.Collectors;
+import org.apache.kafka.common.config.types.Password;
+import org.apache.kafka.common.utils.Utils;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedList;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.function.BiConsumer;
+import java.util.function.Supplier;
+import java.util.regex.Pattern;
+
+/**
+ * This class is used for specifying the set of expected configurations. For each configuration, you can specify
+ * the name, the type, the default value, the documentation, the group information, the order in the group,
+ * the width of the configuration value and the name suitable for display in the UI.
+ *
+ * You can provide special validation logic used for single configuration validation by overriding {@link Validator}.
+ *
+ * Moreover, you can specify the dependents of a configuration. The valid values and visibility of a configuration
+ * may change according to the values of other configurations. You can override {@link Recommender} to get valid
+ * values and set visibility of a configuration given the current configuration values.
+ *
+ * &lt;p/&gt;
+ * To use the class:
+ * &lt;p/&gt;
+ * &lt;pre&gt;
+ * ConfigDef defs = new ConfigDef();
+ *
+ * defs.define(&amp;quot;config_with_default&amp;quot;, Type.STRING, &amp;quot;default string value&amp;quot;, &amp;quot;Configuration with default value.&amp;quot;);
+ * defs.define(&amp;quot;config_with_validator&amp;quot;, Type.INT, 42, Range.atLeast(0), &amp;quot;Configuration with user provided validator.&amp;quot;);
+ * defs.define(&amp;quot;config_with_dependents&amp;quot;, Type.INT, &amp;quot;Configuration with dependents.&amp;quot;, &amp;quot;group&amp;quot;, 1, &amp;quot;Config With Dependents&amp;quot;, Arrays.asList(&amp;quot;config_with_default&amp;quot;,&amp;quot;config_with_validator&amp;quot;));
+ *
+ * Map&amp;lt;String, String&amp;gt; props = new HashMap&amp;lt;&amp;gt;();
+ * props.put(&amp;quot;config_with_default&amp;quot;, &amp;quot;some value&amp;quot;);
+ * props.put(&amp;quot;config_with_dependents&amp;quot;, &amp;quot;some other value&amp;quot;);
+ *
+ * Map&amp;lt;String, Object&amp;gt; configs = defs.parse(props);
+ * // will return &amp;quot;some value&amp;quot;
+ * String someConfig = (String) configs.get(&amp;quot;config_with_default&amp;quot;);
+ * // will return default value of 42
+ * int anotherConfig = (Integer) configs.get(&amp;quot;config_with_validator&amp;quot;);
+ *
+ * To validate the full configuration, use:
+ * List&amp;lt;Config&amp;gt; configs = defs.validate(props);
+ * The {@link Config} contains updated configuration information given the current configuration values.
+ * &lt;/pre&gt;
+ * &lt;p/&gt;
+ * This class can be used standalone or in combination with {@link AbstractConfig} which provides some additional
+ * functionality for accessing configs.
+ */
+public class ConfigDef {
+
+<span class="fc" id="L80">    private static final Pattern COMMA_WITH_WHITESPACE = Pattern.compile(&quot;\\s*,\\s*&quot;);</span>
+
+    /**
+     * A unique Java object which represents the lack of a default value.
+     */
+<span class="fc" id="L85">    public static final Object NO_DEFAULT_VALUE = new Object();</span>
+
+    private final Map&lt;String, ConfigKey&gt; configKeys;
+    private final List&lt;String&gt; groups;
+    private Set&lt;String&gt; configsWithNoParent;
+
+<span class="fc" id="L91">    public ConfigDef() {</span>
+<span class="fc" id="L92">        configKeys = new LinkedHashMap&lt;&gt;();</span>
+<span class="fc" id="L93">        groups = new LinkedList&lt;&gt;();</span>
+<span class="fc" id="L94">        configsWithNoParent = null;</span>
+<span class="fc" id="L95">    }</span>
+
+<span class="nc" id="L97">    public ConfigDef(ConfigDef base) {</span>
+<span class="nc" id="L98">        configKeys = new LinkedHashMap&lt;&gt;(base.configKeys);</span>
+<span class="nc" id="L99">        groups = new LinkedList&lt;&gt;(base.groups);</span>
+        // It is not safe to copy this from the parent because we may subsequently add to the set of configs and
+        // invalidate this
+<span class="nc" id="L102">        configsWithNoParent = null;</span>
+<span class="nc" id="L103">    }</span>
+
+    /**
+     * Returns unmodifiable set of properties names defined in this {@linkplain ConfigDef}
+     *
+     * @return new unmodifiable {@link Set} instance containing the keys
+     */
+    public Set&lt;String&gt; names() {
+<span class="nc" id="L111">        return Collections.unmodifiableSet(configKeys.keySet());</span>
+    }
+
+    public Map&lt;String, Object&gt; defaultValues() {
+<span class="nc" id="L115">        Map&lt;String, Object&gt; defaultValues = new HashMap&lt;&gt;();</span>
+<span class="nc bnc" id="L116" title="All 2 branches missed.">        for (ConfigKey key : configKeys.values()) {</span>
+<span class="nc bnc" id="L117" title="All 2 branches missed.">            if (key.defaultValue != NO_DEFAULT_VALUE)</span>
+<span class="nc" id="L118">                defaultValues.put(key.name, key.defaultValue);</span>
+<span class="nc" id="L119">        }</span>
+<span class="nc" id="L120">        return defaultValues;</span>
+    }
+
+    public ConfigDef define(ConfigKey key) {
+<span class="pc bpc" id="L124" title="1 of 2 branches missed.">        if (configKeys.containsKey(key.name)) {</span>
+<span class="nc" id="L125">            throw new ConfigException(&quot;Configuration &quot; + key.name + &quot; is defined twice.&quot;);</span>
+        }
+<span class="fc bfc" id="L127" title="All 4 branches covered.">        if (key.group != null &amp;&amp; !groups.contains(key.group)) {</span>
+<span class="fc" id="L128">            groups.add(key.group);</span>
+        }
+<span class="fc" id="L130">        configKeys.put(key.name, key);</span>
+<span class="fc" id="L131">        return this;</span>
+    }
+
+    /**
+     * Define a new configuration
+     * @param name          the name of the config parameter
+     * @param type          the type of the config
+     * @param defaultValue  the default value to use if this config isn't present
+     * @param validator     the validator to use in checking the correctness of the config
+     * @param importance    the importance of this config
+     * @param documentation the documentation string for the config
+     * @param group         the group this config belongs to
+     * @param orderInGroup  the order of this config in the group
+     * @param width         the width of the config
+     * @param displayName   the name suitable for display
+     * @param dependents    the configurations that are dependents of this configuration
+     * @param recommender   the recommender provides valid values given the parent configuration values
+     * @return This ConfigDef so you can chain calls
+     */
+    public ConfigDef define(String name, Type type, Object defaultValue, Validator validator, Importance importance, String documentation,
+                            String group, int orderInGroup, Width width, String displayName, List&lt;String&gt; dependents, Recommender recommender) {
+<span class="fc" id="L152">        return define(new ConfigKey(name, type, defaultValue, validator, importance, documentation, group, orderInGroup, width, displayName, dependents, recommender, false));</span>
+    }
+
+    /**
+     * Define a new configuration with no custom recommender
+     * @param name          the name of the config parameter
+     * @param type          the type of the config
+     * @param defaultValue  the default value to use if this config isn't present
+     * @param validator     the validator to use in checking the correctness of the config
+     * @param importance    the importance of this config
+     * @param documentation the documentation string for the config
+     * @param group         the group this config belongs to
+     * @param orderInGroup  the order of this config in the group
+     * @param width         the width of the config
+     * @param displayName   the name suitable for display
+     * @param dependents    the configurations that are dependents of this configuration
+     * @return This ConfigDef so you can chain calls
+     */
+    public ConfigDef define(String name, Type type, Object defaultValue, Validator validator, Importance importance, String documentation,
+                            String group, int orderInGroup, Width width, String displayName, List&lt;String&gt; dependents) {
+<span class="fc" id="L172">        return define(name, type, defaultValue, validator, importance, documentation, group, orderInGroup, width, displayName, dependents, null);</span>
+    }
+
+    /**
+     * Define a new configuration with no dependents
+     * @param name          the name of the config parameter
+     * @param type          the type of the config
+     * @param defaultValue  the default value to use if this config isn't present
+     * @param validator     the validator to use in checking the correctness of the config
+     * @param importance    the importance of this config
+     * @param documentation the documentation string for the config
+     * @param group         the group this config belongs to
+     * @param orderInGroup  the order of this config in the group
+     * @param width         the width of the config
+     * @param displayName   the name suitable for display
+     * @param recommender   the recommender provides valid values given the parent configuration values
+     * @return This ConfigDef so you can chain calls
+     */
+    public ConfigDef define(String name, Type type, Object defaultValue, Validator validator, Importance importance, String documentation,
+                            String group, int orderInGroup, Width width, String displayName, Recommender recommender) {
+<span class="nc" id="L192">        return define(name, type, defaultValue, validator, importance, documentation, group, orderInGroup, width, displayName, Collections.emptyList(), recommender);</span>
+    }
+
+    /**
+     * Define a new configuration with no dependents and no custom recommender
+     * @param name          the name of the config parameter
+     * @param type          the type of the config
+     * @param defaultValue  the default value to use if this config isn't present
+     * @param validator     the validator to use in checking the correctness of the config
+     * @param importance    the importance of this config
+     * @param documentation the documentation string for the config
+     * @param group         the group this config belongs to
+     * @param orderInGroup  the order of this config in the group
+     * @param width         the width of the config
+     * @param displayName   the name suitable for display
+     * @return This ConfigDef so you can chain calls
+     */
+    public ConfigDef define(String name, Type type, Object defaultValue, Validator validator, Importance importance, String documentation,
+                            String group, int orderInGroup, Width width, String displayName) {
+<span class="fc" id="L211">        return define(name, type, defaultValue, validator, importance, documentation, group, orderInGroup, width, displayName, Collections.&lt;String&gt;emptyList());</span>
+    }
+
+    /**
+     * Define a new configuration with no special validation logic
+     * @param name          the name of the config parameter
+     * @param type          the type of the config
+     * @param defaultValue  the default value to use if this config isn't present
+     * @param importance    the importance of this config
+     * @param documentation the documentation string for the config
+     * @param group         the group this config belongs to
+     * @param orderInGroup  the order of this config in the group
+     * @param width         the width of the config
+     * @param displayName   the name suitable for display
+     * @param dependents    the configurations that are dependents of this configuration
+     * @param recommender   the recommender provides valid values given the parent configuration values
+     * @return This ConfigDef so you can chain calls
+     */
+    public ConfigDef define(String name, Type type, Object defaultValue, Importance importance, String documentation,
+                            String group, int orderInGroup, Width width, String displayName, List&lt;String&gt; dependents, Recommender recommender) {
+<span class="nc" id="L231">        return define(name, type, defaultValue, null, importance, documentation, group, orderInGroup, width, displayName, dependents, recommender);</span>
+    }
+
+    /**
+     * Define a new configuration with no special validation logic and no custom recommender
+     * @param name          the name of the config parameter
+     * @param type          the type of the config
+     * @param defaultValue  the default value to use if this config isn't present
+     * @param importance    the importance of this config
+     * @param documentation the documentation string for the config
+     * @param group         the group this config belongs to
+     * @param orderInGroup  the order of this config in the group
+     * @param width         the width of the config
+     * @param displayName   the name suitable for display
+     * @param dependents    the configurations that are dependents of this configuration
+     * @return This ConfigDef so you can chain calls
+     */
+    public ConfigDef define(String name, Type type, Object defaultValue, Importance importance, String documentation,
+                            String group, int orderInGroup, Width width, String displayName, List&lt;String&gt; dependents) {
+<span class="nc" id="L250">        return define(name, type, defaultValue, null, importance, documentation, group, orderInGroup, width, displayName, dependents, null);</span>
+    }
+
+    /**
+     * Define a new configuration with no special validation logic and no custom recommender
+     * @param name          the name of the config parameter
+     * @param type          the type of the config
+     * @param defaultValue  the default value to use if this config isn't present
+     * @param importance    the importance of this config
+     * @param documentation the documentation string for the config
+     * @param group         the group this config belongs to
+     * @param orderInGroup  the order of this config in the group
+     * @param width         the width of the config
+     * @param displayName   the name suitable for display
+     * @param recommender   the recommender provides valid values given the parent configuration values
+     * @return This ConfigDef so you can chain calls
+     */
+    public ConfigDef define(String name, Type type, Object defaultValue, Importance importance, String documentation,
+                            String group, int orderInGroup, Width width, String displayName, Recommender recommender) {
+<span class="nc" id="L269">        return define(name, type, defaultValue, null, importance, documentation, group, orderInGroup, width, displayName, Collections.emptyList(), recommender);</span>
+    }
+
+    /**
+     * Define a new configuration with no special validation logic, not dependents and no custom recommender
+     * @param name          the name of the config parameter
+     * @param type          the type of the config
+     * @param defaultValue  the default value to use if this config isn't present
+     * @param importance    the importance of this config
+     * @param documentation the documentation string for the config
+     * @param group         the group this config belongs to
+     * @param orderInGroup  the order of this config in the group
+     * @param width         the width of the config
+     * @param displayName   the name suitable for display
+     * @return This ConfigDef so you can chain calls
+     */
+    public ConfigDef define(String name, Type type, Object defaultValue, Importance importance, String documentation,
+                            String group, int orderInGroup, Width width, String displayName) {
+<span class="nc" id="L287">        return define(name, type, defaultValue, null, importance, documentation, group, orderInGroup, width, displayName, Collections.&lt;String&gt;emptyList());</span>
+    }
+
+    /**
+     * Define a new configuration with no default value and no special validation logic
+     * @param name          the name of the config parameter
+     * @param type          the type of the config
+     * @param importance    the importance of this config
+     * @param documentation the documentation string for the config
+     * @param group         the group this config belongs to
+     * @param orderInGroup  the order of this config in the group
+     * @param width         the width of the config
+     * @param displayName   the name suitable for display
+     * @param dependents    the configurations that are dependents of this configuration
+     * @param recommender   the recommender provides valid values given the parent configuration value
+     * @return This ConfigDef so you can chain calls
+     */
+    public ConfigDef define(String name, Type type, Importance importance, String documentation, String group, int orderInGroup,
+                            Width width, String displayName, List&lt;String&gt; dependents, Recommender recommender) {
+<span class="nc" id="L306">        return define(name, type, NO_DEFAULT_VALUE, null, importance, documentation, group, orderInGroup, width, displayName, dependents, recommender);</span>
+    }
+
+    /**
+     * Define a new configuration with no default value, no special validation logic and no custom recommender
+     * @param name          the name of the config parameter
+     * @param type          the type of the config
+     * @param importance    the importance of this config
+     * @param documentation the documentation string for the config
+     * @param group         the group this config belongs to
+     * @param orderInGroup  the order of this config in the group
+     * @param width         the width of the config
+     * @param displayName   the name suitable for display
+     * @param dependents    the configurations that are dependents of this configuration
+     * @return This ConfigDef so you can chain calls
+     */
+    public ConfigDef define(String name, Type type, Importance importance, String documentation, String group, int orderInGroup,
+                            Width width, String displayName, List&lt;String&gt; dependents) {
+<span class="nc" id="L324">        return define(name, type, NO_DEFAULT_VALUE, null, importance, documentation, group, orderInGroup, width, displayName, dependents, null);</span>
+    }
+
+    /**
+     * Define a new configuration with no default value, no special validation logic and no custom recommender
+     * @param name          the name of the config parameter
+     * @param type          the type of the config
+     * @param importance    the importance of this config
+     * @param documentation the documentation string for the config
+     * @param group         the group this config belongs to
+     * @param orderInGroup  the order of this config in the group
+     * @param width         the width of the config
+     * @param displayName   the name suitable for display
+     * @param recommender   the recommender provides valid values given the parent configuration value
+     * @return This ConfigDef so you can chain calls
+     */
+    public ConfigDef define(String name, Type type, Importance importance, String documentation, String group, int orderInGroup,
+                            Width width, String displayName, Recommender recommender) {
+<span class="nc" id="L342">        return define(name, type, NO_DEFAULT_VALUE, null, importance, documentation, group, orderInGroup, width, displayName, Collections.emptyList(), recommender);</span>
+    }
+
+    /**
+     * Define a new configuration with no default value, no special validation logic, no dependents and no custom recommender
+     * @param name          the name of the config parameter
+     * @param type          the type of the config
+     * @param importance    the importance of this config
+     * @param documentation the documentation string for the config
+     * @param group         the group this config belongs to
+     * @param orderInGroup  the order of this config in the group
+     * @param width         the width of the config
+     * @param displayName   the name suitable for display
+     * @return This ConfigDef so you can chain calls
+     */
+    public ConfigDef define(String name, Type type, Importance importance, String documentation, String group, int orderInGroup,
+                            Width width, String displayName) {
+<span class="nc" id="L359">        return define(name, type, NO_DEFAULT_VALUE, null, importance, documentation, group, orderInGroup, width, displayName, Collections.&lt;String&gt;emptyList());</span>
+    }
+
+    /**
+     * Define a new configuration with no group, no order in group, no width, no display name, no dependents and no custom recommender
+     * @param name          the name of the config parameter
+     * @param type          the type of the config
+     * @param defaultValue  the default value to use if this config isn't present
+     * @param validator     the validator to use in checking the correctness of the config
+     * @param importance    the importance of this config
+     * @param documentation the documentation string for the config
+     * @return This ConfigDef so you can chain calls
+     */
+    public ConfigDef define(String name, Type type, Object defaultValue, Validator validator, Importance importance, String documentation) {
+<span class="fc" id="L373">        return define(name, type, defaultValue, validator, importance, documentation, null, -1, Width.NONE, name);</span>
+    }
+
+    /**
+     * Define a new configuration with no special validation logic
+     * @param name          The name of the config parameter
+     * @param type          The type of the config
+     * @param defaultValue  The default value to use if this config isn't present
+     * @param importance    The importance of this config: is this something you will likely need to change.
+     * @param documentation The documentation string for the config
+     * @return This ConfigDef so you can chain calls
+     */
+    public ConfigDef define(String name, Type type, Object defaultValue, Importance importance, String documentation) {
+<span class="fc" id="L386">        return define(name, type, defaultValue, null, importance, documentation);</span>
+    }
+
+    /**
+     * Define a new configuration with no default value and no special validation logic
+     * @param name          The name of the config parameter
+     * @param type          The type of the config
+     * @param importance    The importance of this config: is this something you will likely need to change.
+     * @param documentation The documentation string for the config
+     * @return This ConfigDef so you can chain calls
+     */
+    public ConfigDef define(String name, Type type, Importance importance, String documentation) {
+<span class="fc" id="L398">        return define(name, type, NO_DEFAULT_VALUE, null, importance, documentation);</span>
+    }
+
+    /**
+     * Define a new internal configuration. Internal configuration won't show up in the docs and aren't
+     * intended for general use.
+     * @param name              The name of the config parameter
+     * @param type              The type of the config
+     * @param defaultValue      The default value to use if this config isn't present
+     * @param importance        The importance of this config (i.e. is this something you will likely need to change?)
+     * @return This ConfigDef so you can chain calls
+     */
+    public ConfigDef defineInternal(final String name, final Type type, final Object defaultValue, final Importance importance) {
+<span class="fc" id="L411">        return define(new ConfigKey(name, type, defaultValue, null, importance, &quot;&quot;, &quot;&quot;, -1, Width.NONE, name, Collections.&lt;String&gt;emptyList(), null, true));</span>
+    }
+
+    /**
+     * Define a new internal configuration. Internal configuration won't show up in the docs and aren't
+     * intended for general use.
+     * @param name              The name of the config parameter
+     * @param type              The type of the config
+     * @param defaultValue      The default value to use if this config isn't present
+     * @param validator         The validator to use in checking the correctness of the config
+     * @param importance        The importance of this config (i.e. is this something you will likely need to change?)
+     * @param documentation     The documentation string for the config
+     * @return This ConfigDef so you can chain calls
+     */
+    public ConfigDef defineInternal(final String name, final Type type, final Object defaultValue, final Validator validator, final Importance importance, final String documentation) {
+<span class="nc" id="L426">        return define(new ConfigKey(name, type, defaultValue, validator, importance, documentation, &quot;&quot;, -1, Width.NONE, name, Collections.&lt;String&gt;emptyList(), null, true));</span>
+    }
+
+    /**
+     * Get the configuration keys
+     * @return a map containing all configuration keys
+     */
+    public Map&lt;String, ConfigKey&gt; configKeys() {
+<span class="fc" id="L434">        return configKeys;</span>
+    }
+
+    /**
+     * Get the groups for the configuration
+     * @return a list of group names
+     */
+    public List&lt;String&gt; groups() {
+<span class="nc" id="L442">        return groups;</span>
+    }
+
+    /**
+     * Add standard SSL client configuration options.
+     * @return this
+     */
+    public ConfigDef withClientSslSupport() {
+<span class="fc" id="L450">        SslConfigs.addClientSslSupport(this);</span>
+<span class="fc" id="L451">        return this;</span>
+    }
+
+    /**
+     * Add standard SASL client configuration options.
+     * @return this
+     */
+    public ConfigDef withClientSaslSupport() {
+<span class="fc" id="L459">        SaslConfigs.addClientSaslSupport(this);</span>
+<span class="fc" id="L460">        return this;</span>
+    }
+
+    /**
+     * Parse and validate configs against this configuration definition. The input is a map of configs. It is expected
+     * that the keys of the map are strings, but the values can either be strings or they may already be of the
+     * appropriate type (int, string, etc). This will work equally well with either java.util.Properties instances or a
+     * programmatically constructed map.
+     *
+     * @param props The configs to parse and validate.
+     * @return Parsed and validated configs. The key will be the config name and the value will be the value parsed into
+     * the appropriate type (int, string, etc).
+     */
+    public Map&lt;String, Object&gt; parse(Map&lt;?, ?&gt; props) {
+        // Check all configurations are defined
+<span class="fc" id="L475">        List&lt;String&gt; undefinedConfigKeys = undefinedDependentConfigs();</span>
+<span class="pc bpc" id="L476" title="1 of 2 branches missed.">        if (!undefinedConfigKeys.isEmpty()) {</span>
+<span class="nc" id="L477">            String joined = Utils.join(undefinedConfigKeys, &quot;,&quot;);</span>
+<span class="nc" id="L478">            throw new ConfigException(&quot;Some configurations in are referred in the dependents, but not defined: &quot; + joined);</span>
+        }
+        // parse all known keys
+<span class="fc" id="L481">        Map&lt;String, Object&gt; values = new HashMap&lt;&gt;();</span>
+<span class="fc bfc" id="L482" title="All 2 branches covered.">        for (ConfigKey key : configKeys.values())</span>
+<span class="fc" id="L483">            values.put(key.name, parseValue(key, props.get(key.name), props.containsKey(key.name)));</span>
+<span class="fc" id="L484">        return values;</span>
+    }
+
+    Object parseValue(ConfigKey key, Object value, boolean isSet) {
+        Object parsedValue;
+<span class="fc bfc" id="L489" title="All 2 branches covered.">        if (isSet) {</span>
+<span class="fc" id="L490">            parsedValue = parseType(key.name, value, key.type);</span>
+        // props map doesn't contain setting, the key is required because no default value specified - its an error
+<span class="pc bpc" id="L492" title="1 of 2 branches missed.">        } else if (NO_DEFAULT_VALUE.equals(key.defaultValue)) {</span>
+<span class="nc" id="L493">            throw new ConfigException(&quot;Missing required configuration \&quot;&quot; + key.name + &quot;\&quot; which has no default value.&quot;);</span>
+        } else {
+            // otherwise assign setting its default value
+<span class="fc" id="L496">            parsedValue = key.defaultValue;</span>
+        }
+<span class="fc bfc" id="L498" title="All 2 branches covered.">        if (key.validator != null) {</span>
+<span class="fc" id="L499">            key.validator.ensureValid(key.name, parsedValue);</span>
+        }
+<span class="fc" id="L501">        return parsedValue;</span>
+    }
+
+    /**
+     * Validate the current configuration values with the configuration definition.
+     * @param props the current configuration values
+     * @return List of Config, each Config contains the updated configuration information given
+     * the current configuration values.
+     */
+    public List&lt;ConfigValue&gt; validate(Map&lt;String, String&gt; props) {
+<span class="nc" id="L511">        return new ArrayList&lt;&gt;(validateAll(props).values());</span>
+    }
+
+    public Map&lt;String, ConfigValue&gt; validateAll(Map&lt;String, String&gt; props) {
+<span class="nc" id="L515">        Map&lt;String, ConfigValue&gt; configValues = new HashMap&lt;&gt;();</span>
+<span class="nc bnc" id="L516" title="All 2 branches missed.">        for (String name: configKeys.keySet()) {</span>
+<span class="nc" id="L517">            configValues.put(name, new ConfigValue(name));</span>
+<span class="nc" id="L518">        }</span>
+
+<span class="nc" id="L520">        List&lt;String&gt; undefinedConfigKeys = undefinedDependentConfigs();</span>
+<span class="nc bnc" id="L521" title="All 2 branches missed.">        for (String undefinedConfigKey: undefinedConfigKeys) {</span>
+<span class="nc" id="L522">            ConfigValue undefinedConfigValue = new ConfigValue(undefinedConfigKey);</span>
+<span class="nc" id="L523">            undefinedConfigValue.addErrorMessage(undefinedConfigKey + &quot; is referred in the dependents, but not defined.&quot;);</span>
+<span class="nc" id="L524">            undefinedConfigValue.visible(false);</span>
+<span class="nc" id="L525">            configValues.put(undefinedConfigKey, undefinedConfigValue);</span>
+<span class="nc" id="L526">        }</span>
+
+<span class="nc" id="L528">        Map&lt;String, Object&gt; parsed = parseForValidate(props, configValues);</span>
+<span class="nc" id="L529">        return validate(parsed, configValues);</span>
+    }
+
+    // package accessible for testing
+    Map&lt;String, Object&gt; parseForValidate(Map&lt;String, String&gt; props, Map&lt;String, ConfigValue&gt; configValues) {
+<span class="nc" id="L534">        Map&lt;String, Object&gt; parsed = new HashMap&lt;&gt;();</span>
+<span class="nc" id="L535">        Set&lt;String&gt; configsWithNoParent = getConfigsWithNoParent();</span>
+<span class="nc bnc" id="L536" title="All 2 branches missed.">        for (String name: configsWithNoParent) {</span>
+<span class="nc" id="L537">            parseForValidate(name, props, parsed, configValues);</span>
+<span class="nc" id="L538">        }</span>
+<span class="nc" id="L539">        return parsed;</span>
+    }
+
+
+    private Map&lt;String, ConfigValue&gt; validate(Map&lt;String, Object&gt; parsed, Map&lt;String, ConfigValue&gt; configValues) {
+<span class="nc" id="L544">        Set&lt;String&gt; configsWithNoParent = getConfigsWithNoParent();</span>
+<span class="nc bnc" id="L545" title="All 2 branches missed.">        for (String name: configsWithNoParent) {</span>
+<span class="nc" id="L546">            validate(name, parsed, configValues);</span>
+<span class="nc" id="L547">        }</span>
+<span class="nc" id="L548">        return configValues;</span>
+    }
+
+    private List&lt;String&gt; undefinedDependentConfigs() {
+<span class="fc" id="L552">        Set&lt;String&gt; undefinedConfigKeys = new HashSet&lt;&gt;();</span>
+<span class="fc bfc" id="L553" title="All 2 branches covered.">        for (ConfigKey configKey : configKeys.values()) {</span>
+<span class="pc bpc" id="L554" title="1 of 2 branches missed.">            for (String dependent: configKey.dependents) {</span>
+<span class="nc bnc" id="L555" title="All 2 branches missed.">                if (!configKeys.containsKey(dependent)) {</span>
+<span class="nc" id="L556">                    undefinedConfigKeys.add(dependent);</span>
+                }
+<span class="nc" id="L558">            }</span>
+<span class="fc" id="L559">        }</span>
+<span class="fc" id="L560">        return new ArrayList&lt;&gt;(undefinedConfigKeys);</span>
+    }
+
+    // package accessible for testing
+    Set&lt;String&gt; getConfigsWithNoParent() {
+<span class="nc bnc" id="L565" title="All 2 branches missed.">        if (this.configsWithNoParent != null) {</span>
+<span class="nc" id="L566">            return this.configsWithNoParent;</span>
+        }
+<span class="nc" id="L568">        Set&lt;String&gt; configsWithParent = new HashSet&lt;&gt;();</span>
+
+<span class="nc bnc" id="L570" title="All 2 branches missed.">        for (ConfigKey configKey: configKeys.values()) {</span>
+<span class="nc" id="L571">            List&lt;String&gt; dependents = configKey.dependents;</span>
+<span class="nc" id="L572">            configsWithParent.addAll(dependents);</span>
+<span class="nc" id="L573">        }</span>
+
+<span class="nc" id="L575">        Set&lt;String&gt; configs = new HashSet&lt;&gt;(configKeys.keySet());</span>
+<span class="nc" id="L576">        configs.removeAll(configsWithParent);</span>
+<span class="nc" id="L577">        this.configsWithNoParent = configs;</span>
+<span class="nc" id="L578">        return configs;</span>
+    }
+
+    private void parseForValidate(String name, Map&lt;String, String&gt; props, Map&lt;String, Object&gt; parsed, Map&lt;String, ConfigValue&gt; configs) {
+<span class="nc bnc" id="L582" title="All 2 branches missed.">        if (!configKeys.containsKey(name)) {</span>
+<span class="nc" id="L583">            return;</span>
+        }
+<span class="nc" id="L585">        ConfigKey key = configKeys.get(name);</span>
+<span class="nc" id="L586">        ConfigValue config = configs.get(name);</span>
+
+<span class="nc" id="L588">        Object value = null;</span>
+<span class="nc bnc" id="L589" title="All 2 branches missed.">        if (props.containsKey(key.name)) {</span>
+            try {
+<span class="nc" id="L591">                value = parseType(key.name, props.get(key.name), key.type);</span>
+<span class="nc" id="L592">            } catch (ConfigException e) {</span>
+<span class="nc" id="L593">                config.addErrorMessage(e.getMessage());</span>
+<span class="nc" id="L594">            }</span>
+<span class="nc bnc" id="L595" title="All 2 branches missed.">        } else if (NO_DEFAULT_VALUE.equals(key.defaultValue)) {</span>
+<span class="nc" id="L596">            config.addErrorMessage(&quot;Missing required configuration \&quot;&quot; + key.name + &quot;\&quot; which has no default value.&quot;);</span>
+        } else {
+<span class="nc" id="L598">            value = key.defaultValue;</span>
+        }
+
+<span class="nc bnc" id="L601" title="All 2 branches missed.">        if (key.validator != null) {</span>
+            try {
+<span class="nc" id="L603">                key.validator.ensureValid(key.name, value);</span>
+<span class="nc" id="L604">            } catch (ConfigException e) {</span>
+<span class="nc" id="L605">                config.addErrorMessage(e.getMessage());</span>
+<span class="nc" id="L606">            }</span>
+        }
+<span class="nc" id="L608">        config.value(value);</span>
+<span class="nc" id="L609">        parsed.put(name, value);</span>
+<span class="nc bnc" id="L610" title="All 2 branches missed.">        for (String dependent: key.dependents) {</span>
+<span class="nc" id="L611">            parseForValidate(dependent, props, parsed, configs);</span>
+<span class="nc" id="L612">        }</span>
+<span class="nc" id="L613">    }</span>
+
+    private void validate(String name, Map&lt;String, Object&gt; parsed, Map&lt;String, ConfigValue&gt; configs) {
+<span class="nc bnc" id="L616" title="All 2 branches missed.">        if (!configKeys.containsKey(name)) {</span>
+<span class="nc" id="L617">            return;</span>
+        }
+<span class="nc" id="L619">        ConfigKey key = configKeys.get(name);</span>
+<span class="nc" id="L620">        ConfigValue value = configs.get(name);</span>
+<span class="nc bnc" id="L621" title="All 2 branches missed.">        if (key.recommender != null) {</span>
+            try {
+<span class="nc" id="L623">                List&lt;Object&gt; recommendedValues = key.recommender.validValues(name, parsed);</span>
+<span class="nc" id="L624">                List&lt;Object&gt; originalRecommendedValues = value.recommendedValues();</span>
+<span class="nc bnc" id="L625" title="All 2 branches missed.">                if (!originalRecommendedValues.isEmpty()) {</span>
+<span class="nc" id="L626">                    Set&lt;Object&gt; originalRecommendedValueSet = new HashSet&lt;&gt;(originalRecommendedValues);</span>
+<span class="nc bnc" id="L627" title="All 2 branches missed.">                    recommendedValues.removeIf(o -&gt; !originalRecommendedValueSet.contains(o));</span>
+                }
+<span class="nc" id="L629">                value.recommendedValues(recommendedValues);</span>
+<span class="nc" id="L630">                value.visible(key.recommender.visible(name, parsed));</span>
+<span class="nc" id="L631">            } catch (ConfigException e) {</span>
+<span class="nc" id="L632">                value.addErrorMessage(e.getMessage());</span>
+<span class="nc" id="L633">            }</span>
+        }
+
+<span class="nc" id="L636">        configs.put(name, value);</span>
+<span class="nc bnc" id="L637" title="All 2 branches missed.">        for (String dependent: key.dependents) {</span>
+<span class="nc" id="L638">            validate(dependent, parsed, configs);</span>
+<span class="nc" id="L639">        }</span>
+<span class="nc" id="L640">    }</span>
+
+    /**
+     * Parse a value according to its expected type.
+     * @param name  The config name
+     * @param value The config value
+     * @param type  The expected type
+     * @return The parsed object
+     */
+    public static Object parseType(String name, Object value, Type type) {
+        try {
+<span class="fc bfc" id="L651" title="All 2 branches covered.">            if (value == null) return null;</span>
+
+<span class="fc" id="L653">            String trimmed = null;</span>
+<span class="fc bfc" id="L654" title="All 2 branches covered.">            if (value instanceof String)</span>
+<span class="fc" id="L655">                trimmed = ((String) value).trim();</span>
+
+<span class="pc bpc" id="L657" title="1 of 10 branches missed.">            switch (type) {</span>
+                case BOOLEAN:
+<span class="fc bfc" id="L659" title="All 2 branches covered.">                    if (value instanceof String) {</span>
+<span class="pc bpc" id="L660" title="1 of 2 branches missed.">                        if (trimmed.equalsIgnoreCase(&quot;true&quot;))</span>
+<span class="fc" id="L661">                            return true;</span>
+<span class="nc bnc" id="L662" title="All 2 branches missed.">                        else if (trimmed.equalsIgnoreCase(&quot;false&quot;))</span>
+<span class="nc" id="L663">                            return false;</span>
+                        else
+<span class="nc" id="L665">                            throw new ConfigException(name, value, &quot;Expected value to be either true or false&quot;);</span>
+<span class="pc bpc" id="L666" title="1 of 2 branches missed.">                    } else if (value instanceof Boolean)</span>
+<span class="fc" id="L667">                        return value;</span>
+                    else
+<span class="nc" id="L669">                        throw new ConfigException(name, value, &quot;Expected value to be either true or false&quot;);</span>
+                case PASSWORD:
+<span class="pc bpc" id="L671" title="1 of 2 branches missed.">                    if (value instanceof Password)</span>
+<span class="fc" id="L672">                        return value;</span>
+<span class="nc bnc" id="L673" title="All 2 branches missed.">                    else if (value instanceof String)</span>
+<span class="nc" id="L674">                        return new Password(trimmed);</span>
+                    else
+<span class="nc" id="L676">                        throw new ConfigException(name, value, &quot;Expected value to be a string, but it was a &quot; + value.getClass().getName());</span>
+                case STRING:
+<span class="pc bpc" id="L678" title="1 of 2 branches missed.">                    if (value instanceof String)</span>
+<span class="fc" id="L679">                        return trimmed;</span>
+                    else
+<span class="nc" id="L681">                        throw new ConfigException(name, value, &quot;Expected value to be a string, but it was a &quot; + value.getClass().getName());</span>
+                case INT:
+<span class="pc bpc" id="L683" title="1 of 2 branches missed.">                    if (value instanceof Integer) {</span>
+<span class="fc" id="L684">                        return value;</span>
+<span class="nc bnc" id="L685" title="All 2 branches missed.">                    } else if (value instanceof String) {</span>
+<span class="nc" id="L686">                        return Integer.parseInt(trimmed);</span>
+                    } else {
+<span class="nc" id="L688">                        throw new ConfigException(name, value, &quot;Expected value to be a 32-bit integer, but it was a &quot; + value.getClass().getName());</span>
+                    }
+                case SHORT:
+<span class="pc bpc" id="L691" title="1 of 2 branches missed.">                    if (value instanceof Short) {</span>
+<span class="fc" id="L692">                        return value;</span>
+<span class="nc bnc" id="L693" title="All 2 branches missed.">                    } else if (value instanceof String) {</span>
+<span class="nc" id="L694">                        return Short.parseShort(trimmed);</span>
+                    } else {
+<span class="nc" id="L696">                        throw new ConfigException(name, value, &quot;Expected value to be a 16-bit integer (short), but it was a &quot; + value.getClass().getName());</span>
+                    }
+                case LONG:
+<span class="fc bfc" id="L699" title="All 2 branches covered.">                    if (value instanceof Integer)</span>
+<span class="fc" id="L700">                        return ((Integer) value).longValue();</span>
+<span class="pc bpc" id="L701" title="1 of 2 branches missed.">                    if (value instanceof Long)</span>
+<span class="fc" id="L702">                        return value;</span>
+<span class="nc bnc" id="L703" title="All 2 branches missed.">                    else if (value instanceof String)</span>
+<span class="nc" id="L704">                        return Long.parseLong(trimmed);</span>
+                    else
+<span class="nc" id="L706">                        throw new ConfigException(name, value, &quot;Expected value to be a 64-bit integer (long), but it was a &quot; + value.getClass().getName());</span>
+                case DOUBLE:
+<span class="pc bpc" id="L708" title="1 of 2 branches missed.">                    if (value instanceof Number)</span>
+<span class="fc" id="L709">                        return ((Number) value).doubleValue();</span>
+<span class="nc bnc" id="L710" title="All 2 branches missed.">                    else if (value instanceof String)</span>
+<span class="nc" id="L711">                        return Double.parseDouble(trimmed);</span>
+                    else
+<span class="nc" id="L713">                        throw new ConfigException(name, value, &quot;Expected value to be a double, but it was a &quot; + value.getClass().getName());</span>
+                case LIST:
+<span class="fc bfc" id="L715" title="All 2 branches covered.">                    if (value instanceof List)</span>
+<span class="fc" id="L716">                        return value;</span>
+<span class="pc bpc" id="L717" title="1 of 2 branches missed.">                    else if (value instanceof String)</span>
+<span class="fc bfc" id="L718" title="All 2 branches covered.">                        if (trimmed.isEmpty())</span>
+<span class="fc" id="L719">                            return Collections.emptyList();</span>
+                        else
+<span class="fc" id="L721">                            return Arrays.asList(COMMA_WITH_WHITESPACE.split(trimmed, -1));</span>
+                    else
+<span class="nc" id="L723">                        throw new ConfigException(name, value, &quot;Expected a comma separated list.&quot;);</span>
+                case CLASS:
+<span class="pc bpc" id="L725" title="1 of 2 branches missed.">                    if (value instanceof Class)</span>
+<span class="fc" id="L726">                        return value;</span>
+<span class="nc bnc" id="L727" title="All 2 branches missed.">                    else if (value instanceof String) {</span>
+<span class="nc" id="L728">                        ClassLoader contextOrKafkaClassLoader = Utils.getContextOrKafkaClassLoader();</span>
+                        // Use loadClass here instead of Class.forName because the name we use here may be an alias
+                        // and not match the name of the class that gets loaded. If that happens, Class.forName can
+                        // throw an exception.
+<span class="nc" id="L732">                        Class&lt;?&gt; klass = contextOrKafkaClassLoader.loadClass(trimmed);</span>
+                        // Invoke forName here with the true name of the requested class to cause class
+                        // initialization to take place.
+<span class="nc" id="L735">                        return Class.forName(klass.getName(), true, contextOrKafkaClassLoader);</span>
+                    } else
+<span class="nc" id="L737">                        throw new ConfigException(name, value, &quot;Expected a Class instance or class name.&quot;);</span>
+                default:
+<span class="nc" id="L739">                    throw new IllegalStateException(&quot;Unknown type.&quot;);</span>
+            }
+<span class="nc" id="L741">        } catch (NumberFormatException e) {</span>
+<span class="nc" id="L742">            throw new ConfigException(name, value, &quot;Not a number of type &quot; + type);</span>
+<span class="nc" id="L743">        } catch (ClassNotFoundException e) {</span>
+<span class="nc" id="L744">            throw new ConfigException(name, value, &quot;Class &quot; + value + &quot; could not be found.&quot;);</span>
+        }
+    }
+
+    public static String convertToString(Object parsedValue, Type type) {
+<span class="nc bnc" id="L749" title="All 2 branches missed.">        if (parsedValue == null) {</span>
+<span class="nc" id="L750">            return null;</span>
+        }
+
+<span class="nc bnc" id="L753" title="All 2 branches missed.">        if (type == null) {</span>
+<span class="nc" id="L754">            return parsedValue.toString();</span>
+        }
+
+<span class="nc bnc" id="L757" title="All 4 branches missed.">        switch (type) {</span>
+            case BOOLEAN:
+            case SHORT:
+            case INT:
+            case LONG:
+            case DOUBLE:
+            case STRING:
+            case PASSWORD:
+<span class="nc" id="L765">                return parsedValue.toString();</span>
+            case LIST:
+<span class="nc" id="L767">                List&lt;?&gt; valueList = (List&lt;?&gt;) parsedValue;</span>
+<span class="nc" id="L768">                return Utils.join(valueList, &quot;,&quot;);</span>
+            case CLASS:
+<span class="nc" id="L770">                Class&lt;?&gt; clazz = (Class&lt;?&gt;) parsedValue;</span>
+<span class="nc" id="L771">                return clazz.getName();</span>
+            default:
+<span class="nc" id="L773">                throw new IllegalStateException(&quot;Unknown type.&quot;);</span>
+        }
+    }
+
+    /**
+     * Converts a map of config (key, value) pairs to a map of strings where each value
+     * is converted to a string. This method should be used with care since it stores
+     * actual password values to String. Values from this map should never be used in log entries.
+     */
+    public static  Map&lt;String, String&gt; convertToStringMapWithPasswordValues(Map&lt;String, ?&gt; configs) {
+<span class="nc" id="L783">        Map&lt;String, String&gt; result = new HashMap&lt;&gt;();</span>
+<span class="nc bnc" id="L784" title="All 2 branches missed.">        for (Map.Entry&lt;String, ?&gt; entry : configs.entrySet()) {</span>
+<span class="nc" id="L785">            Object value = entry.getValue();</span>
+            String strValue;
+<span class="nc bnc" id="L787" title="All 2 branches missed.">            if (value instanceof Password)</span>
+<span class="nc" id="L788">                strValue = ((Password) value).value();</span>
+<span class="nc bnc" id="L789" title="All 2 branches missed.">            else if (value instanceof List)</span>
+<span class="nc" id="L790">                strValue = convertToString(value, Type.LIST);</span>
+<span class="nc bnc" id="L791" title="All 2 branches missed.">            else if (value instanceof Class)</span>
+<span class="nc" id="L792">                strValue = convertToString(value, Type.CLASS);</span>
+            else
+<span class="nc" id="L794">                strValue = convertToString(value, null);</span>
+<span class="nc bnc" id="L795" title="All 2 branches missed.">            if (strValue != null)</span>
+<span class="nc" id="L796">                result.put(entry.getKey(), strValue);</span>
+<span class="nc" id="L797">        }</span>
+<span class="nc" id="L798">        return result;</span>
+    }
+
+    /**
+     * The config types
+     */
+<span class="fc" id="L804">    public enum Type {</span>
+<span class="fc" id="L805">        BOOLEAN, STRING, INT, SHORT, LONG, DOUBLE, LIST, CLASS, PASSWORD;</span>
+
+        public boolean isSensitive() {
+<span class="nc bnc" id="L808" title="All 2 branches missed.">            return this == PASSWORD;</span>
+        }
+    }
+
+    /**
+     * The importance level for a configuration
+     */
+<span class="fc" id="L815">    public enum Importance {</span>
+<span class="fc" id="L816">        HIGH, MEDIUM, LOW</span>
+    }
+
+    /**
+     * The width of a configuration value
+     */
+<span class="fc" id="L822">    public enum Width {</span>
+<span class="fc" id="L823">        NONE, SHORT, MEDIUM, LONG</span>
+    }
+
+    /**
+     * This is used by the {@link #validate(Map)} to get valid values for a configuration given the current
+     * configuration values in order to perform full configuration validation and visibility modification.
+     * In case that there are dependencies between configurations, the valid values and visibility
+     * for a configuration may change given the values of other configurations.
+     */
+    public interface Recommender {
+
+        /**
+         * The valid values for the configuration given the current configuration values.
+         * @param name The name of the configuration
+         * @param parsedConfig The parsed configuration values
+         * @return The list of valid values. To function properly, the returned objects should have the type
+         * defined for the configuration using the recommender.
+         */
+        List&lt;Object&gt; validValues(String name, Map&lt;String, Object&gt; parsedConfig);
+
+        /**
+         * Set the visibility of the configuration given the current configuration values.
+         * @param name The name of the configuration
+         * @param parsedConfig The parsed configuration values
+         * @return The visibility of the configuration
+         */
+        boolean visible(String name, Map&lt;String, Object&gt; parsedConfig);
+    }
+
+    /**
+     * Validation logic the user may provide to perform single configuration validation.
+     */
+    public interface Validator {
+        /**
+         * Perform single configuration validation.
+         * @param name The name of the configuration
+         * @param value The value of the configuration
+         * @throws ConfigException if the value is invalid.
+         */
+        void ensureValid(String name, Object value);
+    }
+
+    /**
+     * Validation logic for numeric ranges
+     */
+    public static class Range implements Validator {
+        private final Number min;
+        private final Number max;
+
+        /**
+         *  A numeric range with inclusive upper bound and inclusive lower bound
+         * @param min  the lower bound
+         * @param max  the upper bound
+         */
+<span class="fc" id="L877">        private Range(Number min, Number max) {</span>
+<span class="fc" id="L878">            this.min = min;</span>
+<span class="fc" id="L879">            this.max = max;</span>
+<span class="fc" id="L880">        }</span>
+
+        /**
+         * A numeric range that checks only the lower bound
+         *
+         * @param min The minimum acceptable value
+         */
+        public static Range atLeast(Number min) {
+<span class="fc" id="L888">            return new Range(min, null);</span>
+        }
+
+        /**
+         * A numeric range that checks both the upper (inclusive) and lower bound
+         */
+        public static Range between(Number min, Number max) {
+<span class="fc" id="L895">            return new Range(min, max);</span>
+        }
+
+        public void ensureValid(String name, Object o) {
+<span class="pc bpc" id="L899" title="1 of 2 branches missed.">            if (o == null)</span>
+<span class="nc" id="L900">                throw new ConfigException(name, null, &quot;Value must be non-null&quot;);</span>
+<span class="fc" id="L901">            Number n = (Number) o;</span>
+<span class="pc bpc" id="L902" title="2 of 4 branches missed.">            if (min != null &amp;&amp; n.doubleValue() &lt; min.doubleValue())</span>
+<span class="nc" id="L903">                throw new ConfigException(name, o, &quot;Value must be at least &quot; + min);</span>
+<span class="pc bpc" id="L904" title="1 of 4 branches missed.">            if (max != null &amp;&amp; n.doubleValue() &gt; max.doubleValue())</span>
+<span class="nc" id="L905">                throw new ConfigException(name, o, &quot;Value must be no more than &quot; + max);</span>
+<span class="fc" id="L906">        }</span>
+
+        public String toString() {
+<span class="nc bnc" id="L909" title="All 4 branches missed.">            if (min == null &amp;&amp; max == null)</span>
+<span class="nc" id="L910">                return &quot;[...]&quot;;</span>
+<span class="nc bnc" id="L911" title="All 2 branches missed.">            else if (min == null)</span>
+<span class="nc" id="L912">                return &quot;[...,&quot; + max + &quot;]&quot;;</span>
+<span class="nc bnc" id="L913" title="All 2 branches missed.">            else if (max == null)</span>
+<span class="nc" id="L914">                return &quot;[&quot; + min + &quot;,...]&quot;;</span>
+            else
+<span class="nc" id="L916">                return &quot;[&quot; + min + &quot;,...,&quot; + max + &quot;]&quot;;</span>
+        }
+    }
+
+    public static class ValidList implements Validator {
+
+        final ValidString validString;
+
+<span class="nc" id="L924">        private ValidList(List&lt;String&gt; validStrings) {</span>
+<span class="nc" id="L925">            this.validString = new ValidString(validStrings);</span>
+<span class="nc" id="L926">        }</span>
+
+        public static ValidList in(String... validStrings) {
+<span class="nc" id="L929">            return new ValidList(Arrays.asList(validStrings));</span>
+        }
+
+        @Override
+        public void ensureValid(final String name, final Object value) {
+            @SuppressWarnings(&quot;unchecked&quot;)
+<span class="nc" id="L935">            List&lt;String&gt; values = (List&lt;String&gt;) value;</span>
+<span class="nc bnc" id="L936" title="All 2 branches missed.">            for (String string : values) {</span>
+<span class="nc" id="L937">                validString.ensureValid(name, string);</span>
+<span class="nc" id="L938">            }</span>
+<span class="nc" id="L939">        }</span>
+
+        public String toString() {
+<span class="nc" id="L942">            return validString.toString();</span>
+        }
+    }
+
+    public static class ValidString implements Validator {
+        final List&lt;String&gt; validStrings;
+
+<span class="fc" id="L949">        private ValidString(List&lt;String&gt; validStrings) {</span>
+<span class="fc" id="L950">            this.validStrings = validStrings;</span>
+<span class="fc" id="L951">        }</span>
+
+        public static ValidString in(String... validStrings) {
+<span class="fc" id="L954">            return new ValidString(Arrays.asList(validStrings));</span>
+        }
+
+        @Override
+        public void ensureValid(String name, Object o) {
+<span class="fc" id="L959">            String s = (String) o;</span>
+<span class="pc bpc" id="L960" title="1 of 2 branches missed.">            if (!validStrings.contains(s)) {</span>
+<span class="nc" id="L961">                throw new ConfigException(name, o, &quot;String must be one of: &quot; + Utils.join(validStrings, &quot;, &quot;));</span>
+            }
+
+<span class="fc" id="L964">        }</span>
+
+        public String toString() {
+<span class="nc" id="L967">            return &quot;[&quot; + Utils.join(validStrings, &quot;, &quot;) + &quot;]&quot;;</span>
+        }
+    }
+
+    public static class CaseInsensitiveValidString implements Validator {
+
+        final Set&lt;String&gt; validStrings;
+
+<span class="nc" id="L975">        private CaseInsensitiveValidString(List&lt;String&gt; validStrings) {</span>
+<span class="nc" id="L976">            this.validStrings = validStrings.stream()</span>
+<span class="nc" id="L977">                .map(s -&gt; s.toUpperCase(Locale.ROOT))</span>
+<span class="nc" id="L978">                .collect(Collectors.toSet());</span>
+<span class="nc" id="L979">        }</span>
+
+        public static CaseInsensitiveValidString in(String... validStrings) {
+<span class="nc" id="L982">            return new CaseInsensitiveValidString(Arrays.asList(validStrings));</span>
+        }
+
+        @Override
+        public void ensureValid(String name, Object o) {
+<span class="nc" id="L987">            String s = (String) o;</span>
+<span class="nc bnc" id="L988" title="All 4 branches missed.">            if (s == null || !validStrings.contains(s.toUpperCase(Locale.ROOT))) {</span>
+<span class="nc" id="L989">                throw new ConfigException(name, o, &quot;String must be one of (case insensitive): &quot; + Utils.join(validStrings, &quot;, &quot;));</span>
+            }
+<span class="nc" id="L991">        }</span>
+
+        public String toString() {
+<span class="nc" id="L994">            return &quot;(case insensitive) [&quot; + Utils.join(validStrings, &quot;, &quot;) + &quot;]&quot;;</span>
+        }
+    }
+
+<span class="fc" id="L998">    public static class NonNullValidator implements Validator {</span>
+        @Override
+        public void ensureValid(String name, Object value) {
+<span class="pc bpc" id="L1001" title="1 of 2 branches missed.">            if (value == null) {</span>
+                // Pass in the string null to avoid the spotbugs warning
+<span class="nc" id="L1003">                throw new ConfigException(name, &quot;null&quot;, &quot;entry must be non null&quot;);</span>
+            }
+<span class="fc" id="L1005">        }</span>
+
+        public String toString() {
+<span class="nc" id="L1008">            return &quot;non-null string&quot;;</span>
+        }
+    }
+
+    public static class LambdaValidator implements Validator {
+        BiConsumer&lt;String, Object&gt; ensureValid;
+        Supplier&lt;String&gt; toStringFunction;
+
+        private LambdaValidator(BiConsumer&lt;String, Object&gt; ensureValid,
+<span class="fc" id="L1017">                                Supplier&lt;String&gt; toStringFunction) {</span>
+<span class="fc" id="L1018">            this.ensureValid = ensureValid;</span>
+<span class="fc" id="L1019">            this.toStringFunction = toStringFunction;</span>
+<span class="fc" id="L1020">        }</span>
+
+        public static LambdaValidator with(BiConsumer&lt;String, Object&gt; ensureValid,
+                                           Supplier&lt;String&gt; toStringFunction) {
+<span class="fc" id="L1024">            return new LambdaValidator(ensureValid, toStringFunction);</span>
+        }
+
+        @Override
+        public void ensureValid(String name, Object value) {
+<span class="fc" id="L1029">            ensureValid.accept(name, value);</span>
+<span class="fc" id="L1030">        }</span>
+
+        @Override
+        public String toString() {
+<span class="nc" id="L1034">            return toStringFunction.get();</span>
+        }
+    }
+
+    public static class CompositeValidator implements Validator {
+        private final List&lt;Validator&gt; validators;
+
+<span class="nc" id="L1041">        private CompositeValidator(List&lt;Validator&gt; validators) {</span>
+<span class="nc" id="L1042">            this.validators = Collections.unmodifiableList(validators);</span>
+<span class="nc" id="L1043">        }</span>
+
+        public static CompositeValidator of(Validator... validators) {
+<span class="nc" id="L1046">            return new CompositeValidator(Arrays.asList(validators));</span>
+        }
+
+        @Override
+        public void ensureValid(String name, Object value) {
+<span class="nc bnc" id="L1051" title="All 2 branches missed.">            for (Validator validator: validators) {</span>
+<span class="nc" id="L1052">                validator.ensureValid(name, value);</span>
+<span class="nc" id="L1053">            }</span>
+<span class="nc" id="L1054">        }</span>
+
+        @Override
+        public String toString() {
+<span class="nc bnc" id="L1058" title="All 2 branches missed.">            if (validators == null) return &quot;&quot;;</span>
+<span class="nc" id="L1059">            StringBuilder desc = new StringBuilder();</span>
+<span class="nc bnc" id="L1060" title="All 2 branches missed.">            for (Validator v: validators) {</span>
+<span class="nc bnc" id="L1061" title="All 2 branches missed.">                if (desc.length() &gt; 0) {</span>
+<span class="nc" id="L1062">                    desc.append(',').append(' ');</span>
+                }
+<span class="nc" id="L1064">                desc.append(v);</span>
+<span class="nc" id="L1065">            }</span>
+<span class="nc" id="L1066">            return desc.toString();</span>
+        }
+    }
+
+<span class="fc" id="L1070">    public static class NonEmptyString implements Validator {</span>
+
+        @Override
+        public void ensureValid(String name, Object o) {
+<span class="fc" id="L1074">            String s = (String) o;</span>
+<span class="pc bpc" id="L1075" title="1 of 4 branches missed.">            if (s != null &amp;&amp; s.isEmpty()) {</span>
+<span class="nc" id="L1076">                throw new ConfigException(name, o, &quot;String must be non-empty&quot;);</span>
+            }
+<span class="fc" id="L1078">        }</span>
+
+        @Override
+        public String toString() {
+<span class="nc" id="L1082">            return &quot;non-empty string&quot;;</span>
+        }
+    }
+
+<span class="nc" id="L1086">    public static class NonEmptyStringWithoutControlChars implements Validator {</span>
+
+        public static NonEmptyStringWithoutControlChars nonEmptyStringWithoutControlChars() {
+<span class="nc" id="L1089">            return new NonEmptyStringWithoutControlChars();</span>
+        }
+
+        @Override
+        public void ensureValid(String name, Object value) {
+<span class="nc" id="L1094">            String s = (String) value;</span>
+
+<span class="nc bnc" id="L1096" title="All 2 branches missed.">            if (s == null) {</span>
+                // This can happen during creation of the config object due to no default value being defined for the
+                // name configuration - a missing name parameter is caught when checking for mandatory parameters,
+                // thus we can ok a null value here
+<span class="nc" id="L1100">                return;</span>
+<span class="nc bnc" id="L1101" title="All 2 branches missed.">            } else if (s.isEmpty()) {</span>
+<span class="nc" id="L1102">                throw new ConfigException(name, value, &quot;String may not be empty&quot;);</span>
+            }
+
+            // Check name string for illegal characters
+<span class="nc" id="L1106">            ArrayList&lt;Integer&gt; foundIllegalCharacters = new ArrayList&lt;&gt;();</span>
+
+<span class="nc bnc" id="L1108" title="All 2 branches missed.">            for (int i = 0; i &lt; s.length(); i++) {</span>
+<span class="nc bnc" id="L1109" title="All 2 branches missed.">                if (Character.isISOControl(s.codePointAt(i))) {</span>
+<span class="nc" id="L1110">                    foundIllegalCharacters.add(s.codePointAt(i));</span>
+                }
+            }
+
+<span class="nc bnc" id="L1114" title="All 2 branches missed.">            if (!foundIllegalCharacters.isEmpty()) {</span>
+<span class="nc" id="L1115">                throw new ConfigException(name, value, &quot;String may not contain control sequences but had the following ASCII chars: &quot; + Utils.join(foundIllegalCharacters, &quot;, &quot;));</span>
+            }
+<span class="nc" id="L1117">        }</span>
+
+        public String toString() {
+<span class="nc" id="L1120">            return &quot;non-empty string without ISO control characters&quot;;</span>
+        }
+    }
+
+    public static class ConfigKey {
+        public final String name;
+        public final Type type;
+        public final String documentation;
+        public final Object defaultValue;
+        public final Validator validator;
+        public final Importance importance;
+        public final String group;
+        public final int orderInGroup;
+        public final Width width;
+        public final String displayName;
+        public final List&lt;String&gt; dependents;
+        public final Recommender recommender;
+        public final boolean internalConfig;
+
+        public ConfigKey(String name, Type type, Object defaultValue, Validator validator,
+                         Importance importance, String documentation, String group,
+                         int orderInGroup, Width width, String displayName,
+                         List&lt;String&gt; dependents, Recommender recommender,
+<span class="fc" id="L1143">                         boolean internalConfig) {</span>
+<span class="fc" id="L1144">            this.name = name;</span>
+<span class="fc" id="L1145">            this.type = type;</span>
+<span class="fc bfc" id="L1146" title="All 2 branches covered.">            this.defaultValue = NO_DEFAULT_VALUE.equals(defaultValue) ? NO_DEFAULT_VALUE : parseType(name, defaultValue, type);</span>
+<span class="fc" id="L1147">            this.validator = validator;</span>
+<span class="fc" id="L1148">            this.importance = importance;</span>
+<span class="pc bpc" id="L1149" title="1 of 4 branches missed.">            if (this.validator != null &amp;&amp; hasDefault())</span>
+<span class="fc" id="L1150">                this.validator.ensureValid(name, this.defaultValue);</span>
+<span class="fc" id="L1151">            this.documentation = documentation;</span>
+<span class="fc" id="L1152">            this.dependents = dependents;</span>
+<span class="fc" id="L1153">            this.group = group;</span>
+<span class="fc" id="L1154">            this.orderInGroup = orderInGroup;</span>
+<span class="fc" id="L1155">            this.width = width;</span>
+<span class="fc" id="L1156">            this.displayName = displayName;</span>
+<span class="fc" id="L1157">            this.recommender = recommender;</span>
+<span class="fc" id="L1158">            this.internalConfig = internalConfig;</span>
+<span class="fc" id="L1159">        }</span>
+
+        public boolean hasDefault() {
+<span class="pc bpc" id="L1162" title="1 of 2 branches missed.">            return !NO_DEFAULT_VALUE.equals(this.defaultValue);</span>
+        }
+
+        public Type type() {
+<span class="nc" id="L1166">            return type;</span>
+        }
+    }
+
+    protected List&lt;String&gt; headers() {
+<span class="nc" id="L1171">        return Arrays.asList(&quot;Name&quot;, &quot;Description&quot;, &quot;Type&quot;, &quot;Default&quot;, &quot;Valid Values&quot;, &quot;Importance&quot;);</span>
+    }
+
+    protected String getConfigValue(ConfigKey key, String headerName) {
+<span class="nc bnc" id="L1175" title="All 7 branches missed.">        switch (headerName) {</span>
+            case &quot;Name&quot;:
+<span class="nc" id="L1177">                return key.name;</span>
+            case &quot;Description&quot;:
+<span class="nc" id="L1179">                return key.documentation;</span>
+            case &quot;Type&quot;:
+<span class="nc" id="L1181">                return key.type.toString().toLowerCase(Locale.ROOT);</span>
+            case &quot;Default&quot;:
+<span class="nc bnc" id="L1183" title="All 2 branches missed.">                if (key.hasDefault()) {</span>
+<span class="nc bnc" id="L1184" title="All 2 branches missed.">                    if (key.defaultValue == null)</span>
+<span class="nc" id="L1185">                        return &quot;null&quot;;</span>
+<span class="nc" id="L1186">                    String defaultValueStr = convertToString(key.defaultValue, key.type);</span>
+<span class="nc bnc" id="L1187" title="All 2 branches missed.">                    if (defaultValueStr.isEmpty())</span>
+<span class="nc" id="L1188">                        return &quot;\&quot;\&quot;&quot;;</span>
+                    else {
+<span class="nc" id="L1190">                        String suffix = &quot;&quot;;</span>
+<span class="nc bnc" id="L1191" title="All 2 branches missed.">                        if (key.name.endsWith(&quot;.bytes&quot;)) {</span>
+<span class="nc" id="L1192">                            suffix = niceMemoryUnits(((Number) key.defaultValue).longValue());</span>
+<span class="nc bnc" id="L1193" title="All 2 branches missed.">                        } else if (key.name.endsWith(&quot;.ms&quot;)) {</span>
+<span class="nc" id="L1194">                            suffix = niceTimeUnits(((Number) key.defaultValue).longValue());</span>
+                        }
+<span class="nc" id="L1196">                        return defaultValueStr + suffix;</span>
+                    }
+                } else
+<span class="nc" id="L1199">                    return &quot;&quot;;</span>
+            case &quot;Valid Values&quot;:
+<span class="nc bnc" id="L1201" title="All 2 branches missed.">                return key.validator != null ? key.validator.toString() : &quot;&quot;;</span>
+            case &quot;Importance&quot;:
+<span class="nc" id="L1203">                return key.importance.toString().toLowerCase(Locale.ROOT);</span>
+            default:
+<span class="nc" id="L1205">                throw new RuntimeException(&quot;Can't find value for header '&quot; + headerName + &quot;' in &quot; + key.name);</span>
+        }
+    }
+
+    static String niceMemoryUnits(long bytes) {
+<span class="nc" id="L1210">        long value = bytes;</span>
+<span class="nc" id="L1211">        int i = 0;</span>
+<span class="nc bnc" id="L1212" title="All 4 branches missed.">        while (value != 0 &amp;&amp; i &lt; 4) {</span>
+<span class="nc bnc" id="L1213" title="All 2 branches missed.">            if (value % 1024L == 0) {</span>
+<span class="nc" id="L1214">                value /= 1024L;</span>
+<span class="nc" id="L1215">                i++;</span>
+            } else {
+                break;
+            }
+        }
+<span class="nc bnc" id="L1220" title="All 5 branches missed.">        switch (i) {</span>
+            case 1:
+<span class="nc bnc" id="L1222" title="All 2 branches missed.">                return &quot; (&quot; + value + &quot; kibibyte&quot; + (value == 1 ? &quot;)&quot; : &quot;s)&quot;);</span>
+            case 2:
+<span class="nc bnc" id="L1224" title="All 2 branches missed.">                return &quot; (&quot; + value + &quot; mebibyte&quot; + (value == 1 ? &quot;)&quot; : &quot;s)&quot;);</span>
+            case 3:
+<span class="nc bnc" id="L1226" title="All 2 branches missed.">                return &quot; (&quot; + value + &quot; gibibyte&quot; + (value == 1 ? &quot;)&quot; : &quot;s)&quot;);</span>
+            case 4:
+<span class="nc bnc" id="L1228" title="All 2 branches missed.">                return &quot; (&quot; + value + &quot; tebibyte&quot; + (value == 1 ? &quot;)&quot; : &quot;s)&quot;);</span>
+            default:
+<span class="nc" id="L1230">                return &quot;&quot;;</span>
+        }
+    }
+
+    static String niceTimeUnits(long millis) {
+<span class="nc" id="L1235">        long value = millis;</span>
+<span class="nc" id="L1236">        long[] divisors = {1000, 60, 60, 24};</span>
+<span class="nc" id="L1237">        String[] units = {&quot;second&quot;, &quot;minute&quot;, &quot;hour&quot;, &quot;day&quot;};</span>
+<span class="nc" id="L1238">        int i = 0;</span>
+<span class="nc bnc" id="L1239" title="All 4 branches missed.">        while (value != 0 &amp;&amp; i &lt; 4) {</span>
+<span class="nc bnc" id="L1240" title="All 2 branches missed.">            if (value % divisors[i] == 0) {</span>
+<span class="nc" id="L1241">                value /= divisors[i];</span>
+<span class="nc" id="L1242">                i++;</span>
+            } else {
+                break;
+            }
+        }
+<span class="nc bnc" id="L1247" title="All 2 branches missed.">        if (i &gt; 0) {</span>
+<span class="nc bnc" id="L1248" title="All 2 branches missed.">            return &quot; (&quot; + value + &quot; &quot; + units[i - 1] + (value &gt; 1 ? &quot;s)&quot; : &quot;)&quot;);</span>
+        }
+<span class="nc" id="L1250">        return &quot;&quot;;</span>
+    }
+
+    public String toHtmlTable() {
+<span class="nc" id="L1254">        return toHtmlTable(Collections.&lt;String, String&gt;emptyMap());</span>
+    }
+
+    private void addHeader(StringBuilder builder, String headerName) {
+<span class="nc" id="L1258">        builder.append(&quot;&lt;th&gt;&quot;);</span>
+<span class="nc" id="L1259">        builder.append(headerName);</span>
+<span class="nc" id="L1260">        builder.append(&quot;&lt;/th&gt;\n&quot;);</span>
+<span class="nc" id="L1261">    }</span>
+
+    private void addColumnValue(StringBuilder builder, String value) {
+<span class="nc" id="L1264">        builder.append(&quot;&lt;td&gt;&quot;);</span>
+<span class="nc" id="L1265">        builder.append(value);</span>
+<span class="nc" id="L1266">        builder.append(&quot;&lt;/td&gt;&quot;);</span>
+<span class="nc" id="L1267">    }</span>
+
+    /**
+     * Converts this config into an HTML table that can be embedded into docs.
+     * If &lt;code&gt;dynamicUpdateModes&lt;/code&gt; is non-empty, a &quot;Dynamic Update Mode&quot; column
+     * will be included n the table with the value of the update mode. Default
+     * mode is &quot;read-only&quot;.
+     * @param dynamicUpdateModes Config name -&amp;gt; update mode mapping
+     */
+    public String toHtmlTable(Map&lt;String, String&gt; dynamicUpdateModes) {
+<span class="nc bnc" id="L1277" title="All 2 branches missed.">        boolean hasUpdateModes = !dynamicUpdateModes.isEmpty();</span>
+<span class="nc" id="L1278">        List&lt;ConfigKey&gt; configs = sortedConfigs();</span>
+<span class="nc" id="L1279">        StringBuilder b = new StringBuilder();</span>
+<span class="nc" id="L1280">        b.append(&quot;&lt;table class=\&quot;data-table\&quot;&gt;&lt;tbody&gt;\n&quot;);</span>
+<span class="nc" id="L1281">        b.append(&quot;&lt;tr&gt;\n&quot;);</span>
+        // print column headers
+<span class="nc bnc" id="L1283" title="All 2 branches missed.">        for (String headerName : headers()) {</span>
+<span class="nc" id="L1284">            addHeader(b, headerName);</span>
+<span class="nc" id="L1285">        }</span>
+<span class="nc bnc" id="L1286" title="All 2 branches missed.">        if (hasUpdateModes)</span>
+<span class="nc" id="L1287">            addHeader(b, &quot;Dynamic Update Mode&quot;);</span>
+<span class="nc" id="L1288">        b.append(&quot;&lt;/tr&gt;\n&quot;);</span>
+<span class="nc bnc" id="L1289" title="All 2 branches missed.">        for (ConfigKey key : configs) {</span>
+<span class="nc bnc" id="L1290" title="All 2 branches missed.">            if (key.internalConfig) {</span>
+<span class="nc" id="L1291">                continue;</span>
+            }
+<span class="nc" id="L1293">            b.append(&quot;&lt;tr&gt;\n&quot;);</span>
+            // print column values
+<span class="nc bnc" id="L1295" title="All 2 branches missed.">            for (String headerName : headers()) {</span>
+<span class="nc" id="L1296">                addColumnValue(b, getConfigValue(key, headerName));</span>
+<span class="nc" id="L1297">                b.append(&quot;&lt;/td&gt;&quot;);</span>
+<span class="nc" id="L1298">            }</span>
+<span class="nc bnc" id="L1299" title="All 2 branches missed.">            if (hasUpdateModes) {</span>
+<span class="nc" id="L1300">                String updateMode = dynamicUpdateModes.get(key.name);</span>
+<span class="nc bnc" id="L1301" title="All 2 branches missed.">                if (updateMode == null)</span>
+<span class="nc" id="L1302">                    updateMode = &quot;read-only&quot;;</span>
+<span class="nc" id="L1303">                addColumnValue(b, updateMode);</span>
+            }
+<span class="nc" id="L1305">            b.append(&quot;&lt;/tr&gt;\n&quot;);</span>
+<span class="nc" id="L1306">        }</span>
+<span class="nc" id="L1307">        b.append(&quot;&lt;/tbody&gt;&lt;/table&gt;&quot;);</span>
+<span class="nc" id="L1308">        return b.toString();</span>
+    }
+
+    /**
+     * Get the configs formatted with reStructuredText, suitable for embedding in Sphinx
+     * documentation.
+     */
+    public String toRst() {
+<span class="nc" id="L1316">        StringBuilder b = new StringBuilder();</span>
+<span class="nc bnc" id="L1317" title="All 2 branches missed.">        for (ConfigKey key : sortedConfigs()) {</span>
+<span class="nc bnc" id="L1318" title="All 2 branches missed.">            if (key.internalConfig) {</span>
+<span class="nc" id="L1319">                continue;</span>
+            }
+<span class="nc" id="L1321">            getConfigKeyRst(key, b);</span>
+<span class="nc" id="L1322">            b.append(&quot;\n&quot;);</span>
+<span class="nc" id="L1323">        }</span>
+<span class="nc" id="L1324">        return b.toString();</span>
+    }
+
+    /**
+     * Configs with new metadata (group, orderInGroup, dependents) formatted with reStructuredText, suitable for embedding in Sphinx
+     * documentation.
+     */
+    public String toEnrichedRst() {
+<span class="nc" id="L1332">        StringBuilder b = new StringBuilder();</span>
+
+<span class="nc" id="L1334">        String lastKeyGroupName = &quot;&quot;;</span>
+<span class="nc bnc" id="L1335" title="All 2 branches missed.">        for (ConfigKey key : sortedConfigs()) {</span>
+<span class="nc bnc" id="L1336" title="All 2 branches missed.">            if (key.internalConfig) {</span>
+<span class="nc" id="L1337">                continue;</span>
+            }
+<span class="nc bnc" id="L1339" title="All 2 branches missed.">            if (key.group != null) {</span>
+<span class="nc bnc" id="L1340" title="All 2 branches missed.">                if (!lastKeyGroupName.equalsIgnoreCase(key.group)) {</span>
+<span class="nc" id="L1341">                    b.append(key.group).append(&quot;\n&quot;);</span>
+
+<span class="nc" id="L1343">                    char[] underLine = new char[key.group.length()];</span>
+<span class="nc" id="L1344">                    Arrays.fill(underLine, '^');</span>
+<span class="nc" id="L1345">                    b.append(new String(underLine)).append(&quot;\n\n&quot;);</span>
+                }
+<span class="nc" id="L1347">                lastKeyGroupName = key.group;</span>
+            }
+
+<span class="nc" id="L1350">            getConfigKeyRst(key, b);</span>
+
+<span class="nc bnc" id="L1352" title="All 4 branches missed.">            if (key.dependents != null &amp;&amp; key.dependents.size() &gt; 0) {</span>
+<span class="nc" id="L1353">                int j = 0;</span>
+<span class="nc" id="L1354">                b.append(&quot;  * Dependents: &quot;);</span>
+<span class="nc bnc" id="L1355" title="All 2 branches missed.">                for (String dependent : key.dependents) {</span>
+<span class="nc" id="L1356">                    b.append(&quot;``&quot;);</span>
+<span class="nc" id="L1357">                    b.append(dependent);</span>
+<span class="nc bnc" id="L1358" title="All 2 branches missed.">                    if (++j == key.dependents.size())</span>
+<span class="nc" id="L1359">                        b.append(&quot;``&quot;);</span>
+                    else
+<span class="nc" id="L1361">                        b.append(&quot;``, &quot;);</span>
+<span class="nc" id="L1362">                }</span>
+<span class="nc" id="L1363">                b.append(&quot;\n&quot;);</span>
+            }
+<span class="nc" id="L1365">            b.append(&quot;\n&quot;);</span>
+<span class="nc" id="L1366">        }</span>
+<span class="nc" id="L1367">        return b.toString();</span>
+    }
+
+    /**
+     * Shared content on Rst and Enriched Rst.
+     */
+    private void getConfigKeyRst(ConfigKey key, StringBuilder b) {
+<span class="nc" id="L1374">        b.append(&quot;``&quot;).append(key.name).append(&quot;``&quot;).append(&quot;\n&quot;);</span>
+<span class="nc bnc" id="L1375" title="All 2 branches missed.">        for (String docLine : key.documentation.split(&quot;\n&quot;)) {</span>
+<span class="nc bnc" id="L1376" title="All 2 branches missed.">            if (docLine.length() == 0) {</span>
+<span class="nc" id="L1377">                continue;</span>
+            }
+<span class="nc" id="L1379">            b.append(&quot;  &quot;).append(docLine).append(&quot;\n\n&quot;);</span>
+        }
+<span class="nc" id="L1381">        b.append(&quot;  * Type: &quot;).append(getConfigValue(key, &quot;Type&quot;)).append(&quot;\n&quot;);</span>
+<span class="nc bnc" id="L1382" title="All 2 branches missed.">        if (key.hasDefault()) {</span>
+<span class="nc" id="L1383">            b.append(&quot;  * Default: &quot;).append(getConfigValue(key, &quot;Default&quot;)).append(&quot;\n&quot;);</span>
+        }
+<span class="nc bnc" id="L1385" title="All 2 branches missed.">        if (key.validator != null) {</span>
+<span class="nc" id="L1386">            b.append(&quot;  * Valid Values: &quot;).append(getConfigValue(key, &quot;Valid Values&quot;)).append(&quot;\n&quot;);</span>
+        }
+<span class="nc" id="L1388">        b.append(&quot;  * Importance: &quot;).append(getConfigValue(key, &quot;Importance&quot;)).append(&quot;\n&quot;);</span>
+<span class="nc" id="L1389">    }</span>
+
+    /**
+     * Get a list of configs sorted taking the 'group' and 'orderInGroup' into account.
+     *
+     * If grouping is not specified, the result will reflect &quot;natural&quot; order: listing required fields first, then ordering by importance, and finally by name.
+     */
+    private List&lt;ConfigKey&gt; sortedConfigs() {
+<span class="nc" id="L1397">        final Map&lt;String, Integer&gt; groupOrd = new HashMap&lt;&gt;(groups.size());</span>
+<span class="nc" id="L1398">        int ord = 0;</span>
+<span class="nc bnc" id="L1399" title="All 2 branches missed.">        for (String group: groups) {</span>
+<span class="nc" id="L1400">            groupOrd.put(group, ord++);</span>
+<span class="nc" id="L1401">        }</span>
+
+<span class="nc" id="L1403">        List&lt;ConfigKey&gt; configs = new ArrayList&lt;&gt;(configKeys.values());</span>
+<span class="nc" id="L1404">        Collections.sort(configs, (k1, k2) -&gt; compare(k1, k2, groupOrd));</span>
+<span class="nc" id="L1405">        return configs;</span>
+    }
+
+    private int compare(ConfigKey k1, ConfigKey k2, Map&lt;String, Integer&gt; groupOrd) {
+<span class="nc bnc" id="L1409" title="All 2 branches missed.">        int cmp = k1.group == null</span>
+<span class="nc bnc" id="L1410" title="All 2 branches missed.">            ? (k2.group == null ? 0 : -1)</span>
+<span class="nc bnc" id="L1411" title="All 2 branches missed.">            : (k2.group == null ? 1 : Integer.compare(groupOrd.get(k1.group), groupOrd.get(k2.group)));</span>
+<span class="nc bnc" id="L1412" title="All 2 branches missed.">        if (cmp == 0) {</span>
+<span class="nc" id="L1413">            cmp = Integer.compare(k1.orderInGroup, k2.orderInGroup);</span>
+<span class="nc bnc" id="L1414" title="All 2 branches missed.">            if (cmp == 0) {</span>
+                // first take anything with no default value
+<span class="nc bnc" id="L1416" title="All 4 branches missed.">                if (!k1.hasDefault() &amp;&amp; k2.hasDefault())</span>
+<span class="nc" id="L1417">                    cmp = -1;</span>
+<span class="nc bnc" id="L1418" title="All 4 branches missed.">                else if (!k2.hasDefault() &amp;&amp; k1.hasDefault())</span>
+<span class="nc" id="L1419">                    cmp = 1;</span>
+                else {
+<span class="nc" id="L1421">                    cmp = k1.importance.compareTo(k2.importance);</span>
+<span class="nc bnc" id="L1422" title="All 2 branches missed.">                    if (cmp == 0)</span>
+<span class="nc" id="L1423">                        return k1.name.compareTo(k2.name);</span>
+                }
+            }
+        }
+<span class="nc" id="L1427">        return cmp;</span>
+    }
+
+    public void embed(final String keyPrefix, final String groupPrefix, final int startingOrd, final ConfigDef child) {
+<span class="nc" id="L1431">        int orderInGroup = startingOrd;</span>
+<span class="nc bnc" id="L1432" title="All 2 branches missed.">        for (ConfigKey key : child.sortedConfigs()) {</span>
+<span class="nc" id="L1433">            define(new ConfigKey(</span>
+                    keyPrefix + key.name,
+                    key.type,
+                    key.defaultValue,
+<span class="nc" id="L1437">                    embeddedValidator(keyPrefix, key.validator),</span>
+                    key.importance,
+                    key.documentation,
+<span class="nc bnc" id="L1440" title="All 2 branches missed.">                    groupPrefix + (key.group == null ? &quot;&quot; : &quot;: &quot; + key.group),</span>
+                    orderInGroup++,
+                    key.width,
+                    key.displayName,
+<span class="nc" id="L1444">                    embeddedDependents(keyPrefix, key.dependents),</span>
+<span class="nc" id="L1445">                    embeddedRecommender(keyPrefix, key.recommender),</span>
+                    key.internalConfig));
+<span class="nc" id="L1447">        }</span>
+<span class="nc" id="L1448">    }</span>
+
+    /**
+     * Returns a new validator instance that delegates to the base validator but unprefixes the config name along the way.
+     */
+    private static Validator embeddedValidator(final String keyPrefix, final Validator base) {
+<span class="nc bnc" id="L1454" title="All 2 branches missed.">        if (base == null) return null;</span>
+<span class="nc" id="L1455">        return new Validator() {</span>
+            public void ensureValid(String name, Object value) {
+<span class="nc" id="L1457">                base.ensureValid(name.substring(keyPrefix.length()), value);</span>
+<span class="nc" id="L1458">            }</span>
+
+            @Override
+            public String toString() {
+<span class="nc" id="L1462">                return base.toString();</span>
+            }
+        };
+    }
+
+    /**
+     * Updated list of dependent configs with the specified {@code prefix} added.
+     */
+    private static List&lt;String&gt; embeddedDependents(final String keyPrefix, final List&lt;String&gt; dependents) {
+<span class="nc bnc" id="L1471" title="All 2 branches missed.">        if (dependents == null) return null;</span>
+<span class="nc" id="L1472">        final List&lt;String&gt; updatedDependents = new ArrayList&lt;&gt;(dependents.size());</span>
+<span class="nc bnc" id="L1473" title="All 2 branches missed.">        for (String dependent : dependents) {</span>
+<span class="nc" id="L1474">            updatedDependents.add(keyPrefix + dependent);</span>
+<span class="nc" id="L1475">        }</span>
+<span class="nc" id="L1476">        return updatedDependents;</span>
+    }
+
+    /**
+     * Returns a new recommender instance that delegates to the base recommender but unprefixes the input parameters along the way.
+     */
+    private static Recommender embeddedRecommender(final String keyPrefix, final Recommender base) {
+<span class="nc bnc" id="L1483" title="All 2 branches missed.">        if (base == null) return null;</span>
+<span class="nc" id="L1484">        return new Recommender() {</span>
+            private String unprefixed(String k) {
+<span class="nc" id="L1486">                return k.substring(keyPrefix.length());</span>
+            }
+
+            private Map&lt;String, Object&gt; unprefixed(Map&lt;String, Object&gt; parsedConfig) {
+<span class="nc" id="L1490">                final Map&lt;String, Object&gt; unprefixedParsedConfig = new HashMap&lt;&gt;(parsedConfig.size());</span>
+<span class="nc bnc" id="L1491" title="All 2 branches missed.">                for (Map.Entry&lt;String, Object&gt; e : parsedConfig.entrySet()) {</span>
+<span class="nc bnc" id="L1492" title="All 2 branches missed.">                    if (e.getKey().startsWith(keyPrefix)) {</span>
+<span class="nc" id="L1493">                        unprefixedParsedConfig.put(unprefixed(e.getKey()), e.getValue());</span>
+                    }
+<span class="nc" id="L1495">                }</span>
+<span class="nc" id="L1496">                return unprefixedParsedConfig;</span>
+            }
+
+            @Override
+            public List&lt;Object&gt; validValues(String name, Map&lt;String, Object&gt; parsedConfig) {
+<span class="nc" id="L1501">                return base.validValues(unprefixed(name), unprefixed(parsedConfig));</span>
+            }
+
+            @Override
+            public boolean visible(String name, Map&lt;String, Object&gt; parsedConfig) {
+<span class="nc" id="L1506">                return base.visible(unprefixed(name), unprefixed(parsedConfig));</span>
+            }
+        };
+    }
+
+    public String toHtml() {
+<span class="nc" id="L1512">        return toHtml(Collections.emptyMap());</span>
+    }
+
+    /**
+     * Converts this config into an HTML list that can be embedded into docs.
+     * @param headerDepth The top level header depth in the generated HTML.
+     * @param idGenerator A function for computing the HTML id attribute in the generated HTML from a given config name.
+     */
+    public String toHtml(int headerDepth, Function&lt;String, String&gt; idGenerator) {
+<span class="nc" id="L1521">        return toHtml(headerDepth, idGenerator, Collections.emptyMap());</span>
+    }
+
+    /**
+     * Converts this config into an HTML list that can be embedded into docs.
+     * If &lt;code&gt;dynamicUpdateModes&lt;/code&gt; is non-empty, a &quot;Dynamic Update Mode&quot; label
+     * will be included in the config details with the value of the update mode. Default
+     * mode is &quot;read-only&quot;.
+     * @param dynamicUpdateModes Config name -&amp;gt; update mode mapping.
+     */
+    public String toHtml(Map&lt;String, String&gt; dynamicUpdateModes) {
+<span class="nc" id="L1532">        return toHtml(4, Function.identity(), dynamicUpdateModes);</span>
+    }
+
+    /**
+     * Converts this config into an HTML list that can be embedded into docs.
+     * If &lt;code&gt;dynamicUpdateModes&lt;/code&gt; is non-empty, a &quot;Dynamic Update Mode&quot; label
+     * will be included in the config details with the value of the update mode. Default
+     * mode is &quot;read-only&quot;.
+     * @param headerDepth The top level header depth in the generated HTML.
+     * @param idGenerator A function for computing the HTML id attribute in the generated HTML from a given config name.
+     * @param dynamicUpdateModes Config name -&amp;gt; update mode mapping.
+     */
+    public String toHtml(int headerDepth, Function&lt;String, String&gt; idGenerator,
+                         Map&lt;String, String&gt; dynamicUpdateModes) {
+<span class="nc bnc" id="L1546" title="All 2 branches missed.">        boolean hasUpdateModes = !dynamicUpdateModes.isEmpty();</span>
+<span class="nc" id="L1547">        List&lt;ConfigKey&gt; configs = sortedConfigs();</span>
+<span class="nc" id="L1548">        StringBuilder b = new StringBuilder();</span>
+<span class="nc" id="L1549">        b.append(&quot;&lt;ul class=\&quot;config-list\&quot;&gt;\n&quot;);</span>
+<span class="nc bnc" id="L1550" title="All 2 branches missed.">        for (ConfigKey key : configs) {</span>
+<span class="nc bnc" id="L1551" title="All 2 branches missed.">            if (key.internalConfig) {</span>
+<span class="nc" id="L1552">                continue;</span>
+            }
+<span class="nc" id="L1554">            b.append(&quot;&lt;li&gt;\n&quot;);</span>
+<span class="nc" id="L1555">            b.append(String.format(&quot;&lt;h%1$d&gt;&quot; +</span>
+                    &quot;&lt;a id=\&quot;%3$s\&quot;&gt;&lt;/a&gt;&lt;a id=\&quot;%2$s\&quot; href=\&quot;#%2$s\&quot;&gt;%3$s&lt;/a&gt;&quot; +
+<span class="nc" id="L1557">                    &quot;&lt;/h%1$d&gt;%n&quot;, headerDepth, idGenerator.apply(key.name), key.name));</span>
+<span class="nc" id="L1558">            b.append(&quot;&lt;p&gt;&quot;);</span>
+<span class="nc" id="L1559">            b.append(key.documentation.replaceAll(&quot;\n&quot;, &quot;&lt;br&gt;&quot;));</span>
+<span class="nc" id="L1560">            b.append(&quot;&lt;/p&gt;\n&quot;);</span>
+
+<span class="nc" id="L1562">            b.append(&quot;&lt;table&gt;&quot; +</span>
+                    &quot;&lt;tbody&gt;\n&quot;);
+<span class="nc bnc" id="L1564" title="All 2 branches missed.">            for (String detail : headers()) {</span>
+<span class="nc bnc" id="L1565" title="All 4 branches missed.">                if (detail.equals(&quot;Name&quot;) || detail.equals(&quot;Description&quot;)) continue;</span>
+<span class="nc" id="L1566">                addConfigDetail(b, detail, getConfigValue(key, detail));</span>
+<span class="nc" id="L1567">            }</span>
+<span class="nc bnc" id="L1568" title="All 2 branches missed.">            if (hasUpdateModes) {</span>
+<span class="nc" id="L1569">                String updateMode = dynamicUpdateModes.get(key.name);</span>
+<span class="nc bnc" id="L1570" title="All 2 branches missed.">                if (updateMode == null)</span>
+<span class="nc" id="L1571">                    updateMode = &quot;read-only&quot;;</span>
+<span class="nc" id="L1572">                addConfigDetail(b, &quot;Update Mode&quot;, updateMode);</span>
+            }
+<span class="nc" id="L1574">            b.append(&quot;&lt;/tbody&gt;&lt;/table&gt;\n&quot;);</span>
+<span class="nc" id="L1575">            b.append(&quot;&lt;/li&gt;\n&quot;);</span>
+<span class="nc" id="L1576">        }</span>
+<span class="nc" id="L1577">        b.append(&quot;&lt;/ul&gt;\n&quot;);</span>
+<span class="nc" id="L1578">        return b.toString();</span>
+    }
+
+    private static void addConfigDetail(StringBuilder builder, String name, String value) {
+<span class="nc" id="L1582">        builder.append(&quot;&lt;tr&gt;&quot; +</span>
+                &quot;&lt;th&gt;&quot; + name + &quot;:&lt;/th&gt;&quot; +
+                &quot;&lt;td&gt;&quot; + value + &quot;&lt;/td&gt;&quot; +
+                &quot;&lt;/tr&gt;\n&quot;);
+<span class="nc" id="L1586">    }</span>
+
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

@@ -1,0 +1,118 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>ConsumerMetadata.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.clients.consumer.internals</a> &gt; <span class="el_source">ConsumerMetadata.java</span></div><h1>ConsumerMetadata.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.clients.consumer.internals;
+
+import org.apache.kafka.clients.Metadata;
+import org.apache.kafka.common.MetricName;
+import org.apache.kafka.common.internals.ClusterResourceListeners;
+import org.apache.kafka.common.metrics.Metrics;
+import org.apache.kafka.common.metrics.Sensor;
+import org.apache.kafka.common.metrics.stats.Meter;
+import org.apache.kafka.common.requests.MetadataRequest;
+import org.apache.kafka.common.utils.LogContext;
+
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+
+public class ConsumerMetadata extends Metadata {
+    private final boolean includeInternalTopics;
+    private final boolean allowAutoTopicCreation;
+    private final SubscriptionState subscription;
+    private final Set&lt;String&gt; transientTopics;
+    private final Sensor metadataRequestRateSensor;
+    private final Metrics metrics;
+
+    public ConsumerMetadata(long refreshBackoffMs,
+                            long metadataExpireMs,
+                            boolean includeInternalTopics,
+                            boolean allowAutoTopicCreation,
+                            SubscriptionState subscription,
+                            LogContext logContext,
+                            ClusterResourceListeners clusterResourceListeners,
+                            Metrics metrics) {
+<span class="nc" id="L49">        this(refreshBackoffMs, metadataExpireMs, includeInternalTopics, allowAutoTopicCreation, subscription,</span>
+            logContext, clusterResourceListeners, metrics, Long.MAX_VALUE);
+<span class="nc" id="L51">    }</span>
+
+    public ConsumerMetadata(long refreshBackoffMs,
+        long metadataExpireMs,
+        boolean includeInternalTopics,
+        boolean allowAutoTopicCreation,
+        SubscriptionState subscription,
+        LogContext logContext,
+        ClusterResourceListeners clusterResourceListeners,
+        Metrics metrics,
+        long clusterMetadataExpireMs) {
+<span class="fc" id="L62">        super(refreshBackoffMs, metadataExpireMs, logContext, clusterResourceListeners, clusterMetadataExpireMs);</span>
+<span class="fc" id="L63">        this.includeInternalTopics = includeInternalTopics;</span>
+<span class="fc" id="L64">        this.allowAutoTopicCreation = allowAutoTopicCreation;</span>
+<span class="fc" id="L65">        this.subscription = subscription;</span>
+<span class="fc" id="L66">        this.transientTopics = new HashSet&lt;&gt;();</span>
+<span class="fc" id="L67">        this.metrics = metrics;</span>
+<span class="fc" id="L68">        this.metadataRequestRateSensor = metrics.sensor(&quot;consumer-metadata-request-rate&quot;);</span>
+<span class="fc" id="L69">        MetricName requestRate = metrics.metricName(&quot;consumer-metadata-request-rate&quot;,</span>
+            &quot;consumer-metrics&quot;,
+            &quot;The average per-second number of metadata request sent by the consumer&quot;);
+<span class="fc" id="L72">        MetricName requestTotal = metrics.metricName(&quot;consumer-metadata-request-total&quot;,</span>
+            &quot;consumer-metrics&quot;,
+            &quot;The total number of metadata request sent by the consumer&quot;);
+
+<span class="fc" id="L76">        this.metadataRequestRateSensor.add(new Meter(requestRate, requestTotal));</span>
+<span class="fc" id="L77">    }</span>
+
+    public boolean allowAutoTopicCreation() {
+<span class="nc" id="L80">        return allowAutoTopicCreation;</span>
+    }
+
+    public void recordMetadataRequest() {
+<span class="fc" id="L84">        this.metadataRequestRateSensor.record();</span>
+<span class="fc" id="L85">    }</span>
+
+    @Override
+    public synchronized MetadataRequest.Builder newMetadataRequestBuilder() {
+<span class="nc bnc" id="L89" title="All 2 branches missed.">        if (subscription.hasPatternSubscription())</span>
+<span class="nc" id="L90">            return MetadataRequest.Builder.allTopics();</span>
+<span class="nc" id="L91">        List&lt;String&gt; topics = new ArrayList&lt;&gt;();</span>
+<span class="nc" id="L92">        topics.addAll(subscription.metadataTopics());</span>
+<span class="nc" id="L93">        topics.addAll(transientTopics);</span>
+<span class="nc" id="L94">        return new MetadataRequest.Builder(topics, allowAutoTopicCreation);</span>
+    }
+
+    synchronized void addTransientTopics(Set&lt;String&gt; topics) {
+<span class="nc" id="L98">        this.transientTopics.addAll(topics);</span>
+<span class="nc bnc" id="L99" title="All 2 branches missed.">        if (!fetch().topics().containsAll(topics))</span>
+<span class="nc" id="L100">            requestUpdateForNewTopics();</span>
+<span class="nc" id="L101">    }</span>
+
+    synchronized void clearTransientTopics() {
+<span class="nc" id="L104">        this.transientTopics.clear();</span>
+<span class="nc" id="L105">    }</span>
+
+    @Override
+    protected synchronized boolean retainTopic(String topic, boolean isInternal, long nowMs) {
+<span class="nc bnc" id="L109" title="All 4 branches missed.">        if (transientTopics.contains(topic) || subscription.needsMetadata(topic))</span>
+<span class="nc" id="L110">            return true;</span>
+
+<span class="nc bnc" id="L112" title="All 4 branches missed.">        if (isInternal &amp;&amp; !includeInternalTopics)</span>
+<span class="nc" id="L113">            return false;</span>
+
+<span class="nc" id="L115">        return subscription.matchesSubscribedPattern(topic);</span>
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

@@ -1,0 +1,161 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>ElectLeadersRequest.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common.requests</a> &gt; <span class="el_source">ElectLeadersRequest.java</span></div><h1>ElectLeadersRequest.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.kafka.common.requests;
+
+import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import org.apache.kafka.common.ElectionType;
+import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.errors.UnsupportedVersionException;
+import org.apache.kafka.common.message.ElectLeadersRequestData.TopicPartitions;
+import org.apache.kafka.common.message.ElectLeadersRequestData;
+import org.apache.kafka.common.message.ElectLeadersResponseData.PartitionResult;
+import org.apache.kafka.common.message.ElectLeadersResponseData.ReplicaElectionResult;
+import org.apache.kafka.common.protocol.ApiKeys;
+import org.apache.kafka.common.protocol.ByteBufferAccessor;
+import org.apache.kafka.common.protocol.MessageUtil;
+
+public class ElectLeadersRequest extends AbstractRequest {
+    public static class Builder extends AbstractRequest.Builder&lt;ElectLeadersRequest&gt; {
+        private final ElectionType electionType;
+        private final long brokerEpoch;
+        private final Collection&lt;TopicPartition&gt; topicPartitions;
+        private final Map&lt;TopicPartition, Integer&gt; recommendedLeaders;
+        private final int timeoutMs;
+
+        public Builder(ElectionType electionType, Collection&lt;TopicPartition&gt; topicPartitions,
+            int timeoutMs) {
+<span class="nc" id="L48">            this(electionType, -1, topicPartitions, Collections.emptyMap(), timeoutMs);</span>
+<span class="nc" id="L49">        }</span>
+
+        // constructor for recommended leader election
+        public Builder(long brokerEpoch,
+            Map&lt;TopicPartition, Integer&gt; recommendedLeaders,
+            int timeoutMs) {
+<span class="nc" id="L55">            this(ElectionType.RECOMMENDED, brokerEpoch, recommendedLeaders.keySet(), recommendedLeaders, timeoutMs);</span>
+<span class="nc" id="L56">        }</span>
+
+        private Builder(ElectionType electionType,
+            long brokerEpoch,
+            Collection&lt;TopicPartition&gt; topicPartitions,
+            Map&lt;TopicPartition, Integer&gt; recommendedLeaders,
+            int timeoutMs) {
+<span class="nc" id="L63">            super(ApiKeys.ELECT_LEADERS);</span>
+<span class="nc" id="L64">            this.electionType = electionType;</span>
+<span class="nc" id="L65">            this.brokerEpoch = brokerEpoch;</span>
+<span class="nc" id="L66">            this.topicPartitions = topicPartitions;</span>
+<span class="nc" id="L67">            this.recommendedLeaders = recommendedLeaders;</span>
+<span class="nc" id="L68">            this.timeoutMs = timeoutMs;</span>
+<span class="nc" id="L69">        }</span>
+
+        @Override
+        public ElectLeadersRequest build(short version) {
+<span class="nc" id="L73">            return new ElectLeadersRequest(toRequestData(version), version);</span>
+        }
+
+        @Override
+        public String toString() {
+<span class="nc" id="L78">            return &quot;ElectLeadersRequest(&quot;</span>
+                + &quot;electionType=&quot; + electionType
+<span class="nc bnc" id="L80" title="All 2 branches missed.">                + &quot;, topicPartitions=&quot; + ((topicPartitions == null) ? &quot;null&quot; : MessageUtil.deepToString(topicPartitions.iterator()))</span>
+                + &quot;, timeoutMs=&quot; + timeoutMs
+                + &quot;)&quot;;
+        }
+
+        private ElectLeadersRequestData toRequestData(short version) {
+<span class="nc bnc" id="L86" title="All 4 branches missed.">            if (electionType != ElectionType.PREFERRED &amp;&amp; version == 0) {</span>
+<span class="nc" id="L87">                throw new UnsupportedVersionException(&quot;API Version 0 only supports PREFERRED election type&quot;);</span>
+            }
+
+<span class="nc" id="L90">            ElectLeadersRequestData data = new ElectLeadersRequestData()</span>
+<span class="nc" id="L91">                .setTimeoutMs(timeoutMs);</span>
+
+<span class="nc bnc" id="L93" title="All 2 branches missed.">            if (topicPartitions != null) {</span>
+<span class="nc" id="L94">                topicPartitions.forEach(tp -&gt; {</span>
+<span class="nc" id="L95">                    ElectLeadersRequestData.TopicPartitions tps = data.topicPartitions().find(tp.topic());</span>
+<span class="nc bnc" id="L96" title="All 2 branches missed.">                    if (tps == null) {</span>
+<span class="nc" id="L97">                        tps = new ElectLeadersRequestData.TopicPartitions().setTopic(tp.topic());</span>
+<span class="nc" id="L98">                        data.topicPartitions().add(tps);</span>
+                    }
+<span class="nc" id="L100">                    tps.partitions().add(tp.partition());</span>
+
+                    // check if there is a recommended leader
+<span class="nc" id="L103">                    Optional&lt;Integer&gt; recommendedLeader = Optional.ofNullable(recommendedLeaders.get(tp));</span>
+<span class="nc bnc" id="L104" title="All 2 branches missed.">                    if (recommendedLeader.isPresent()) {</span>
+<span class="nc" id="L105">                        tps.recommendedPartitionLeaders().add(new ElectLeadersRequestData.RecommendedPartitionLeaderState()</span>
+<span class="nc" id="L106">                            .setPartitionIndex(tp.partition())</span>
+<span class="nc" id="L107">                            .setRecommendedLeader(recommendedLeader.get())</span>
+                        );
+                    }
+<span class="nc" id="L110">                });</span>
+            } else {
+<span class="nc" id="L112">                data.setTopicPartitions(null);</span>
+            }
+
+<span class="nc" id="L115">            data.setElectionType(electionType.value);</span>
+<span class="nc" id="L116">            data.setBrokerEpoch(brokerEpoch);</span>
+<span class="nc" id="L117">            return data;</span>
+        }
+    }
+
+    private final ElectLeadersRequestData data;
+
+    private ElectLeadersRequest(ElectLeadersRequestData data, short version) {
+<span class="nc" id="L124">        super(ApiKeys.ELECT_LEADERS, version);</span>
+<span class="nc" id="L125">        this.data = data;</span>
+<span class="nc" id="L126">    }</span>
+
+    @Override
+    public ElectLeadersRequestData data() {
+<span class="nc" id="L130">        return data;</span>
+    }
+
+    @Override
+    public AbstractResponse getErrorResponse(int throttleTimeMs, Throwable e) {
+<span class="nc" id="L135">        ApiError apiError = ApiError.fromThrowable(e);</span>
+<span class="nc" id="L136">        List&lt;ReplicaElectionResult&gt; electionResults = new ArrayList&lt;&gt;();</span>
+
+<span class="nc bnc" id="L138" title="All 2 branches missed.">        for (TopicPartitions topic : data.topicPartitions()) {</span>
+<span class="nc" id="L139">            ReplicaElectionResult electionResult = new ReplicaElectionResult();</span>
+
+<span class="nc" id="L141">            electionResult.setTopic(topic.topic());</span>
+<span class="nc bnc" id="L142" title="All 2 branches missed.">            for (Integer partitionId : topic.partitions()) {</span>
+<span class="nc" id="L143">                PartitionResult partitionResult = new PartitionResult();</span>
+<span class="nc" id="L144">                partitionResult.setPartitionId(partitionId);</span>
+<span class="nc" id="L145">                partitionResult.setErrorCode(apiError.error().code());</span>
+<span class="nc" id="L146">                partitionResult.setErrorMessage(apiError.message());</span>
+
+<span class="nc" id="L148">                electionResult.partitionResult().add(partitionResult);</span>
+<span class="nc" id="L149">            }</span>
+
+<span class="nc" id="L151">            electionResults.add(electionResult);</span>
+<span class="nc" id="L152">        }</span>
+
+<span class="nc" id="L154">        return new ElectLeadersResponse(throttleTimeMs, apiError.error().code(), electionResults, version());</span>
+    }
+
+    public static ElectLeadersRequest parse(ByteBuffer buffer, short version) {
+<span class="nc" id="L158">        return new ElectLeadersRequest(new ElectLeadersRequestData(new ByteBufferAccessor(buffer), version), version);</span>
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

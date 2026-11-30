@@ -1,0 +1,139 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>AlterConfigsRequest.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common.requests</a> &gt; <span class="el_source">AlterConfigsRequest.java</span></div><h1>AlterConfigsRequest.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.kafka.common.requests;
+
+import org.apache.kafka.common.config.ConfigResource;
+import org.apache.kafka.common.message.AlterConfigsRequestData;
+import org.apache.kafka.common.message.AlterConfigsResponseData;
+import org.apache.kafka.common.protocol.ApiKeys;
+import org.apache.kafka.common.protocol.ByteBufferAccessor;
+
+import java.nio.ByteBuffer;
+import java.util.Collection;
+import java.util.Map;
+import java.util.Objects;
+import java.util.stream.Collectors;
+
+public class AlterConfigsRequest extends AbstractRequest {
+
+    public static class Config {
+        private final Collection&lt;ConfigEntry&gt; entries;
+
+<span class="nc" id="L37">        public Config(Collection&lt;ConfigEntry&gt; entries) {</span>
+<span class="nc" id="L38">            this.entries = Objects.requireNonNull(entries, &quot;entries&quot;);</span>
+<span class="nc" id="L39">        }</span>
+
+        public Collection&lt;ConfigEntry&gt; entries() {
+<span class="nc" id="L42">            return entries;</span>
+        }
+    }
+
+    public static class ConfigEntry {
+        private final String name;
+        private final String value;
+
+<span class="nc" id="L50">        public ConfigEntry(String name, String value) {</span>
+<span class="nc" id="L51">            this.name = Objects.requireNonNull(name, &quot;name&quot;);</span>
+<span class="nc" id="L52">            this.value = Objects.requireNonNull(value, &quot;value&quot;);</span>
+<span class="nc" id="L53">        }</span>
+
+        public String name() {
+<span class="nc" id="L56">            return name;</span>
+        }
+
+        public String value() {
+<span class="nc" id="L60">            return value;</span>
+        }
+
+    }
+
+    public static class Builder extends AbstractRequest.Builder&lt;AlterConfigsRequest&gt; {
+
+<span class="nc" id="L67">        private final AlterConfigsRequestData data = new AlterConfigsRequestData();</span>
+
+        public Builder(Map&lt;ConfigResource, Config&gt; configs, boolean validateOnly) {
+<span class="nc" id="L70">            super(ApiKeys.ALTER_CONFIGS);</span>
+<span class="nc" id="L71">            Objects.requireNonNull(configs, &quot;configs&quot;);</span>
+<span class="nc bnc" id="L72" title="All 2 branches missed.">            for (Map.Entry&lt;ConfigResource, Config&gt; entry : configs.entrySet()) {</span>
+<span class="nc" id="L73">                AlterConfigsRequestData.AlterConfigsResource resource =</span>
+                    new AlterConfigsRequestData.AlterConfigsResource()
+<span class="nc" id="L75">                        .setResourceName(entry.getKey().name())</span>
+<span class="nc" id="L76">                        .setResourceType(entry.getKey().type().id());</span>
+<span class="nc bnc" id="L77" title="All 2 branches missed.">                for (ConfigEntry x : entry.getValue().entries) {</span>
+<span class="nc" id="L78">                    resource.configs().add(new AlterConfigsRequestData.AlterableConfig()</span>
+<span class="nc" id="L79">                                               .setName(x.name())</span>
+<span class="nc" id="L80">                                               .setValue(x.value()));</span>
+<span class="nc" id="L81">                }</span>
+<span class="nc" id="L82">                this.data.resources().add(resource);</span>
+<span class="nc" id="L83">            }</span>
+<span class="nc" id="L84">            this.data.setValidateOnly(validateOnly);</span>
+<span class="nc" id="L85">        }</span>
+
+        @Override
+        public AlterConfigsRequest build(short version) {
+<span class="nc" id="L89">            return new AlterConfigsRequest(data, version);</span>
+        }
+    }
+
+    private final AlterConfigsRequestData data;
+
+    public AlterConfigsRequest(AlterConfigsRequestData data, short version) {
+<span class="nc" id="L96">        super(ApiKeys.ALTER_CONFIGS, version);</span>
+<span class="nc" id="L97">        this.data = data;</span>
+<span class="nc" id="L98">    }</span>
+
+    public Map&lt;ConfigResource, Config&gt; configs() {
+<span class="nc" id="L101">        return data.resources().stream().collect(Collectors.toMap(</span>
+<span class="nc" id="L102">            resource -&gt; new ConfigResource(</span>
+<span class="nc" id="L103">                    ConfigResource.Type.forId(resource.resourceType()),</span>
+<span class="nc" id="L104">                    resource.resourceName()),</span>
+<span class="nc" id="L105">            resource -&gt; new Config(resource.configs().stream()</span>
+<span class="nc" id="L106">                    .map(entry -&gt; new ConfigEntry(entry.name(), entry.value()))</span>
+<span class="nc" id="L107">                    .collect(Collectors.toList()))));</span>
+    }
+
+    public boolean validateOnly() {
+<span class="nc" id="L111">        return data.validateOnly();</span>
+    }
+
+    @Override
+    public AlterConfigsRequestData data() {
+<span class="nc" id="L116">        return data;</span>
+    }
+
+    @Override
+    public AbstractResponse getErrorResponse(int throttleTimeMs, Throwable e) {
+<span class="nc" id="L121">        ApiError error = ApiError.fromThrowable(e);</span>
+<span class="nc" id="L122">        AlterConfigsResponseData data = new AlterConfigsResponseData()</span>
+<span class="nc" id="L123">                .setThrottleTimeMs(throttleTimeMs);</span>
+<span class="nc bnc" id="L124" title="All 2 branches missed.">        for (AlterConfigsRequestData.AlterConfigsResource resource : this.data.resources()) {</span>
+<span class="nc" id="L125">            data.responses().add(new AlterConfigsResponseData.AlterConfigsResourceResponse()</span>
+<span class="nc" id="L126">                    .setResourceType(resource.resourceType())</span>
+<span class="nc" id="L127">                    .setResourceName(resource.resourceName())</span>
+<span class="nc" id="L128">                    .setErrorMessage(error.message())</span>
+<span class="nc" id="L129">                    .setErrorCode(error.error().code()));</span>
+<span class="nc" id="L130">        }</span>
+<span class="nc" id="L131">        return new AlterConfigsResponse(data);</span>
+
+    }
+
+    public static AlterConfigsRequest parse(ByteBuffer buffer, short version) {
+<span class="nc" id="L136">        return new AlterConfigsRequest(new AlterConfigsRequestData(new ByteBufferAccessor(buffer), version), version);</span>
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

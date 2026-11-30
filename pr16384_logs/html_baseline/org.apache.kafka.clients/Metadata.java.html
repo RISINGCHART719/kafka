@@ -1,0 +1,725 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>Metadata.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.clients</a> &gt; <span class="el_source">Metadata.java</span></div><h1>Metadata.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.clients;
+
+import org.apache.kafka.common.Cluster;
+import org.apache.kafka.common.KafkaException;
+import org.apache.kafka.common.Node;
+import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.Uuid;
+import org.apache.kafka.common.errors.InvalidMetadataException;
+import org.apache.kafka.common.errors.InvalidTopicException;
+import org.apache.kafka.common.errors.TopicAuthorizationException;
+import org.apache.kafka.common.internals.ClusterResourceListeners;
+import org.apache.kafka.common.protocol.Errors;
+import org.apache.kafka.common.requests.MetadataRequest;
+import org.apache.kafka.common.requests.MetadataResponse;
+import org.apache.kafka.common.utils.LogContext;
+import org.slf4j.Logger;
+
+import java.io.Closeable;
+import java.net.InetSocketAddress;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
+import java.util.function.Supplier;
+
+import static org.apache.kafka.common.record.RecordBatch.NO_PARTITION_LEADER_EPOCH;
+
+/**
+ * A class encapsulating some of the logic around metadata.
+ * &lt;p&gt;
+ * This class is shared by the client thread (for partitioning) and the background sender thread.
+ *
+ * Metadata is maintained for only a subset of topics, which can be added to over time. When we request metadata for a
+ * topic we don't have any metadata for it will trigger a metadata update.
+ * &lt;p&gt;
+ * If topic expiry is enabled for the metadata, any topic that has not been used within the expiry interval
+ * is removed from the metadata refresh set after an update. Consumers disable topic expiry since they explicitly
+ * manage topics while producers rely on topic expiry to limit the refresh set.
+ */
+public class Metadata implements Closeable {
+    private final Logger log;
+    private final long refreshBackoffMs;
+    private final long metadataExpireMs;
+    private int updateVersion;  // bumped on every metadata response
+    private int requestVersion; // bumped on every new topic addition
+    private long lastRefreshMs;
+    private long lastSuccessfulRefreshMs;
+    private KafkaException fatalException;
+    private Set&lt;String&gt; invalidTopics;
+    private Set&lt;String&gt; unauthorizedTopics;
+<span class="nc" id="L72">    private MetadataCache cache = MetadataCache.empty();</span>
+    private boolean needFullUpdate;
+    private boolean needPartialUpdate;
+    private final ClusterResourceListeners clusterResourceListeners;
+    private boolean isClosed;
+    private final Map&lt;TopicPartition, Integer&gt; lastSeenLeaderEpochs;
+
+    private final long maxClusterMetadataExpireTimeMs;
+    private int nodesTriedSinceLastSuccessfulRefresh;
+    private boolean forceClusterMetadataUpdateFromBootstrap;
+
+    /**
+     * Create a new Metadata instance
+     *
+     * @param refreshBackoffMs         The minimum amount of time that must expire between metadata refreshes to avoid busy
+     *                                 polling
+     * @param metadataExpireMs         The maximum amount of time that metadata can be retained without refresh
+     * @param logContext               Log context corresponding to the containing client
+     * @param clusterResourceListeners List of ClusterResourceListeners which will receive metadata updates.
+     */
+    public Metadata(long refreshBackoffMs,
+                    long metadataExpireMs,
+                    LogContext logContext,
+                    ClusterResourceListeners clusterResourceListeners) {
+<span class="nc" id="L96">        this(refreshBackoffMs, metadataExpireMs, logContext, clusterResourceListeners, -1);</span>
+<span class="nc" id="L97">    }</span>
+
+    public Metadata(long refreshBackoffMs,
+        long metadataExpireMs,
+        LogContext logContext,
+        ClusterResourceListeners clusterResourceListeners,
+<span class="nc" id="L103">        long metadataClusterMetadataExpireTimeMs) {</span>
+<span class="nc" id="L104">        this.log = logContext.logger(Metadata.class);</span>
+<span class="nc" id="L105">        this.refreshBackoffMs = refreshBackoffMs;</span>
+<span class="nc" id="L106">        this.metadataExpireMs = metadataExpireMs;</span>
+<span class="nc" id="L107">        this.lastRefreshMs = 0L;</span>
+<span class="nc" id="L108">        this.lastSuccessfulRefreshMs = 0L;</span>
+<span class="nc" id="L109">        this.requestVersion = 0;</span>
+<span class="nc" id="L110">        this.updateVersion = 0;</span>
+<span class="nc" id="L111">        this.needFullUpdate = false;</span>
+<span class="nc" id="L112">        this.needPartialUpdate = false;</span>
+<span class="nc" id="L113">        this.clusterResourceListeners = clusterResourceListeners;</span>
+<span class="nc" id="L114">        this.isClosed = false;</span>
+<span class="nc" id="L115">        this.lastSeenLeaderEpochs = new HashMap&lt;&gt;();</span>
+<span class="nc" id="L116">        this.invalidTopics = Collections.emptySet();</span>
+<span class="nc" id="L117">        this.unauthorizedTopics = Collections.emptySet();</span>
+<span class="nc" id="L118">        this.maxClusterMetadataExpireTimeMs = metadataClusterMetadataExpireTimeMs;</span>
+<span class="nc" id="L119">        this.nodesTriedSinceLastSuccessfulRefresh = 0;</span>
+<span class="nc" id="L120">        this.forceClusterMetadataUpdateFromBootstrap = false;</span>
+<span class="nc" id="L121">    }</span>
+
+    /**
+     * Get the current cluster info without blocking
+     */
+    public synchronized Cluster fetch() {
+<span class="nc" id="L127">        return cache.cluster();</span>
+    }
+
+    /**
+     * Increment the nodesTriedSinceLastSuccessfulRefresh
+     */
+    public synchronized void incrementNodesTriedSinceLastSuccessfulRefresh() {
+<span class="nc" id="L134">        this.nodesTriedSinceLastSuccessfulRefresh++;</span>
+<span class="nc" id="L135">    }</span>
+
+    /**
+     * Whether the client should update the cluster metadata by resolving the bootstrap server again
+     * @param nowMs
+     * @return true if client hasn't refreshed cluster metadata for maxClusterMetadataExpireTimeMs and
+     * has tried connecting to at least one node in current node set; or forceClusterMetadataUpdateFromBootstrap
+     * has been set by receiving stale metadata from a different cluster
+     */
+    public synchronized boolean shouldUpdateClusterMetadataFromBootstrap(long nowMs) {
+<span class="nc bnc" id="L145" title="All 10 branches missed.">        return this.maxClusterMetadataExpireTimeMs &gt; 0 &amp;&amp;</span>
+            (this.nodesTriedSinceLastSuccessfulRefresh &gt;= 1 &amp;&amp;
+            (this.lastRefreshMs != 0 &amp;&amp; this.lastSuccessfulRefreshMs + this.maxClusterMetadataExpireTimeMs &lt;= nowMs)) ||
+            this.forceClusterMetadataUpdateFromBootstrap;
+    }
+
+    /**
+     * Return the next time when the current cluster info can be updated (i.e., backoff time has elapsed).
+     *
+     * @param nowMs current time in ms
+     * @return remaining time in ms till the cluster info can be updated again
+     */
+    public synchronized long timeToAllowUpdate(long nowMs) {
+<span class="nc" id="L158">        return Math.max(this.lastRefreshMs + this.refreshBackoffMs - nowMs, 0);</span>
+    }
+
+    /**
+     * The next time to update the cluster info is the maximum of the time the current info will expire and the time the
+     * current info can be updated (i.e. backoff time has elapsed); If an update has been request then the expiry time
+     * is now
+     *
+     * @param nowMs current time in ms
+     * @return remaining time in ms till updating the cluster info
+     */
+    public synchronized long timeToNextUpdate(long nowMs) {
+<span class="nc bnc" id="L170" title="All 2 branches missed.">        long timeToExpire = updateRequested() ? 0 : Math.max(this.lastSuccessfulRefreshMs + this.metadataExpireMs - nowMs, 0);</span>
+<span class="nc" id="L171">        return Math.max(timeToExpire, timeToAllowUpdate(nowMs));</span>
+    }
+
+    public long metadataExpireMs() {
+<span class="nc" id="L175">        return this.metadataExpireMs;</span>
+    }
+
+    /**
+     * Request an update of the current cluster metadata info, return the current updateVersion before the update
+     */
+    public synchronized int requestUpdate() {
+<span class="nc" id="L182">        this.needFullUpdate = true;</span>
+<span class="nc" id="L183">        return this.updateVersion;</span>
+    }
+
+    public synchronized int requestUpdateForNewTopics() {
+        // Override the timestamp of last refresh to let immediate update.
+<span class="nc" id="L188">        this.lastRefreshMs = 0;</span>
+<span class="nc" id="L189">        this.needPartialUpdate = true;</span>
+<span class="nc" id="L190">        this.requestVersion++;</span>
+<span class="nc" id="L191">        return this.updateVersion;</span>
+    }
+
+    /**
+     * Request an update of the current cluster metadata info by resolving the bootstrap server and randomly pick
+     * a node from the resolved node set. This happens when client receives stale metadata response from brokers in
+     * a different cluster and need to refresh the cluster metadata without waiting for maxClusterMetadataExpireTimeMs
+     */
+    public synchronized void requestClusterMetadataUpdateFromBootstrap() {
+<span class="nc" id="L200">        this.forceClusterMetadataUpdateFromBootstrap = true;</span>
+<span class="nc" id="L201">    }</span>
+
+    /**
+     * Request an update for the partition metadata iff we have seen a newer leader epoch. This is called by the client
+     * any time it handles a response from the broker that includes leader epoch, except for UpdateMetadata which
+     * follows a different code path ({@link #update}).
+     *
+     * @param topicPartition
+     * @param leaderEpoch
+     * @return true if we updated the last seen epoch, false otherwise
+     */
+    public synchronized boolean updateLastSeenEpochIfNewer(TopicPartition topicPartition, int leaderEpoch) {
+<span class="nc" id="L213">        Objects.requireNonNull(topicPartition, &quot;TopicPartition cannot be null&quot;);</span>
+<span class="nc bnc" id="L214" title="All 2 branches missed.">        if (leaderEpoch &lt; 0)</span>
+<span class="nc" id="L215">            throw new IllegalArgumentException(&quot;Invalid leader epoch &quot; + leaderEpoch + &quot; (must be non-negative)&quot;);</span>
+
+<span class="nc" id="L217">        Integer oldEpoch = lastSeenLeaderEpochs.get(topicPartition);</span>
+<span class="nc" id="L218">        log.trace(&quot;Determining if we should replace existing epoch {} with new epoch {} for partition {}&quot;, oldEpoch, leaderEpoch, topicPartition);</span>
+
+        final boolean updated;
+<span class="nc bnc" id="L221" title="All 2 branches missed.">        if (oldEpoch == null) {</span>
+<span class="nc" id="L222">            log.debug(&quot;Not replacing null epoch with new epoch {} for partition {}&quot;, leaderEpoch, topicPartition);</span>
+<span class="nc" id="L223">            updated = false;</span>
+<span class="nc bnc" id="L224" title="All 2 branches missed.">        } else if (leaderEpoch &gt; oldEpoch) {</span>
+<span class="nc" id="L225">            log.debug(&quot;Updating last seen epoch from {} to {} for partition {}&quot;, oldEpoch, leaderEpoch, topicPartition);</span>
+<span class="nc" id="L226">            lastSeenLeaderEpochs.put(topicPartition, leaderEpoch);</span>
+<span class="nc" id="L227">            updated = true;</span>
+        } else {
+<span class="nc" id="L229">            log.debug(&quot;Not replacing existing epoch {} with new epoch {} for partition {}&quot;, oldEpoch, leaderEpoch, topicPartition);</span>
+<span class="nc" id="L230">            updated = false;</span>
+        }
+
+<span class="nc bnc" id="L233" title="All 4 branches missed.">        this.needFullUpdate = this.needFullUpdate || updated;</span>
+<span class="nc" id="L234">        return updated;</span>
+    }
+
+    public Optional&lt;Integer&gt; lastSeenLeaderEpoch(TopicPartition topicPartition) {
+<span class="nc" id="L238">        return Optional.ofNullable(lastSeenLeaderEpochs.get(topicPartition));</span>
+    }
+
+    /**
+     * Check whether an update has been explicitly requested.
+     *
+     * @return true if an update was requested, false otherwise
+     */
+    public synchronized boolean updateRequested() {
+<span class="nc bnc" id="L247" title="All 4 branches missed.">        return this.needFullUpdate || this.needPartialUpdate;</span>
+    }
+
+    /**
+     * Return the cached partition info if it exists and a newer leader epoch isn't known about.
+     */
+    synchronized Optional&lt;MetadataResponse.PartitionMetadata&gt; partitionMetadataIfCurrent(TopicPartition topicPartition) {
+<span class="nc" id="L254">        Integer epoch = lastSeenLeaderEpochs.get(topicPartition);</span>
+<span class="nc" id="L255">        Optional&lt;MetadataResponse.PartitionMetadata&gt; partitionMetadata = cache.partitionMetadata(topicPartition);</span>
+<span class="nc bnc" id="L256" title="All 2 branches missed.">        if (epoch == null) {</span>
+            // old cluster format (no epochs)
+<span class="nc" id="L258">            return partitionMetadata;</span>
+        } else {
+<span class="nc" id="L260">            return partitionMetadata.filter(metadata -&gt;</span>
+<span class="nc" id="L261">                    metadata.leaderEpoch.orElse(NO_PARTITION_LEADER_EPOCH).equals(epoch));</span>
+        }
+    }
+
+    /**
+     * @return the topic ID for the given topic name or null if the ID does not exist or is not known
+     */
+    public synchronized Uuid topicId(String topicName) {
+<span class="nc" id="L269">        return cache.topicId(topicName);</span>
+    }
+
+    public synchronized LeaderAndEpoch currentLeader(TopicPartition topicPartition) {
+<span class="nc" id="L273">        Optional&lt;MetadataResponse.PartitionMetadata&gt; maybeMetadata = partitionMetadataIfCurrent(topicPartition);</span>
+<span class="nc bnc" id="L274" title="All 2 branches missed.">        if (!maybeMetadata.isPresent())</span>
+<span class="nc" id="L275">            return new LeaderAndEpoch(Optional.empty(), Optional.ofNullable(lastSeenLeaderEpochs.get(topicPartition)));</span>
+
+<span class="nc" id="L277">        MetadataResponse.PartitionMetadata partitionMetadata = maybeMetadata.get();</span>
+<span class="nc" id="L278">        Optional&lt;Integer&gt; leaderEpochOpt = partitionMetadata.leaderEpoch;</span>
+<span class="nc" id="L279">        Optional&lt;Node&gt; leaderNodeOpt = partitionMetadata.leaderId.flatMap(cache::nodeById);</span>
+<span class="nc" id="L280">        return new LeaderAndEpoch(leaderNodeOpt, leaderEpochOpt);</span>
+    }
+
+    public synchronized void bootstrap(List&lt;InetSocketAddress&gt; addresses) {
+<span class="nc" id="L284">        this.needFullUpdate = true;</span>
+<span class="nc" id="L285">        this.updateVersion += 1;</span>
+<span class="nc" id="L286">        this.cache = MetadataCache.bootstrap(addresses);</span>
+<span class="nc" id="L287">    }</span>
+
+    /**
+     * Update metadata assuming the current request version.
+     *
+     * For testing only.
+     */
+    public synchronized void updateWithCurrentRequestVersion(MetadataResponse response, boolean isPartialUpdate, long nowMs) {
+<span class="nc" id="L295">        this.update(this.requestVersion, response, isPartialUpdate, nowMs);</span>
+<span class="nc" id="L296">    }</span>
+
+    /**
+     * Updates the cluster metadata. If topic expiry is enabled, expiry time
+     * is set for topics if required and expired topics are removed from the metadata.
+     *
+     * @param requestVersion The request version corresponding to the update response, as provided by
+     *     {@link #newMetadataRequestAndVersion(long)}.
+     * @param response metadata response received from the broker
+     * @param isPartialUpdate whether the metadata request was for a subset of the active topics
+     * @param nowMs current time in milliseconds
+     */
+    public synchronized void update(int requestVersion, MetadataResponse response, boolean isPartialUpdate, long nowMs) {
+<span class="nc" id="L309">        Objects.requireNonNull(response, &quot;Metadata response cannot be null&quot;);</span>
+<span class="nc bnc" id="L310" title="All 2 branches missed.">        if (isClosed())</span>
+<span class="nc" id="L311">            throw new IllegalStateException(&quot;Update requested after metadata close&quot;);</span>
+<span class="nc bnc" id="L312" title="All 2 branches missed.">        this.needPartialUpdate = requestVersion &lt; this.requestVersion;</span>
+<span class="nc" id="L313">        this.lastRefreshMs = nowMs;</span>
+<span class="nc" id="L314">        this.updateVersion += 1;</span>
+<span class="nc bnc" id="L315" title="All 2 branches missed.">        if (!isPartialUpdate) {</span>
+<span class="nc bnc" id="L316" title="All 2 branches missed.">            if (!validateCluster(response.clusterId())) {</span>
+                //if validateCluster fails, do not update metadataCache with the wrong cluster information,
+                //just return and wait for next update
+                //
+                //here we don't blacklist this node from the cluster's
+                //node set since we don't have enough information from the response to map to the actual node,
+                //and since there are usually hours to days interval before we put a removed broker to a different
+                //cluster, clients should either find another node in cached node set or resolved bootstrap server
+                //again and find a new node to send update metadata request, it should be ok to not blacklist this node
+<span class="nc" id="L325">                requestClusterMetadataUpdateFromBootstrap();</span>
+<span class="nc" id="L326">                return;</span>
+            }
+<span class="nc" id="L328">            this.needFullUpdate = false;</span>
+<span class="nc" id="L329">            this.lastSuccessfulRefreshMs = nowMs;</span>
+        }
+
+<span class="nc" id="L332">        String previousClusterId = cache.clusterResource().clusterId();</span>
+
+<span class="nc" id="L334">        this.nodesTriedSinceLastSuccessfulRefresh = 0;</span>
+<span class="nc" id="L335">        this.forceClusterMetadataUpdateFromBootstrap = false;</span>
+
+<span class="nc" id="L337">        this.cache = handleMetadataResponse(response, isPartialUpdate, nowMs);</span>
+
+<span class="nc" id="L339">        Cluster cluster = cache.cluster();</span>
+<span class="nc" id="L340">        maybeSetMetadataError(cluster);</span>
+
+<span class="nc bnc" id="L342" title="All 2 branches missed.">        this.lastSeenLeaderEpochs.keySet().removeIf(tp -&gt; !retainTopic(tp.topic(), false, nowMs));</span>
+
+<span class="nc" id="L344">        String newClusterId = cache.clusterResource().clusterId();</span>
+<span class="nc bnc" id="L345" title="All 2 branches missed.">        if (!Objects.equals(previousClusterId, newClusterId)) {</span>
+<span class="nc" id="L346">            log.info(&quot;Cluster ID: {}&quot;, newClusterId);</span>
+        }
+<span class="nc" id="L348">        clusterResourceListeners.onUpdate(cache.clusterResource());</span>
+
+<span class="nc" id="L350">        log.debug(&quot;Updated cluster metadata updateVersion {} to {}&quot;, this.updateVersion, this.cache);</span>
+<span class="nc" id="L351">    }</span>
+
+    private boolean validateCluster(String newClusterId) {
+<span class="nc" id="L354">        String previousClusterId = this.cache.cluster().clusterResource().clusterId();</span>
+<span class="nc" id="L355">        boolean validateResult = true;</span>
+
+<span class="nc bnc" id="L357" title="All 6 branches missed.">        if (previousClusterId != null &amp;&amp; newClusterId != null &amp;&amp; !previousClusterId.equals(newClusterId)) {</span>
+            // kafka cluster id is unique.
+            // On client side, the cluster id in Metadata is only null during bootstrap, and client is
+            // expected to talk to the same cluster during its life cycle. Therefore if cluster id changes
+            // during metadata update, meaning this metadata update response is from a different cluster,
+            // client should reject this response and not update cached cluster to the wrong cluster
+
+            // Since removing brokers and adding to another cluster can be common operation,
+            // it might be more suitable to just throw an exception for update and fail this update operation
+            // instead of bringing down the client completely, so that the metadata can be updated later from
+            // other brokers in the same cluster.
+
+            // this code path will only get executed when all brokers in original cluster has been removed and
+            // one/some brokers have been added to another. If only some of the original brokers were removed/added
+            // to another cluster, the client should get updated metadata with valid brokers from other hosts.
+            // so we can just throw an exception and close the network client
+
+<span class="nc" id="L374">            log.error(&quot;Received metadata from a different cluster {}, current cluster {} has no valid brokers anymore,&quot;</span>
+                + &quot;please reboot the producer/consumer&quot;, newClusterId, previousClusterId);
+
+<span class="nc" id="L377">            validateResult = false;</span>
+        }
+
+<span class="nc" id="L380">        return validateResult;</span>
+    }
+
+    private void maybeSetMetadataError(Cluster cluster) {
+<span class="nc" id="L384">        clearRecoverableErrors();</span>
+<span class="nc" id="L385">        checkInvalidTopics(cluster);</span>
+<span class="nc" id="L386">        checkUnauthorizedTopics(cluster);</span>
+<span class="nc" id="L387">    }</span>
+
+    private void checkInvalidTopics(Cluster cluster) {
+<span class="nc bnc" id="L390" title="All 2 branches missed.">        if (!cluster.invalidTopics().isEmpty()) {</span>
+<span class="nc" id="L391">            log.error(&quot;Metadata response reported invalid topics {}&quot;, cluster.invalidTopics());</span>
+<span class="nc" id="L392">            invalidTopics = new HashSet&lt;&gt;(cluster.invalidTopics());</span>
+        }
+<span class="nc" id="L394">    }</span>
+
+    private void checkUnauthorizedTopics(Cluster cluster) {
+<span class="nc bnc" id="L397" title="All 2 branches missed.">        if (!cluster.unauthorizedTopics().isEmpty()) {</span>
+<span class="nc" id="L398">            log.error(&quot;Topic authorization failed for topics {}&quot;, cluster.unauthorizedTopics());</span>
+<span class="nc" id="L399">            unauthorizedTopics = new HashSet&lt;&gt;(cluster.unauthorizedTopics());</span>
+        }
+<span class="nc" id="L401">    }</span>
+
+    /**
+     * Transform a MetadataResponse into a new MetadataCache instance.
+     */
+    private MetadataCache handleMetadataResponse(MetadataResponse metadataResponse, boolean isPartialUpdate, long nowMs) {
+        // All encountered topics.
+<span class="nc" id="L408">        Set&lt;String&gt; topics = new HashSet&lt;&gt;();</span>
+
+        // Retained topics to be passed to the metadata cache.
+<span class="nc" id="L411">        Set&lt;String&gt; internalTopics = new HashSet&lt;&gt;();</span>
+<span class="nc" id="L412">        Set&lt;String&gt; unauthorizedTopics = new HashSet&lt;&gt;();</span>
+<span class="nc" id="L413">        Set&lt;String&gt; invalidTopics = new HashSet&lt;&gt;();</span>
+
+<span class="nc" id="L415">        List&lt;MetadataResponse.PartitionMetadata&gt; partitions = new ArrayList&lt;&gt;();</span>
+<span class="nc" id="L416">        Map&lt;String, Uuid&gt; topicIds = new HashMap&lt;&gt;();</span>
+<span class="nc bnc" id="L417" title="All 2 branches missed.">        for (MetadataResponse.TopicMetadata metadata : metadataResponse.topicMetadata()) {</span>
+<span class="nc" id="L418">            String topicName = metadata.topic();</span>
+<span class="nc" id="L419">            Uuid topicId = metadata.topicId();</span>
+<span class="nc" id="L420">            topics.add(topicName);</span>
+            // We can only reason about topic ID changes when both IDs are valid, so keep oldId null unless the new metadata contains a topic ID
+<span class="nc" id="L422">            Uuid oldTopicId = null;</span>
+<span class="nc bnc" id="L423" title="All 2 branches missed.">            if (!Uuid.ZERO_UUID.equals(topicId)) {</span>
+<span class="nc" id="L424">                topicIds.put(topicName, topicId);</span>
+<span class="nc" id="L425">                oldTopicId = cache.topicId(topicName);</span>
+            } else {
+<span class="nc" id="L427">                topicId = null;</span>
+            }
+
+<span class="nc bnc" id="L430" title="All 2 branches missed.">            if (!retainTopic(topicName, metadata.isInternal(), nowMs))</span>
+<span class="nc" id="L431">                continue;</span>
+
+<span class="nc bnc" id="L433" title="All 2 branches missed.">            if (metadata.isInternal())</span>
+<span class="nc" id="L434">                internalTopics.add(topicName);</span>
+
+<span class="nc bnc" id="L436" title="All 2 branches missed.">            if (metadata.error() == Errors.NONE) {</span>
+<span class="nc bnc" id="L437" title="All 2 branches missed.">                for (MetadataResponse.PartitionMetadata partitionMetadata : metadata.partitionMetadata()) {</span>
+                    // Even if the partition's metadata includes an error, we need to handle
+                    // the update to catch new epochs
+<span class="nc" id="L440">                    updateLatestMetadata(partitionMetadata, metadataResponse.hasReliableLeaderEpochs(), topicId, oldTopicId)</span>
+<span class="nc" id="L441">                        .ifPresent(partitions::add);</span>
+
+<span class="nc bnc" id="L443" title="All 2 branches missed.">                    if (partitionMetadata.error.exception() instanceof InvalidMetadataException) {</span>
+<span class="nc" id="L444">                        log.debug(&quot;Requesting metadata update for partition {} due to error {}&quot;,</span>
+                                partitionMetadata.topicPartition, partitionMetadata.error);
+<span class="nc" id="L446">                        requestUpdate();</span>
+                    }
+<span class="nc" id="L448">                }</span>
+            } else {
+<span class="nc bnc" id="L450" title="All 2 branches missed.">                if (metadata.error().exception() instanceof InvalidMetadataException) {</span>
+<span class="nc" id="L451">                    log.debug(&quot;Requesting metadata update for topic {} due to error {}&quot;, topicName, metadata.error());</span>
+<span class="nc" id="L452">                    requestUpdate();</span>
+                }
+
+<span class="nc bnc" id="L455" title="All 2 branches missed.">                if (metadata.error() == Errors.INVALID_TOPIC_EXCEPTION)</span>
+<span class="nc" id="L456">                    invalidTopics.add(topicName);</span>
+<span class="nc bnc" id="L457" title="All 2 branches missed.">                else if (metadata.error() == Errors.TOPIC_AUTHORIZATION_FAILED)</span>
+<span class="nc" id="L458">                    unauthorizedTopics.add(topicName);</span>
+            }
+<span class="nc" id="L460">        }</span>
+
+<span class="nc" id="L462">        Map&lt;Integer, Node&gt; nodes = metadataResponse.brokersById();</span>
+<span class="nc bnc" id="L463" title="All 2 branches missed.">        if (isPartialUpdate)</span>
+<span class="nc" id="L464">            return this.cache.mergeWith(metadataResponse.clusterId(), nodes, partitions,</span>
+<span class="nc" id="L465">                unauthorizedTopics, invalidTopics, internalTopics, metadataResponse.controller(), topicIds,</span>
+<span class="nc bnc" id="L466" title="All 4 branches missed.">                (topic, isInternal) -&gt; !topics.contains(topic) &amp;&amp; retainTopic(topic, isInternal, nowMs));</span>
+        else
+<span class="nc" id="L468">            return new MetadataCache(metadataResponse.clusterId(), nodes, partitions,</span>
+<span class="nc" id="L469">                unauthorizedTopics, invalidTopics, internalTopics, metadataResponse.controller(), topicIds);</span>
+    }
+
+    /**
+     * Compute the latest partition metadata to cache given ordering by leader epochs (if both
+     * available and reliable) and whether the topic ID changed.
+     */
+    private Optional&lt;MetadataResponse.PartitionMetadata&gt; updateLatestMetadata(
+            MetadataResponse.PartitionMetadata partitionMetadata,
+            boolean hasReliableLeaderEpoch,
+            Uuid topicId,
+            Uuid oldTopicId) {
+<span class="nc" id="L481">        TopicPartition tp = partitionMetadata.topicPartition;</span>
+<span class="nc bnc" id="L482" title="All 4 branches missed.">        if (hasReliableLeaderEpoch &amp;&amp; partitionMetadata.leaderEpoch.isPresent()) {</span>
+<span class="nc" id="L483">            int newEpoch = partitionMetadata.leaderEpoch.get();</span>
+<span class="nc" id="L484">            Integer currentEpoch = lastSeenLeaderEpochs.get(tp);</span>
+<span class="nc bnc" id="L485" title="All 4 branches missed.">            if (topicId != null &amp;&amp; !topicId.equals(oldTopicId)) {</span>
+                // If the new topic ID is valid and different from the last seen topic ID, update the metadata.
+                // Between the time that a topic is deleted and re-created, the client may lose track of the
+                // corresponding topicId (i.e. `oldTopicId` will be null). In this case, when we discover the new
+                // topicId, we allow the corresponding leader epoch to override the last seen value.
+<span class="nc" id="L490">                log.info(&quot;Resetting the last seen epoch of partition {} to {} since the associated topicId changed from {} to {}&quot;,</span>
+<span class="nc" id="L491">                         tp, newEpoch, oldTopicId, topicId);</span>
+<span class="nc" id="L492">                lastSeenLeaderEpochs.put(tp, newEpoch);</span>
+<span class="nc" id="L493">                return Optional.of(partitionMetadata);</span>
+<span class="nc bnc" id="L494" title="All 4 branches missed.">            } else if (currentEpoch == null || newEpoch &gt;= currentEpoch) {</span>
+                // If the received leader epoch is at least the same as the previous one, update the metadata
+<span class="nc" id="L496">                log.debug(&quot;Updating last seen epoch for partition {} from {} to epoch {} from new metadata&quot;, tp, currentEpoch, newEpoch);</span>
+<span class="nc" id="L497">                lastSeenLeaderEpochs.put(tp, newEpoch);</span>
+<span class="nc" id="L498">                return Optional.of(partitionMetadata);</span>
+            } else {
+                // Otherwise ignore the new metadata and use the previously cached info
+<span class="nc" id="L501">                log.debug(&quot;Got metadata for an older epoch {} (current is {}) for partition {}, not updating&quot;, newEpoch, currentEpoch, tp);</span>
+<span class="nc" id="L502">                return cache.partitionMetadata(tp);</span>
+            }
+        } else {
+            // Handle old cluster formats as well as error responses where leader and epoch are missing
+<span class="nc" id="L506">            lastSeenLeaderEpochs.remove(tp);</span>
+<span class="nc" id="L507">            return Optional.of(partitionMetadata.withoutLeaderEpoch());</span>
+        }
+    }
+
+    /**
+     * If any non-retriable exceptions were encountered during metadata update, clear and throw the exception.
+     * This is used by the consumer to propagate any fatal exceptions or topic exceptions for any of the topics
+     * in the consumer's Metadata.
+     */
+    public synchronized void maybeThrowAnyException() {
+<span class="nc" id="L517">        clearErrorsAndMaybeThrowException(this::recoverableException);</span>
+<span class="nc" id="L518">    }</span>
+
+    /**
+     * If any fatal exceptions were encountered during metadata update, throw the exception. This is used by
+     * the producer to abort waiting for metadata if there were fatal exceptions (e.g. authentication failures)
+     * in the last metadata update.
+     */
+    protected synchronized void maybeThrowFatalException() {
+<span class="nc" id="L526">        KafkaException metadataException = this.fatalException;</span>
+<span class="nc bnc" id="L527" title="All 2 branches missed.">        if (metadataException != null) {</span>
+<span class="nc" id="L528">            fatalException = null;</span>
+<span class="nc" id="L529">            throw metadataException;</span>
+        }
+<span class="nc" id="L531">    }</span>
+
+    /**
+     * If any non-retriable exceptions were encountered during metadata update, throw exception if the exception
+     * is fatal or related to the specified topic. All exceptions from the last metadata update are cleared.
+     * This is used by the producer to propagate topic metadata errors for send requests.
+     */
+    public synchronized void maybeThrowExceptionForTopic(String topic) {
+<span class="nc" id="L539">        clearErrorsAndMaybeThrowException(() -&gt; recoverableExceptionForTopic(topic));</span>
+<span class="nc" id="L540">    }</span>
+
+    private void clearErrorsAndMaybeThrowException(Supplier&lt;KafkaException&gt; recoverableExceptionSupplier) {
+<span class="nc" id="L543">        KafkaException metadataException = Optional.ofNullable(fatalException).orElseGet(recoverableExceptionSupplier);</span>
+<span class="nc" id="L544">        fatalException = null;</span>
+<span class="nc" id="L545">        clearRecoverableErrors();</span>
+<span class="nc bnc" id="L546" title="All 2 branches missed.">        if (metadataException != null)</span>
+<span class="nc" id="L547">            throw metadataException;</span>
+<span class="nc" id="L548">    }</span>
+
+    // We may be able to recover from this exception if metadata for this topic is no longer needed
+    private KafkaException recoverableException() {
+<span class="nc bnc" id="L552" title="All 2 branches missed.">        if (!unauthorizedTopics.isEmpty())</span>
+<span class="nc" id="L553">            return new TopicAuthorizationException(unauthorizedTopics);</span>
+<span class="nc bnc" id="L554" title="All 2 branches missed.">        else if (!invalidTopics.isEmpty())</span>
+<span class="nc" id="L555">            return new InvalidTopicException(invalidTopics);</span>
+        else
+<span class="nc" id="L557">            return null;</span>
+    }
+
+    private KafkaException recoverableExceptionForTopic(String topic) {
+<span class="nc bnc" id="L561" title="All 2 branches missed.">        if (unauthorizedTopics.contains(topic))</span>
+<span class="nc" id="L562">            return new TopicAuthorizationException(Collections.singleton(topic));</span>
+<span class="nc bnc" id="L563" title="All 2 branches missed.">        else if (invalidTopics.contains(topic))</span>
+<span class="nc" id="L564">            return new InvalidTopicException(Collections.singleton(topic));</span>
+        else
+<span class="nc" id="L566">            return null;</span>
+    }
+
+    private void clearRecoverableErrors() {
+<span class="nc" id="L570">        invalidTopics = Collections.emptySet();</span>
+<span class="nc" id="L571">        unauthorizedTopics = Collections.emptySet();</span>
+<span class="nc" id="L572">    }</span>
+
+    /**
+     * Record an attempt to update the metadata that failed. We need to keep track of this
+     * to avoid retrying immediately.
+     */
+    public synchronized void failedUpdate(long now) {
+<span class="nc" id="L579">        this.lastRefreshMs = now;</span>
+<span class="nc" id="L580">    }</span>
+
+    /**
+     * Propagate a fatal error which affects the ability to fetch metadata for the cluster.
+     * Two examples are authentication and unsupported version exceptions.
+     *
+     * @param exception The fatal exception
+     */
+    public synchronized void fatalError(KafkaException exception) {
+<span class="nc" id="L589">        this.fatalException = exception;</span>
+<span class="nc" id="L590">    }</span>
+
+    /**
+     * @return The current metadata updateVersion
+     */
+    public synchronized int updateVersion() {
+<span class="nc" id="L596">        return this.updateVersion;</span>
+    }
+
+    /**
+     * The last time metadata was successfully updated.
+     */
+    public synchronized long lastSuccessfulUpdate() {
+<span class="nc" id="L603">        return this.lastSuccessfulRefreshMs;</span>
+    }
+
+    /**
+     * Close this metadata instance to indicate that metadata updates are no longer possible.
+     */
+    @Override
+    public synchronized void close() {
+<span class="nc" id="L611">        this.isClosed = true;</span>
+<span class="nc" id="L612">    }</span>
+
+    /**
+     * Check if this metadata instance has been closed. See {@link #close()} for more information.
+     *
+     * @return True if this instance has been closed; false otherwise
+     */
+    public synchronized boolean isClosed() {
+<span class="nc" id="L620">        return this.isClosed;</span>
+    }
+
+    public synchronized MetadataRequestAndVersion newMetadataRequestAndVersion(long nowMs) {
+<span class="nc" id="L624">        MetadataRequest.Builder request = null;</span>
+<span class="nc" id="L625">        boolean isPartialUpdate = false;</span>
+
+        // Perform a partial update only if a full update hasn't been requested, and the last successful
+        // hasn't exceeded the metadata refresh time.
+<span class="nc bnc" id="L629" title="All 4 branches missed.">        if (!this.needFullUpdate &amp;&amp; this.lastSuccessfulRefreshMs + this.metadataExpireMs &gt; nowMs) {</span>
+<span class="nc" id="L630">            request = newMetadataRequestBuilderForNewTopics();</span>
+<span class="nc" id="L631">            isPartialUpdate = true;</span>
+        }
+<span class="nc bnc" id="L633" title="All 2 branches missed.">        if (request == null) {</span>
+<span class="nc" id="L634">            request = newMetadataRequestBuilder();</span>
+<span class="nc" id="L635">            isPartialUpdate = false;</span>
+        }
+<span class="nc" id="L637">        return new MetadataRequestAndVersion(request, requestVersion, isPartialUpdate);</span>
+    }
+
+    /**
+     * Constructs and returns a metadata request builder for fetching cluster data and all active topics.
+     *
+     * @return the constructed non-null metadata builder
+     */
+    protected MetadataRequest.Builder newMetadataRequestBuilder() {
+<span class="nc" id="L646">        return MetadataRequest.Builder.allTopics();</span>
+    }
+
+    /**
+     * Constructs and returns a metadata request builder for fetching cluster data and any uncached topics,
+     * otherwise null if the functionality is not supported.
+     *
+     * @return the constructed metadata builder, or null if not supported
+     */
+    protected MetadataRequest.Builder newMetadataRequestBuilderForNewTopics() {
+<span class="nc" id="L656">        return null;</span>
+    }
+
+    protected boolean retainTopic(String topic, boolean isInternal, long nowMs) {
+<span class="nc" id="L660">        return true;</span>
+    }
+
+    public static class MetadataRequestAndVersion {
+        public final MetadataRequest.Builder requestBuilder;
+        public final int requestVersion;
+        public final boolean isPartialUpdate;
+
+        private MetadataRequestAndVersion(MetadataRequest.Builder requestBuilder,
+                                          int requestVersion,
+<span class="nc" id="L670">                                          boolean isPartialUpdate) {</span>
+<span class="nc" id="L671">            this.requestBuilder = requestBuilder;</span>
+<span class="nc" id="L672">            this.requestVersion = requestVersion;</span>
+<span class="nc" id="L673">            this.isPartialUpdate = isPartialUpdate;</span>
+<span class="nc" id="L674">        }</span>
+    }
+
+    /**
+     * Represents current leader state known in metadata. It is possible that we know the leader, but not the
+     * epoch if the metadata is received from a broker which does not support a sufficient Metadata API version.
+     * It is also possible that we know of the leader epoch, but not the leader when it is derived
+     * from an external source (e.g. a committed offset).
+     */
+    public static class LeaderAndEpoch {
+<span class="nc" id="L684">        private static final LeaderAndEpoch NO_LEADER_OR_EPOCH = new LeaderAndEpoch(Optional.empty(), Optional.empty());</span>
+
+        public final Optional&lt;Node&gt; leader;
+        public final Optional&lt;Integer&gt; epoch;
+
+<span class="nc" id="L689">        public LeaderAndEpoch(Optional&lt;Node&gt; leader, Optional&lt;Integer&gt; epoch) {</span>
+<span class="nc" id="L690">            this.leader = Objects.requireNonNull(leader);</span>
+<span class="nc" id="L691">            this.epoch = Objects.requireNonNull(epoch);</span>
+<span class="nc" id="L692">        }</span>
+
+        public static LeaderAndEpoch noLeaderOrEpoch() {
+<span class="nc" id="L695">            return NO_LEADER_OR_EPOCH;</span>
+        }
+
+        @Override
+        public boolean equals(Object o) {
+<span class="nc bnc" id="L700" title="All 2 branches missed.">            if (this == o) return true;</span>
+<span class="nc bnc" id="L701" title="All 4 branches missed.">            if (o == null || getClass() != o.getClass()) return false;</span>
+
+<span class="nc" id="L703">            LeaderAndEpoch that = (LeaderAndEpoch) o;</span>
+
+<span class="nc bnc" id="L705" title="All 2 branches missed.">            if (!leader.equals(that.leader)) return false;</span>
+<span class="nc" id="L706">            return epoch.equals(that.epoch);</span>
+        }
+
+        @Override
+        public int hashCode() {
+<span class="nc" id="L711">            int result = leader.hashCode();</span>
+<span class="nc" id="L712">            result = 31 * result + epoch.hashCode();</span>
+<span class="nc" id="L713">            return result;</span>
+        }
+
+        @Override
+        public String toString() {
+<span class="nc" id="L718">            return &quot;LeaderAndEpoch{&quot; +</span>
+                    &quot;leader=&quot; + leader +
+<span class="nc" id="L720">                    &quot;, epoch=&quot; + epoch.map(Number::toString).orElse(&quot;absent&quot;) +</span>
+                    '}';
+        }
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

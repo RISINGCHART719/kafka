@@ -1,0 +1,422 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>MetadataResponseDataJsonConverter.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common.message</a> &gt; <span class="el_source">MetadataResponseDataJsonConverter.java</span></div><h1>MetadataResponseDataJsonConverter.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+// THIS CODE IS AUTOMATICALLY GENERATED.  DO NOT EDIT.
+
+package org.apache.kafka.common.message;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.BooleanNode;
+import com.fasterxml.jackson.databind.node.IntNode;
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+import com.fasterxml.jackson.databind.node.NullNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.fasterxml.jackson.databind.node.ShortNode;
+import com.fasterxml.jackson.databind.node.TextNode;
+import java.util.ArrayList;
+import org.apache.kafka.common.Uuid;
+import org.apache.kafka.common.errors.UnsupportedVersionException;
+import org.apache.kafka.common.protocol.MessageUtil;
+
+import static org.apache.kafka.common.message.MetadataResponseData.*;
+
+<span class="nc" id="L38">public class MetadataResponseDataJsonConverter {</span>
+    public static MetadataResponseData read(JsonNode _node, short _version) {
+<span class="nc" id="L40">        MetadataResponseData _object = new MetadataResponseData();</span>
+<span class="nc" id="L41">        JsonNode _throttleTimeMsNode = _node.get(&quot;throttleTimeMs&quot;);</span>
+<span class="nc bnc" id="L42" title="All 2 branches missed.">        if (_throttleTimeMsNode == null) {</span>
+<span class="nc bnc" id="L43" title="All 2 branches missed.">            if (_version &gt;= 3) {</span>
+<span class="nc" id="L44">                throw new RuntimeException(&quot;MetadataResponseData: unable to locate field 'throttleTimeMs', which is mandatory in version &quot; + _version);</span>
+            } else {
+<span class="nc" id="L46">                _object.throttleTimeMs = 0;</span>
+            }
+        } else {
+<span class="nc" id="L49">            _object.throttleTimeMs = MessageUtil.jsonNodeToInt(_throttleTimeMsNode, &quot;MetadataResponseData&quot;);</span>
+        }
+<span class="nc" id="L51">        JsonNode _brokersNode = _node.get(&quot;brokers&quot;);</span>
+<span class="nc bnc" id="L52" title="All 2 branches missed.">        if (_brokersNode == null) {</span>
+<span class="nc" id="L53">            throw new RuntimeException(&quot;MetadataResponseData: unable to locate field 'brokers', which is mandatory in version &quot; + _version);</span>
+        } else {
+<span class="nc bnc" id="L55" title="All 2 branches missed.">            if (!_brokersNode.isArray()) {</span>
+<span class="nc" id="L56">                throw new RuntimeException(&quot;MetadataResponseData expected a JSON array, but got &quot; + _node.getNodeType());</span>
+            }
+<span class="nc" id="L58">            MetadataResponseBrokerCollection _collection = new MetadataResponseBrokerCollection(_brokersNode.size());</span>
+<span class="nc" id="L59">            _object.brokers = _collection;</span>
+<span class="nc bnc" id="L60" title="All 2 branches missed.">            for (JsonNode _element : _brokersNode) {</span>
+<span class="nc" id="L61">                _collection.add(MetadataResponseBrokerJsonConverter.read(_element, _version));</span>
+<span class="nc" id="L62">            }</span>
+        }
+<span class="nc" id="L64">        JsonNode _clusterIdNode = _node.get(&quot;clusterId&quot;);</span>
+<span class="nc bnc" id="L65" title="All 2 branches missed.">        if (_clusterIdNode == null) {</span>
+<span class="nc bnc" id="L66" title="All 2 branches missed.">            if (_version &gt;= 2) {</span>
+<span class="nc" id="L67">                throw new RuntimeException(&quot;MetadataResponseData: unable to locate field 'clusterId', which is mandatory in version &quot; + _version);</span>
+            } else {
+<span class="nc" id="L69">                _object.clusterId = null;</span>
+            }
+        } else {
+<span class="nc bnc" id="L72" title="All 2 branches missed.">            if (_clusterIdNode.isNull()) {</span>
+<span class="nc" id="L73">                _object.clusterId = null;</span>
+            } else {
+<span class="nc bnc" id="L75" title="All 2 branches missed.">                if (!_clusterIdNode.isTextual()) {</span>
+<span class="nc" id="L76">                    throw new RuntimeException(&quot;MetadataResponseData expected a string type, but got &quot; + _node.getNodeType());</span>
+                }
+<span class="nc" id="L78">                _object.clusterId = _clusterIdNode.asText();</span>
+            }
+        }
+<span class="nc" id="L81">        JsonNode _controllerIdNode = _node.get(&quot;controllerId&quot;);</span>
+<span class="nc bnc" id="L82" title="All 2 branches missed.">        if (_controllerIdNode == null) {</span>
+<span class="nc bnc" id="L83" title="All 2 branches missed.">            if (_version &gt;= 1) {</span>
+<span class="nc" id="L84">                throw new RuntimeException(&quot;MetadataResponseData: unable to locate field 'controllerId', which is mandatory in version &quot; + _version);</span>
+            } else {
+<span class="nc" id="L86">                _object.controllerId = -1;</span>
+            }
+        } else {
+<span class="nc" id="L89">            _object.controllerId = MessageUtil.jsonNodeToInt(_controllerIdNode, &quot;MetadataResponseData&quot;);</span>
+        }
+<span class="nc" id="L91">        JsonNode _topicsNode = _node.get(&quot;topics&quot;);</span>
+<span class="nc bnc" id="L92" title="All 2 branches missed.">        if (_topicsNode == null) {</span>
+<span class="nc" id="L93">            throw new RuntimeException(&quot;MetadataResponseData: unable to locate field 'topics', which is mandatory in version &quot; + _version);</span>
+        } else {
+<span class="nc bnc" id="L95" title="All 2 branches missed.">            if (!_topicsNode.isArray()) {</span>
+<span class="nc" id="L96">                throw new RuntimeException(&quot;MetadataResponseData expected a JSON array, but got &quot; + _node.getNodeType());</span>
+            }
+<span class="nc" id="L98">            MetadataResponseTopicCollection _collection = new MetadataResponseTopicCollection(_topicsNode.size());</span>
+<span class="nc" id="L99">            _object.topics = _collection;</span>
+<span class="nc bnc" id="L100" title="All 2 branches missed.">            for (JsonNode _element : _topicsNode) {</span>
+<span class="nc" id="L101">                _collection.add(MetadataResponseTopicJsonConverter.read(_element, _version));</span>
+<span class="nc" id="L102">            }</span>
+        }
+<span class="nc" id="L104">        JsonNode _clusterAuthorizedOperationsNode = _node.get(&quot;clusterAuthorizedOperations&quot;);</span>
+<span class="nc bnc" id="L105" title="All 2 branches missed.">        if (_clusterAuthorizedOperationsNode == null) {</span>
+<span class="nc bnc" id="L106" title="All 4 branches missed.">            if ((_version &gt;= 8) &amp;&amp; (_version &lt;= 10)) {</span>
+<span class="nc" id="L107">                throw new RuntimeException(&quot;MetadataResponseData: unable to locate field 'clusterAuthorizedOperations', which is mandatory in version &quot; + _version);</span>
+            } else {
+<span class="nc" id="L109">                _object.clusterAuthorizedOperations = -2147483648;</span>
+            }
+        } else {
+<span class="nc" id="L112">            _object.clusterAuthorizedOperations = MessageUtil.jsonNodeToInt(_clusterAuthorizedOperationsNode, &quot;MetadataResponseData&quot;);</span>
+        }
+<span class="nc" id="L114">        return _object;</span>
+    }
+    public static JsonNode write(MetadataResponseData _object, short _version, boolean _serializeRecords) {
+<span class="nc" id="L117">        ObjectNode _node = new ObjectNode(JsonNodeFactory.instance);</span>
+<span class="nc bnc" id="L118" title="All 2 branches missed.">        if (_version &gt;= 3) {</span>
+<span class="nc" id="L119">            _node.set(&quot;throttleTimeMs&quot;, new IntNode(_object.throttleTimeMs));</span>
+        }
+<span class="nc" id="L121">        ArrayNode _brokersArray = new ArrayNode(JsonNodeFactory.instance);</span>
+<span class="nc bnc" id="L122" title="All 2 branches missed.">        for (MetadataResponseBroker _element : _object.brokers) {</span>
+<span class="nc" id="L123">            _brokersArray.add(MetadataResponseBrokerJsonConverter.write(_element, _version, _serializeRecords));</span>
+<span class="nc" id="L124">        }</span>
+<span class="nc" id="L125">        _node.set(&quot;brokers&quot;, _brokersArray);</span>
+<span class="nc bnc" id="L126" title="All 2 branches missed.">        if (_version &gt;= 2) {</span>
+<span class="nc bnc" id="L127" title="All 2 branches missed.">            if (_object.clusterId == null) {</span>
+<span class="nc" id="L128">                _node.set(&quot;clusterId&quot;, NullNode.instance);</span>
+            } else {
+<span class="nc" id="L130">                _node.set(&quot;clusterId&quot;, new TextNode(_object.clusterId));</span>
+            }
+        }
+<span class="nc bnc" id="L133" title="All 2 branches missed.">        if (_version &gt;= 1) {</span>
+<span class="nc" id="L134">            _node.set(&quot;controllerId&quot;, new IntNode(_object.controllerId));</span>
+        }
+<span class="nc" id="L136">        ArrayNode _topicsArray = new ArrayNode(JsonNodeFactory.instance);</span>
+<span class="nc bnc" id="L137" title="All 2 branches missed.">        for (MetadataResponseTopic _element : _object.topics) {</span>
+<span class="nc" id="L138">            _topicsArray.add(MetadataResponseTopicJsonConverter.write(_element, _version, _serializeRecords));</span>
+<span class="nc" id="L139">        }</span>
+<span class="nc" id="L140">        _node.set(&quot;topics&quot;, _topicsArray);</span>
+<span class="nc bnc" id="L141" title="All 4 branches missed.">        if ((_version &gt;= 8) &amp;&amp; (_version &lt;= 10)) {</span>
+<span class="nc" id="L142">            _node.set(&quot;clusterAuthorizedOperations&quot;, new IntNode(_object.clusterAuthorizedOperations));</span>
+        } else {
+<span class="nc bnc" id="L144" title="All 2 branches missed.">            if (_object.clusterAuthorizedOperations != -2147483648) {</span>
+<span class="nc" id="L145">                throw new UnsupportedVersionException(&quot;Attempted to write a non-default clusterAuthorizedOperations at version &quot; + _version);</span>
+            }
+        }
+<span class="nc" id="L148">        return _node;</span>
+    }
+    public static JsonNode write(MetadataResponseData _object, short _version) {
+<span class="nc" id="L151">        return write(_object, _version, true);</span>
+    }
+    
+<span class="nc" id="L154">    public static class MetadataResponseBrokerJsonConverter {</span>
+        public static MetadataResponseBroker read(JsonNode _node, short _version) {
+<span class="nc" id="L156">            MetadataResponseBroker _object = new MetadataResponseBroker();</span>
+<span class="nc" id="L157">            JsonNode _nodeIdNode = _node.get(&quot;nodeId&quot;);</span>
+<span class="nc bnc" id="L158" title="All 2 branches missed.">            if (_nodeIdNode == null) {</span>
+<span class="nc" id="L159">                throw new RuntimeException(&quot;MetadataResponseBroker: unable to locate field 'nodeId', which is mandatory in version &quot; + _version);</span>
+            } else {
+<span class="nc" id="L161">                _object.nodeId = MessageUtil.jsonNodeToInt(_nodeIdNode, &quot;MetadataResponseBroker&quot;);</span>
+            }
+<span class="nc" id="L163">            JsonNode _hostNode = _node.get(&quot;host&quot;);</span>
+<span class="nc bnc" id="L164" title="All 2 branches missed.">            if (_hostNode == null) {</span>
+<span class="nc" id="L165">                throw new RuntimeException(&quot;MetadataResponseBroker: unable to locate field 'host', which is mandatory in version &quot; + _version);</span>
+            } else {
+<span class="nc bnc" id="L167" title="All 2 branches missed.">                if (!_hostNode.isTextual()) {</span>
+<span class="nc" id="L168">                    throw new RuntimeException(&quot;MetadataResponseBroker expected a string type, but got &quot; + _node.getNodeType());</span>
+                }
+<span class="nc" id="L170">                _object.host = _hostNode.asText();</span>
+            }
+<span class="nc" id="L172">            JsonNode _portNode = _node.get(&quot;port&quot;);</span>
+<span class="nc bnc" id="L173" title="All 2 branches missed.">            if (_portNode == null) {</span>
+<span class="nc" id="L174">                throw new RuntimeException(&quot;MetadataResponseBroker: unable to locate field 'port', which is mandatory in version &quot; + _version);</span>
+            } else {
+<span class="nc" id="L176">                _object.port = MessageUtil.jsonNodeToInt(_portNode, &quot;MetadataResponseBroker&quot;);</span>
+            }
+<span class="nc" id="L178">            JsonNode _rackNode = _node.get(&quot;rack&quot;);</span>
+<span class="nc bnc" id="L179" title="All 2 branches missed.">            if (_rackNode == null) {</span>
+<span class="nc bnc" id="L180" title="All 2 branches missed.">                if (_version &gt;= 1) {</span>
+<span class="nc" id="L181">                    throw new RuntimeException(&quot;MetadataResponseBroker: unable to locate field 'rack', which is mandatory in version &quot; + _version);</span>
+                } else {
+<span class="nc" id="L183">                    _object.rack = null;</span>
+                }
+            } else {
+<span class="nc bnc" id="L186" title="All 2 branches missed.">                if (_rackNode.isNull()) {</span>
+<span class="nc" id="L187">                    _object.rack = null;</span>
+                } else {
+<span class="nc bnc" id="L189" title="All 2 branches missed.">                    if (!_rackNode.isTextual()) {</span>
+<span class="nc" id="L190">                        throw new RuntimeException(&quot;MetadataResponseBroker expected a string type, but got &quot; + _node.getNodeType());</span>
+                    }
+<span class="nc" id="L192">                    _object.rack = _rackNode.asText();</span>
+                }
+            }
+<span class="nc" id="L195">            return _object;</span>
+        }
+        public static JsonNode write(MetadataResponseBroker _object, short _version, boolean _serializeRecords) {
+<span class="nc" id="L198">            ObjectNode _node = new ObjectNode(JsonNodeFactory.instance);</span>
+<span class="nc" id="L199">            _node.set(&quot;nodeId&quot;, new IntNode(_object.nodeId));</span>
+<span class="nc" id="L200">            _node.set(&quot;host&quot;, new TextNode(_object.host));</span>
+<span class="nc" id="L201">            _node.set(&quot;port&quot;, new IntNode(_object.port));</span>
+<span class="nc bnc" id="L202" title="All 2 branches missed.">            if (_version &gt;= 1) {</span>
+<span class="nc bnc" id="L203" title="All 2 branches missed.">                if (_object.rack == null) {</span>
+<span class="nc" id="L204">                    _node.set(&quot;rack&quot;, NullNode.instance);</span>
+                } else {
+<span class="nc" id="L206">                    _node.set(&quot;rack&quot;, new TextNode(_object.rack));</span>
+                }
+            }
+<span class="nc" id="L209">            return _node;</span>
+        }
+        public static JsonNode write(MetadataResponseBroker _object, short _version) {
+<span class="nc" id="L212">            return write(_object, _version, true);</span>
+        }
+    }
+    
+<span class="nc" id="L216">    public static class MetadataResponsePartitionJsonConverter {</span>
+        public static MetadataResponsePartition read(JsonNode _node, short _version) {
+<span class="nc" id="L218">            MetadataResponsePartition _object = new MetadataResponsePartition();</span>
+<span class="nc" id="L219">            JsonNode _errorCodeNode = _node.get(&quot;errorCode&quot;);</span>
+<span class="nc bnc" id="L220" title="All 2 branches missed.">            if (_errorCodeNode == null) {</span>
+<span class="nc" id="L221">                throw new RuntimeException(&quot;MetadataResponsePartition: unable to locate field 'errorCode', which is mandatory in version &quot; + _version);</span>
+            } else {
+<span class="nc" id="L223">                _object.errorCode = MessageUtil.jsonNodeToShort(_errorCodeNode, &quot;MetadataResponsePartition&quot;);</span>
+            }
+<span class="nc" id="L225">            JsonNode _partitionIndexNode = _node.get(&quot;partitionIndex&quot;);</span>
+<span class="nc bnc" id="L226" title="All 2 branches missed.">            if (_partitionIndexNode == null) {</span>
+<span class="nc" id="L227">                throw new RuntimeException(&quot;MetadataResponsePartition: unable to locate field 'partitionIndex', which is mandatory in version &quot; + _version);</span>
+            } else {
+<span class="nc" id="L229">                _object.partitionIndex = MessageUtil.jsonNodeToInt(_partitionIndexNode, &quot;MetadataResponsePartition&quot;);</span>
+            }
+<span class="nc" id="L231">            JsonNode _leaderIdNode = _node.get(&quot;leaderId&quot;);</span>
+<span class="nc bnc" id="L232" title="All 2 branches missed.">            if (_leaderIdNode == null) {</span>
+<span class="nc" id="L233">                throw new RuntimeException(&quot;MetadataResponsePartition: unable to locate field 'leaderId', which is mandatory in version &quot; + _version);</span>
+            } else {
+<span class="nc" id="L235">                _object.leaderId = MessageUtil.jsonNodeToInt(_leaderIdNode, &quot;MetadataResponsePartition&quot;);</span>
+            }
+<span class="nc" id="L237">            JsonNode _leaderEpochNode = _node.get(&quot;leaderEpoch&quot;);</span>
+<span class="nc bnc" id="L238" title="All 2 branches missed.">            if (_leaderEpochNode == null) {</span>
+<span class="nc bnc" id="L239" title="All 2 branches missed.">                if (_version &gt;= 7) {</span>
+<span class="nc" id="L240">                    throw new RuntimeException(&quot;MetadataResponsePartition: unable to locate field 'leaderEpoch', which is mandatory in version &quot; + _version);</span>
+                } else {
+<span class="nc" id="L242">                    _object.leaderEpoch = -1;</span>
+                }
+            } else {
+<span class="nc" id="L245">                _object.leaderEpoch = MessageUtil.jsonNodeToInt(_leaderEpochNode, &quot;MetadataResponsePartition&quot;);</span>
+            }
+<span class="nc" id="L247">            JsonNode _replicaNodesNode = _node.get(&quot;replicaNodes&quot;);</span>
+<span class="nc bnc" id="L248" title="All 2 branches missed.">            if (_replicaNodesNode == null) {</span>
+<span class="nc" id="L249">                throw new RuntimeException(&quot;MetadataResponsePartition: unable to locate field 'replicaNodes', which is mandatory in version &quot; + _version);</span>
+            } else {
+<span class="nc bnc" id="L251" title="All 2 branches missed.">                if (!_replicaNodesNode.isArray()) {</span>
+<span class="nc" id="L252">                    throw new RuntimeException(&quot;MetadataResponsePartition expected a JSON array, but got &quot; + _node.getNodeType());</span>
+                }
+<span class="nc" id="L254">                ArrayList&lt;Integer&gt; _collection = new ArrayList&lt;Integer&gt;(_replicaNodesNode.size());</span>
+<span class="nc" id="L255">                _object.replicaNodes = _collection;</span>
+<span class="nc bnc" id="L256" title="All 2 branches missed.">                for (JsonNode _element : _replicaNodesNode) {</span>
+<span class="nc" id="L257">                    _collection.add(MessageUtil.jsonNodeToInt(_element, &quot;MetadataResponsePartition element&quot;));</span>
+<span class="nc" id="L258">                }</span>
+            }
+<span class="nc" id="L260">            JsonNode _isrNodesNode = _node.get(&quot;isrNodes&quot;);</span>
+<span class="nc bnc" id="L261" title="All 2 branches missed.">            if (_isrNodesNode == null) {</span>
+<span class="nc" id="L262">                throw new RuntimeException(&quot;MetadataResponsePartition: unable to locate field 'isrNodes', which is mandatory in version &quot; + _version);</span>
+            } else {
+<span class="nc bnc" id="L264" title="All 2 branches missed.">                if (!_isrNodesNode.isArray()) {</span>
+<span class="nc" id="L265">                    throw new RuntimeException(&quot;MetadataResponsePartition expected a JSON array, but got &quot; + _node.getNodeType());</span>
+                }
+<span class="nc" id="L267">                ArrayList&lt;Integer&gt; _collection = new ArrayList&lt;Integer&gt;(_isrNodesNode.size());</span>
+<span class="nc" id="L268">                _object.isrNodes = _collection;</span>
+<span class="nc bnc" id="L269" title="All 2 branches missed.">                for (JsonNode _element : _isrNodesNode) {</span>
+<span class="nc" id="L270">                    _collection.add(MessageUtil.jsonNodeToInt(_element, &quot;MetadataResponsePartition element&quot;));</span>
+<span class="nc" id="L271">                }</span>
+            }
+<span class="nc" id="L273">            JsonNode _offlineReplicasNode = _node.get(&quot;offlineReplicas&quot;);</span>
+<span class="nc bnc" id="L274" title="All 2 branches missed.">            if (_offlineReplicasNode == null) {</span>
+<span class="nc bnc" id="L275" title="All 2 branches missed.">                if (_version &gt;= 5) {</span>
+<span class="nc" id="L276">                    throw new RuntimeException(&quot;MetadataResponsePartition: unable to locate field 'offlineReplicas', which is mandatory in version &quot; + _version);</span>
+                } else {
+<span class="nc" id="L278">                    _object.offlineReplicas = new ArrayList&lt;Integer&gt;(0);</span>
+                }
+            } else {
+<span class="nc bnc" id="L281" title="All 2 branches missed.">                if (!_offlineReplicasNode.isArray()) {</span>
+<span class="nc" id="L282">                    throw new RuntimeException(&quot;MetadataResponsePartition expected a JSON array, but got &quot; + _node.getNodeType());</span>
+                }
+<span class="nc" id="L284">                ArrayList&lt;Integer&gt; _collection = new ArrayList&lt;Integer&gt;(_offlineReplicasNode.size());</span>
+<span class="nc" id="L285">                _object.offlineReplicas = _collection;</span>
+<span class="nc bnc" id="L286" title="All 2 branches missed.">                for (JsonNode _element : _offlineReplicasNode) {</span>
+<span class="nc" id="L287">                    _collection.add(MessageUtil.jsonNodeToInt(_element, &quot;MetadataResponsePartition element&quot;));</span>
+<span class="nc" id="L288">                }</span>
+            }
+<span class="nc" id="L290">            return _object;</span>
+        }
+        public static JsonNode write(MetadataResponsePartition _object, short _version, boolean _serializeRecords) {
+<span class="nc" id="L293">            ObjectNode _node = new ObjectNode(JsonNodeFactory.instance);</span>
+<span class="nc" id="L294">            _node.set(&quot;errorCode&quot;, new ShortNode(_object.errorCode));</span>
+<span class="nc" id="L295">            _node.set(&quot;partitionIndex&quot;, new IntNode(_object.partitionIndex));</span>
+<span class="nc" id="L296">            _node.set(&quot;leaderId&quot;, new IntNode(_object.leaderId));</span>
+<span class="nc bnc" id="L297" title="All 2 branches missed.">            if (_version &gt;= 7) {</span>
+<span class="nc" id="L298">                _node.set(&quot;leaderEpoch&quot;, new IntNode(_object.leaderEpoch));</span>
+            }
+<span class="nc" id="L300">            ArrayNode _replicaNodesArray = new ArrayNode(JsonNodeFactory.instance);</span>
+<span class="nc bnc" id="L301" title="All 2 branches missed.">            for (Integer _element : _object.replicaNodes) {</span>
+<span class="nc" id="L302">                _replicaNodesArray.add(new IntNode(_element));</span>
+<span class="nc" id="L303">            }</span>
+<span class="nc" id="L304">            _node.set(&quot;replicaNodes&quot;, _replicaNodesArray);</span>
+<span class="nc" id="L305">            ArrayNode _isrNodesArray = new ArrayNode(JsonNodeFactory.instance);</span>
+<span class="nc bnc" id="L306" title="All 2 branches missed.">            for (Integer _element : _object.isrNodes) {</span>
+<span class="nc" id="L307">                _isrNodesArray.add(new IntNode(_element));</span>
+<span class="nc" id="L308">            }</span>
+<span class="nc" id="L309">            _node.set(&quot;isrNodes&quot;, _isrNodesArray);</span>
+<span class="nc bnc" id="L310" title="All 2 branches missed.">            if (_version &gt;= 5) {</span>
+<span class="nc" id="L311">                ArrayNode _offlineReplicasArray = new ArrayNode(JsonNodeFactory.instance);</span>
+<span class="nc bnc" id="L312" title="All 2 branches missed.">                for (Integer _element : _object.offlineReplicas) {</span>
+<span class="nc" id="L313">                    _offlineReplicasArray.add(new IntNode(_element));</span>
+<span class="nc" id="L314">                }</span>
+<span class="nc" id="L315">                _node.set(&quot;offlineReplicas&quot;, _offlineReplicasArray);</span>
+            }
+<span class="nc" id="L317">            return _node;</span>
+        }
+        public static JsonNode write(MetadataResponsePartition _object, short _version) {
+<span class="nc" id="L320">            return write(_object, _version, true);</span>
+        }
+    }
+    
+<span class="nc" id="L324">    public static class MetadataResponseTopicJsonConverter {</span>
+        public static MetadataResponseTopic read(JsonNode _node, short _version) {
+<span class="nc" id="L326">            MetadataResponseTopic _object = new MetadataResponseTopic();</span>
+<span class="nc" id="L327">            JsonNode _errorCodeNode = _node.get(&quot;errorCode&quot;);</span>
+<span class="nc bnc" id="L328" title="All 2 branches missed.">            if (_errorCodeNode == null) {</span>
+<span class="nc" id="L329">                throw new RuntimeException(&quot;MetadataResponseTopic: unable to locate field 'errorCode', which is mandatory in version &quot; + _version);</span>
+            } else {
+<span class="nc" id="L331">                _object.errorCode = MessageUtil.jsonNodeToShort(_errorCodeNode, &quot;MetadataResponseTopic&quot;);</span>
+            }
+<span class="nc" id="L333">            JsonNode _nameNode = _node.get(&quot;name&quot;);</span>
+<span class="nc bnc" id="L334" title="All 2 branches missed.">            if (_nameNode == null) {</span>
+<span class="nc" id="L335">                throw new RuntimeException(&quot;MetadataResponseTopic: unable to locate field 'name', which is mandatory in version &quot; + _version);</span>
+            } else {
+<span class="nc bnc" id="L337" title="All 2 branches missed.">                if (!_nameNode.isTextual()) {</span>
+<span class="nc" id="L338">                    throw new RuntimeException(&quot;MetadataResponseTopic expected a string type, but got &quot; + _node.getNodeType());</span>
+                }
+<span class="nc" id="L340">                _object.name = _nameNode.asText();</span>
+            }
+<span class="nc" id="L342">            JsonNode _topicIdNode = _node.get(&quot;topicId&quot;);</span>
+<span class="nc bnc" id="L343" title="All 2 branches missed.">            if (_topicIdNode == null) {</span>
+<span class="nc bnc" id="L344" title="All 2 branches missed.">                if (_version &gt;= 10) {</span>
+<span class="nc" id="L345">                    throw new RuntimeException(&quot;MetadataResponseTopic: unable to locate field 'topicId', which is mandatory in version &quot; + _version);</span>
+                } else {
+<span class="nc" id="L347">                    _object.topicId = Uuid.ZERO_UUID;</span>
+                }
+            } else {
+<span class="nc bnc" id="L350" title="All 2 branches missed.">                if (!_topicIdNode.isTextual()) {</span>
+<span class="nc" id="L351">                    throw new RuntimeException(&quot;MetadataResponseTopic expected a JSON string type, but got &quot; + _node.getNodeType());</span>
+                }
+<span class="nc" id="L353">                _object.topicId = Uuid.fromString(_topicIdNode.asText());</span>
+            }
+<span class="nc" id="L355">            JsonNode _isInternalNode = _node.get(&quot;isInternal&quot;);</span>
+<span class="nc bnc" id="L356" title="All 2 branches missed.">            if (_isInternalNode == null) {</span>
+<span class="nc bnc" id="L357" title="All 2 branches missed.">                if (_version &gt;= 1) {</span>
+<span class="nc" id="L358">                    throw new RuntimeException(&quot;MetadataResponseTopic: unable to locate field 'isInternal', which is mandatory in version &quot; + _version);</span>
+                } else {
+<span class="nc" id="L360">                    _object.isInternal = false;</span>
+                }
+            } else {
+<span class="nc bnc" id="L363" title="All 2 branches missed.">                if (!_isInternalNode.isBoolean()) {</span>
+<span class="nc" id="L364">                    throw new RuntimeException(&quot;MetadataResponseTopic expected Boolean type, but got &quot; + _node.getNodeType());</span>
+                }
+<span class="nc" id="L366">                _object.isInternal = _isInternalNode.asBoolean();</span>
+            }
+<span class="nc" id="L368">            JsonNode _partitionsNode = _node.get(&quot;partitions&quot;);</span>
+<span class="nc bnc" id="L369" title="All 2 branches missed.">            if (_partitionsNode == null) {</span>
+<span class="nc" id="L370">                throw new RuntimeException(&quot;MetadataResponseTopic: unable to locate field 'partitions', which is mandatory in version &quot; + _version);</span>
+            } else {
+<span class="nc bnc" id="L372" title="All 2 branches missed.">                if (!_partitionsNode.isArray()) {</span>
+<span class="nc" id="L373">                    throw new RuntimeException(&quot;MetadataResponseTopic expected a JSON array, but got &quot; + _node.getNodeType());</span>
+                }
+<span class="nc" id="L375">                ArrayList&lt;MetadataResponsePartition&gt; _collection = new ArrayList&lt;MetadataResponsePartition&gt;(_partitionsNode.size());</span>
+<span class="nc" id="L376">                _object.partitions = _collection;</span>
+<span class="nc bnc" id="L377" title="All 2 branches missed.">                for (JsonNode _element : _partitionsNode) {</span>
+<span class="nc" id="L378">                    _collection.add(MetadataResponsePartitionJsonConverter.read(_element, _version));</span>
+<span class="nc" id="L379">                }</span>
+            }
+<span class="nc" id="L381">            JsonNode _topicAuthorizedOperationsNode = _node.get(&quot;topicAuthorizedOperations&quot;);</span>
+<span class="nc bnc" id="L382" title="All 2 branches missed.">            if (_topicAuthorizedOperationsNode == null) {</span>
+<span class="nc bnc" id="L383" title="All 2 branches missed.">                if (_version &gt;= 8) {</span>
+<span class="nc" id="L384">                    throw new RuntimeException(&quot;MetadataResponseTopic: unable to locate field 'topicAuthorizedOperations', which is mandatory in version &quot; + _version);</span>
+                } else {
+<span class="nc" id="L386">                    _object.topicAuthorizedOperations = -2147483648;</span>
+                }
+            } else {
+<span class="nc" id="L389">                _object.topicAuthorizedOperations = MessageUtil.jsonNodeToInt(_topicAuthorizedOperationsNode, &quot;MetadataResponseTopic&quot;);</span>
+            }
+<span class="nc" id="L391">            return _object;</span>
+        }
+        public static JsonNode write(MetadataResponseTopic _object, short _version, boolean _serializeRecords) {
+<span class="nc" id="L394">            ObjectNode _node = new ObjectNode(JsonNodeFactory.instance);</span>
+<span class="nc" id="L395">            _node.set(&quot;errorCode&quot;, new ShortNode(_object.errorCode));</span>
+<span class="nc" id="L396">            _node.set(&quot;name&quot;, new TextNode(_object.name));</span>
+<span class="nc bnc" id="L397" title="All 2 branches missed.">            if (_version &gt;= 10) {</span>
+<span class="nc" id="L398">                _node.set(&quot;topicId&quot;, new TextNode(_object.topicId.toString()));</span>
+            }
+<span class="nc bnc" id="L400" title="All 2 branches missed.">            if (_version &gt;= 1) {</span>
+<span class="nc" id="L401">                _node.set(&quot;isInternal&quot;, BooleanNode.valueOf(_object.isInternal));</span>
+            }
+<span class="nc" id="L403">            ArrayNode _partitionsArray = new ArrayNode(JsonNodeFactory.instance);</span>
+<span class="nc bnc" id="L404" title="All 2 branches missed.">            for (MetadataResponsePartition _element : _object.partitions) {</span>
+<span class="nc" id="L405">                _partitionsArray.add(MetadataResponsePartitionJsonConverter.write(_element, _version, _serializeRecords));</span>
+<span class="nc" id="L406">            }</span>
+<span class="nc" id="L407">            _node.set(&quot;partitions&quot;, _partitionsArray);</span>
+<span class="nc bnc" id="L408" title="All 2 branches missed.">            if (_version &gt;= 8) {</span>
+<span class="nc" id="L409">                _node.set(&quot;topicAuthorizedOperations&quot;, new IntNode(_object.topicAuthorizedOperations));</span>
+            } else {
+<span class="nc bnc" id="L411" title="All 2 branches missed.">                if (_object.topicAuthorizedOperations != -2147483648) {</span>
+<span class="nc" id="L412">                    throw new UnsupportedVersionException(&quot;Attempted to write a non-default topicAuthorizedOperations at version &quot; + _version);</span>
+                }
+            }
+<span class="nc" id="L415">            return _node;</span>
+        }
+        public static JsonNode write(MetadataResponseTopic _object, short _version) {
+<span class="nc" id="L418">            return write(_object, _version, true);</span>
+        }
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

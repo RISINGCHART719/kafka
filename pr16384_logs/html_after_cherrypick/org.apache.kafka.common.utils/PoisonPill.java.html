@@ -1,0 +1,163 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>PoisonPill.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common.utils</a> &gt; <span class="el_source">PoisonPill.java</span></div><h1>PoisonPill.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.common.utils;
+
+import com.sun.management.HotSpotDiagnosticMXBean;
+import java.io.File;
+import java.lang.management.ManagementFactory;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import javax.management.MBeanServer;
+import org.apache.kafka.common.metrics.Metrics;
+import org.apache.kafka.common.metrics.Sensor;
+import org.apache.kafka.common.metrics.stats.Max;
+import org.apache.kafka.common.metrics.stats.Value;
+
+
+class PoisonPillStats {
+    private final Metrics metrics;
+    private final Sensor timeSinceLastDequeueSensor;
+<span class="nc" id="L36">    public PoisonPillStats(Metrics metrics) {</span>
+<span class="nc bnc" id="L37" title="All 2 branches missed.">        if (metrics == null) {</span>
+<span class="nc" id="L38">            throw new IllegalArgumentException(&quot;The metrics for PoisonPillStats should not be null&quot;);</span>
+        }
+<span class="nc" id="L40">        this.metrics = metrics;</span>
+
+<span class="nc" id="L42">        String metricGroupName = &quot;PoisonPill-metrics&quot;;</span>
+<span class="nc" id="L43">        this.timeSinceLastDequeueSensor = metrics.sensor(&quot;time-since-last-dequeue&quot;);</span>
+
+<span class="nc" id="L45">        this.timeSinceLastDequeueSensor.add(metrics.metricName(&quot;time-since-last-dequeue&quot;,</span>
+            metricGroupName,
+            &quot;The latest time-since-last-dequeue in milliseconds&quot;),
+            new Value());
+<span class="nc" id="L49">        this.timeSinceLastDequeueSensor.add(metrics.metricName(&quot;time-since-last-dequeue-max&quot;,</span>
+            metricGroupName,
+            &quot;The maximum value of time-since-last-dequeue in milliseconds&quot;),
+            new Max());
+<span class="nc" id="L53">    }</span>
+
+    public void recordTimeSinceLastDequeue(final long timeSinceLastDequeueMs) {
+<span class="nc" id="L56">        this.timeSinceLastDequeueSensor.record(timeSinceLastDequeueMs, Time.SYSTEM.milliseconds(), false);</span>
+<span class="nc" id="L57">    }</span>
+}
+
+/**
+ * The PoisonPill class provides the die method to
+ * 1) generate a heap-dump file under the provided directory;
+ * 2) exit the JVM process.
+ *
+ * A maxWait time can be specified for generating the heap-dump. If the heap-dump cannot be finished within the maxWait,
+ * the JVM process will be terminated.
+ * Logs from this class are sent to standard error output (which means they are sent to the kafka.out file within LinkedIn).
+ */
+public class PoisonPill {
+    private final PoisonPillStats poisonPillStats;
+
+<span class="nc" id="L72">    public PoisonPill(Metrics metrics) {</span>
+<span class="nc" id="L73">        poisonPillStats = new PoisonPillStats(metrics);</span>
+<span class="nc" id="L74">    }</span>
+
+    public void die() {
+<span class="nc" id="L77">        die(null, -1, 1);</span>
+<span class="nc" id="L78">    }</span>
+
+    public void die(File heapDumpFolder, final long maxWaitForDump) {
+<span class="nc" id="L81">        die(heapDumpFolder, maxWaitForDump, 1);</span>
+<span class="nc" id="L82">    }</span>
+
+    public void die(File heapDumpFolder, final long maxWaitForDump, int haltStatusCode) {
+        try {
+<span class="nc bnc" id="L86" title="All 4 branches missed.">            if (maxWaitForDump &gt; 0 &amp;&amp; heapDumpFolder != null) {</span>
+<span class="nc" id="L87">                grabHeapDump(heapDumpFolder, maxWaitForDump, haltStatusCode);</span>
+            }
+<span class="nc" id="L89">        } catch (Exception e) {</span>
+<span class="nc" id="L90">            System.err.println(&quot;unable to complete heap dump&quot;);</span>
+<span class="nc" id="L91">            e.printStackTrace(System.err);</span>
+<span class="nc" id="L92">            System.err.flush();</span>
+        } finally {
+<span class="nc" id="L94">            Runtime.getRuntime().halt(haltStatusCode);</span>
+        }
+<span class="nc" id="L96">    }</span>
+
+    public void recordTimeSinceLastDequeue(final long timeSinceLastDequeueMs) {
+<span class="nc" id="L99">        this.poisonPillStats.recordTimeSinceLastDequeue(timeSinceLastDequeueMs);</span>
+<span class="nc" id="L100">    }</span>
+
+    private void grabHeapDump(File heapDumpFolder, final long maxWait, final int haltStatusCode) throws Exception {
+
+        //set up a watchdog background thread that will halt in ~maxWait regardless of whether or not
+        //we succeed in taking a heap dump (since we dont know when it'll ever complete)
+<span class="nc" id="L106">        final CountDownLatch latch = new CountDownLatch(1);</span>
+<span class="nc" id="L107">        Thread watchdog = new Thread(new Runnable() {</span>
+            @Override
+            public void run() {
+                try {
+<span class="nc" id="L111">                    latch.countDown();</span>
+<span class="nc" id="L112">                    System.err.println(&quot;PoisonPill watch-dog will sleep for &quot; + maxWait + &quot;ms, waiting for heap-dump to be completed&quot;);</span>
+<span class="nc" id="L113">                    Thread.sleep(maxWait);</span>
+                    //at this point ~maxWait has passed since the call to die().
+                    //if the heap dump process completed successfully die() would
+                    //have called halt() and we wouldnt be here (99.99%)
+<span class="nc" id="L117">                    System.err.println(&quot;heap dump (probably) did not complete within timeout. halting.&quot;);</span>
+<span class="nc" id="L118">                    System.err.flush();</span>
+<span class="nc" id="L119">                } catch (Exception e) {</span>
+<span class="nc" id="L120">                    System.err.println(&quot;watchdog caught exception&quot;);</span>
+<span class="nc" id="L121">                    e.printStackTrace(System.err);</span>
+<span class="nc" id="L122">                    System.err.flush();</span>
+                } finally {
+<span class="nc" id="L124">                    Runtime.getRuntime().halt(haltStatusCode);</span>
+                }
+<span class="nc" id="L126">            }</span>
+        });
+<span class="nc" id="L128">        watchdog.setDaemon(true);</span>
+<span class="nc" id="L129">        watchdog.setName(&quot;clark the death watchdog&quot;);</span>
+<span class="nc" id="L130">        watchdog.start();</span>
+
+        //make sure the watchdog is up and running before we go off attempting to dump
+<span class="nc bnc" id="L133" title="All 2 branches missed.">        if (!latch.await(maxWait, TimeUnit.MILLISECONDS)) {</span>
+<span class="nc" id="L134">            System.err.println(&quot;unable to start watchdog within timeout. will not proceed with dump&quot;);</span>
+<span class="nc" id="L135">            System.err.flush();</span>
+<span class="nc" id="L136">            return;</span>
+        }
+
+<span class="nc" id="L139">        System.err.println(&quot;PoisonPill dumping heap to &quot; + heapDumpFolder.getCanonicalPath());</span>
+<span class="nc" id="L140">        System.err.flush();</span>
+
+        //we dump into dump.inprogress and atomically rename it to be dump.complete
+        //(overwriting any previous such file). this attempts to guarantee there are
+        //at most 2 (potentially large) dump files at any point in time.
+
+<span class="nc" id="L146">        File inProgress = new File(heapDumpFolder, &quot;dump.inprogress.hprof&quot;);</span>
+<span class="nc" id="L147">        File complete = new File(heapDumpFolder, &quot;dump.complete.hprof&quot;);</span>
+<span class="nc bnc" id="L148" title="All 4 branches missed.">        if (inProgress.exists() &amp;&amp; !inProgress.delete()) {</span>
+<span class="nc" id="L149">            System.err.println(&quot;unable to delete existing dump file. will not proceed with dump&quot;);</span>
+<span class="nc" id="L150">            System.err.flush();</span>
+<span class="nc" id="L151">            return;</span>
+        }
+
+<span class="nc" id="L154">        MBeanServer server = ManagementFactory.getPlatformMBeanServer();</span>
+<span class="nc" id="L155">        HotSpotDiagnosticMXBean diagnosticMBean =</span>
+<span class="nc" id="L156">            ManagementFactory.newPlatformMXBeanProxy(server, &quot;com.sun.management:type=HotSpotDiagnostic&quot;,</span>
+                HotSpotDiagnosticMXBean.class);
+<span class="nc" id="L158">        diagnosticMBean.dumpHeap(inProgress.getCanonicalPath(), false /* disable only live - dump all objects */);</span>
+<span class="nc" id="L159">        Files.move(inProgress.toPath(), complete.toPath(), StandardCopyOption.ATOMIC_MOVE,</span>
+            StandardCopyOption.REPLACE_EXISTING);
+<span class="nc" id="L161">    }</span>
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

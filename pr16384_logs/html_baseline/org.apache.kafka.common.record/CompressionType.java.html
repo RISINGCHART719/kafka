@@ -1,0 +1,222 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>CompressionType.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common.record</a> &gt; <span class="el_source">CompressionType.java</span></div><h1>CompressionType.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.common.record;
+
+import org.apache.kafka.common.KafkaException;
+import org.apache.kafka.common.compress.KafkaLZ4BlockInputStream;
+import org.apache.kafka.common.compress.KafkaLZ4BlockOutputStream;
+import org.apache.kafka.common.compress.SnappyFactory;
+import org.apache.kafka.common.compress.ZstdFactory;
+import org.apache.kafka.common.utils.BufferSupplier;
+import org.apache.kafka.common.utils.ByteBufferInputStream;
+import org.apache.kafka.common.utils.ByteBufferOutputStream;
+
+import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.ByteBuffer;
+import java.util.zip.GZIPInputStream;
+import java.util.zip.GZIPOutputStream;
+
+/**
+ * The compression type to use
+ */
+<span class="nc" id="L39">public enum CompressionType {</span>
+<span class="nc" id="L40">    NONE(0, &quot;none&quot;, 1.0f) {</span>
+        @Override
+        public OutputStream wrapForOutput(ByteBufferOutputStream buffer, byte messageVersion) {
+<span class="nc" id="L43">            return buffer;</span>
+        }
+
+        @Override
+        public InputStream wrapForInput(ByteBuffer buffer, byte messageVersion, BufferSupplier decompressionBufferSupplier) {
+<span class="nc" id="L48">            return new ByteBufferInputStream(buffer);</span>
+        }
+    },
+
+    // Shipped with the JDK
+<span class="nc" id="L53">    GZIP(1, &quot;gzip&quot;, 1.0f) {</span>
+        @Override
+        public OutputStream wrapForOutput(ByteBufferOutputStream buffer, byte messageVersion) {
+            try {
+                // Set input buffer (uncompressed) to 16 KB (none by default) and output buffer (compressed) to
+                // 8 KB (0.5 KB by default) to ensure reasonable performance in cases where the caller passes a small
+                // number of bytes to write (potentially a single byte)
+<span class="nc" id="L60">                return new BufferedOutputStream(new GZIPOutputStream(buffer, 8 * 1024), 16 * 1024);</span>
+<span class="nc" id="L61">            } catch (Exception e) {</span>
+<span class="nc" id="L62">                throw new KafkaException(e);</span>
+            }
+        }
+
+        @Override
+        public InputStream wrapForInput(ByteBuffer buffer, byte messageVersion, BufferSupplier decompressionBufferSupplier) {
+            try {
+                // Set output buffer (uncompressed) to 16 KB (none by default) and input buffer (compressed) to
+                // 8 KB (0.5 KB by default) to ensure reasonable performance in cases where the caller reads a small
+                // number of bytes (potentially a single byte)
+<span class="nc bnc" id="L72" title="All 2 branches missed.">                if (useBufferPoolForGzip) {</span>
+<span class="nc" id="L73">                    return new KafkaBufferedInputStream(</span>
+                            new KafkaGZIPInputStream(
+                                    new ByteBufferInputStream(buffer), decompressionBufferSupplier, 8 * 1024
+                            ),
+                            decompressionBufferSupplier,
+                            16 * 1024
+                    );
+                } else {
+<span class="nc" id="L81">                    return new BufferedInputStream(new GZIPInputStream(new ByteBufferInputStream(buffer), 8 * 1024),</span>
+                            16 * 1024);
+                }
+<span class="nc" id="L84">            } catch (Exception e) {</span>
+<span class="nc" id="L85">                throw new KafkaException(e);</span>
+            }
+        }
+    },
+
+    // We should only load classes from a given compression library when we actually use said compression library. This
+    // is because compression libraries include native code for a set of platforms and we want to avoid errors
+    // in case the platform is not supported and the compression library is not actually used.
+    // To ensure this, we only reference compression library code from classes that are only invoked when actual usage
+    // happens.
+
+<span class="nc" id="L96">    SNAPPY(2, &quot;snappy&quot;, 1.0f) {</span>
+        @Override
+        public OutputStream wrapForOutput(ByteBufferOutputStream buffer, byte messageVersion) {
+<span class="nc" id="L99">            return SnappyFactory.wrapForOutput(buffer);</span>
+        }
+
+        @Override
+        public InputStream wrapForInput(ByteBuffer buffer, byte messageVersion, BufferSupplier decompressionBufferSupplier) {
+<span class="nc" id="L104">            return SnappyFactory.wrapForInput(buffer);</span>
+        }
+    },
+
+<span class="nc" id="L108">    LZ4(3, &quot;lz4&quot;, 1.0f) {</span>
+        @Override
+        public OutputStream wrapForOutput(ByteBufferOutputStream buffer, byte messageVersion) {
+            try {
+<span class="nc bnc" id="L112" title="All 2 branches missed.">                return new KafkaLZ4BlockOutputStream(buffer, messageVersion == RecordBatch.MAGIC_VALUE_V0);</span>
+<span class="nc" id="L113">            } catch (Throwable e) {</span>
+<span class="nc" id="L114">                throw new KafkaException(e);</span>
+            }
+        }
+
+        @Override
+        public InputStream wrapForInput(ByteBuffer inputBuffer, byte messageVersion, BufferSupplier decompressionBufferSupplier) {
+            try {
+<span class="nc bnc" id="L121" title="All 2 branches missed.">                return new KafkaLZ4BlockInputStream(inputBuffer, decompressionBufferSupplier,</span>
+                                                    messageVersion == RecordBatch.MAGIC_VALUE_V0);
+<span class="nc" id="L123">            } catch (Throwable e) {</span>
+<span class="nc" id="L124">                throw new KafkaException(e);</span>
+            }
+        }
+    },
+
+<span class="nc" id="L129">    ZSTD(4, &quot;zstd&quot;, 1.0f) {</span>
+        @Override
+        public OutputStream wrapForOutput(ByteBufferOutputStream buffer, byte messageVersion) {
+<span class="nc" id="L132">            return ZstdFactory.wrapForOutput(buffer);</span>
+        }
+
+        @Override
+        public InputStream wrapForInput(ByteBuffer buffer, byte messageVersion, BufferSupplier decompressionBufferSupplier) {
+<span class="nc" id="L137">            return ZstdFactory.wrapForInput(buffer, messageVersion, decompressionBufferSupplier);</span>
+        }
+    },
+
+<span class="nc" id="L141">    PASSTHROUGH(5, &quot;passthrough&quot;, 1.0f) {</span>
+        @Override
+        public OutputStream wrapForOutput(ByteBufferOutputStream buffer, byte messageVersion) {
+<span class="nc" id="L144">            return buffer;</span>
+        }
+
+        @Override
+        public InputStream wrapForInput(ByteBuffer buffer, byte messageVersion, BufferSupplier decompressionBufferSupplier) {
+<span class="nc" id="L149">            return new ByteBufferInputStream(buffer);</span>
+        }
+    };
+
+<span class="nc" id="L153">    public static volatile boolean useBufferPoolForGzip = false;</span>
+
+    public final int id;
+    public final String name;
+    public final float rate;
+
+<span class="nc" id="L159">    CompressionType(int id, String name, float rate) {</span>
+<span class="nc" id="L160">        this.id = id;</span>
+<span class="nc" id="L161">        this.name = name;</span>
+<span class="nc" id="L162">        this.rate = rate;</span>
+<span class="nc" id="L163">    }</span>
+
+    /**
+     * Wrap bufferStream with an OutputStream that will compress data with this CompressionType.
+     *
+     * Note: Unlike {@link #wrapForInput}, {@link #wrapForOutput} cannot take {@link ByteBuffer}s directly.
+     * Currently, {@link MemoryRecordsBuilder#writeDefaultBatchHeader()} and {@link MemoryRecordsBuilder#writeLegacyCompressedWrapperHeader()}
+     * write to the underlying buffer in the given {@link ByteBufferOutputStream} after the compressed data has been written.
+     * In the event that the buffer needs to be expanded while writing the data, access to the underlying buffer needs to be preserved.
+     */
+    public abstract OutputStream wrapForOutput(ByteBufferOutputStream bufferStream, byte messageVersion);
+
+    /**
+     * Wrap buffer with an InputStream that will decompress data with this CompressionType.
+     *
+     * @param decompressionBufferSupplier The supplier of ByteBuffer(s) used for decompression if supported.
+     *                                    For small record batches, allocating a potentially large buffer (64 KB for LZ4)
+     *                                    will dominate the cost of decompressing and iterating over the records in the
+     *                                    batch. As such, a supplier that reuses buffers will have a significant
+     *                                    performance impact.
+     */
+    public abstract InputStream wrapForInput(ByteBuffer buffer, byte messageVersion, BufferSupplier decompressionBufferSupplier);
+
+    public static CompressionType forId(int id) {
+<span class="nc bnc" id="L187" title="All 7 branches missed.">        switch (id) {</span>
+            case 0:
+<span class="nc" id="L189">                return NONE;</span>
+            case 1:
+<span class="nc" id="L191">                return GZIP;</span>
+            case 2:
+<span class="nc" id="L193">                return SNAPPY;</span>
+            case 3:
+<span class="nc" id="L195">                return LZ4;</span>
+            case 4:
+<span class="nc" id="L197">                return ZSTD;</span>
+            case 5:
+<span class="nc" id="L199">                return PASSTHROUGH;</span>
+            default:
+<span class="nc" id="L201">                throw new IllegalArgumentException(&quot;Unknown compression type id: &quot; + id);</span>
+        }
+    }
+
+    public static CompressionType forName(String name) {
+<span class="nc bnc" id="L206" title="All 2 branches missed.">        if (NONE.name.equals(name))</span>
+<span class="nc" id="L207">            return NONE;</span>
+<span class="nc bnc" id="L208" title="All 2 branches missed.">        else if (GZIP.name.equals(name))</span>
+<span class="nc" id="L209">            return GZIP;</span>
+<span class="nc bnc" id="L210" title="All 2 branches missed.">        else if (SNAPPY.name.equals(name))</span>
+<span class="nc" id="L211">            return SNAPPY;</span>
+<span class="nc bnc" id="L212" title="All 2 branches missed.">        else if (LZ4.name.equals(name))</span>
+<span class="nc" id="L213">            return LZ4;</span>
+<span class="nc bnc" id="L214" title="All 2 branches missed.">        else if (ZSTD.name.equals(name))</span>
+<span class="nc" id="L215">            return ZSTD;</span>
+<span class="nc bnc" id="L216" title="All 2 branches missed.">        else if (PASSTHROUGH.name.equals(name))</span>
+<span class="nc" id="L217">            return PASSTHROUGH;</span>
+        else
+<span class="nc" id="L219">            throw new IllegalArgumentException(&quot;Unknown compression name: &quot; + name);</span>
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

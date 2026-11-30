@@ -1,0 +1,1801 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>NetworkClient.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.clients</a> &gt; <span class="el_source">NetworkClient.java</span></div><h1>NetworkClient.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.clients;
+
+import java.util.Collections;
+import java.util.PriorityQueue;
+import org.apache.kafka.common.Cluster;
+import org.apache.kafka.common.KafkaException;
+import org.apache.kafka.common.Node;
+import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.errors.AuthenticationException;
+import org.apache.kafka.common.errors.DisconnectException;
+import org.apache.kafka.common.errors.UnsupportedVersionException;
+import org.apache.kafka.common.message.ApiVersionsResponseData.ApiVersion;
+import org.apache.kafka.common.metrics.Sensor;
+import org.apache.kafka.common.network.ChannelState;
+import org.apache.kafka.common.network.NetworkSend;
+import org.apache.kafka.common.network.NetworkReceive;
+import org.apache.kafka.common.network.Selectable;
+import org.apache.kafka.common.network.Send;
+import org.apache.kafka.common.protocol.ApiKeys;
+import org.apache.kafka.common.protocol.Errors;
+import org.apache.kafka.common.protocol.types.SchemaException;
+import org.apache.kafka.common.requests.AbstractRequest;
+import org.apache.kafka.common.requests.AbstractResponse;
+import org.apache.kafka.common.requests.ApiVersionsRequest;
+import org.apache.kafka.common.requests.ApiVersionsResponse;
+import org.apache.kafka.common.requests.CorrelationIdMismatchException;
+import org.apache.kafka.common.requests.MetadataRequest;
+import org.apache.kafka.common.requests.MetadataResponse;
+import org.apache.kafka.common.requests.RequestHeader;
+import org.apache.kafka.common.security.authenticator.SaslClientAuthenticator;
+import org.apache.kafka.common.utils.LogContext;
+import org.apache.kafka.common.utils.Time;
+import org.apache.kafka.common.utils.Utils;
+import org.slf4j.Logger;
+
+import java.io.IOException;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.nio.BufferUnderflowException;
+import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.Iterator;
+import java.util.LinkedList;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Random;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Collectors;
+
+/**
+ * A network client for asynchronous request/response network i/o. This is an internal class used to implement the
+ * user-facing producer and consumer clients.
+ * &lt;p&gt;
+ * This class is not thread-safe!
+ */
+public class NetworkClient implements KafkaClient {
+
+<span class="fc" id="L77">    private enum State {</span>
+<span class="fc" id="L78">        ACTIVE,</span>
+<span class="fc" id="L79">        CLOSING,</span>
+<span class="fc" id="L80">        CLOSED</span>
+    }
+
+    private final Logger log;
+
+    /* the selector used to perform network i/o */
+    private final Selectable selector;
+
+    private final MetadataUpdater metadataUpdater;
+
+    private final Random randOffset;
+
+    /* the state of each node's connection */
+    private final ClusterConnectionStates connectionStates;
+
+    /* the set of requests currently being sent or awaiting a response */
+    private final InFlightRequests inFlightRequests;
+
+    /* the socket send buffer size in bytes */
+    private final int socketSendBuffer;
+
+    /* the socket receive size buffer in bytes */
+    private final int socketReceiveBuffer;
+
+    /* the client id used to identify this client in requests to the server */
+    private final String clientId;
+
+    /* the client software name and commit hash */
+    private final String clientSoftwareNameAndCommit;
+
+    /* the current correlation id to use when sending requests to servers */
+    private int correlation;
+
+    /* default timeout for individual requests to await acknowledgement from servers */
+    private final int defaultRequestTimeoutMs;
+
+    /* time in ms to wait before retrying to create connection to a server */
+    private final long reconnectBackoffMs;
+
+    private final Time time;
+
+    /**
+     * True if we should send an ApiVersionRequest when first connecting to a broker.
+     */
+    private final boolean discoverBrokerVersions;
+
+    private final ApiVersions apiVersions;
+
+<span class="fc" id="L128">    private final Map&lt;String, ApiVersionsRequest.Builder&gt; nodesNeedingApiVersionsFetch = new HashMap&lt;&gt;();</span>
+
+<span class="fc" id="L130">    private final List&lt;ClientResponse&gt; abortedSends = new LinkedList&lt;&gt;();</span>
+
+<span class="fc" id="L132">    private final List&lt;String&gt; bootstrapServers = new LinkedList&lt;&gt;();</span>
+
+    private final Sensor throttleTimeSensor;
+
+    private final AtomicReference&lt;State&gt; state;
+
+<span class="fc" id="L138">    private volatile LeastLoadedNodeAlgorithm leastLoadedNodeAlgorithm = LeastLoadedNodeAlgorithm.VANILLA;</span>
+
+    public NetworkClient(Selectable selector,
+                         Metadata metadata,
+                         String clientId,
+                         int maxInFlightRequestsPerConnection,
+                         long reconnectBackoffMs,
+                         long reconnectBackoffMax,
+                         int socketSendBuffer,
+                         int socketReceiveBuffer,
+                         int defaultRequestTimeoutMs,
+                         long connectionSetupTimeoutMs,
+                         long connectionSetupTimeoutMaxMs,
+                         Time time,
+                         boolean discoverBrokerVersions,
+                         ApiVersions apiVersions,
+                         LogContext logContext) {
+<span class="nc" id="L155">        this(selector,</span>
+             metadata,
+             clientId,
+             maxInFlightRequestsPerConnection,
+             reconnectBackoffMs,
+             reconnectBackoffMax,
+             socketSendBuffer,
+             socketReceiveBuffer,
+             defaultRequestTimeoutMs,
+             connectionSetupTimeoutMs,
+             connectionSetupTimeoutMaxMs,
+             time,
+             discoverBrokerVersions,
+             apiVersions,
+             null,
+             logContext,
+             null);
+<span class="nc" id="L172">    }</span>
+
+    public NetworkClient(Selectable selector,
+                         Metadata metadata,
+                         String clientId,
+                         int maxInFlightRequestsPerConnection,
+                         long reconnectBackoffMs,
+                         long reconnectBackoffMax,
+                         int socketSendBuffer,
+                         int socketReceiveBuffer,
+                         int defaultRequestTimeoutMs,
+                         long connectionSetupTimeoutMs,
+                         long connectionSetupTimeoutMaxMs,
+                         Time time,
+                         boolean discoverBrokerVersions,
+                         ApiVersions apiVersions,
+                         Sensor throttleTimeSensor,
+                         LogContext logContext) {
+<span class="nc" id="L190">        this(null,</span>
+             metadata,
+             selector,
+             clientId,
+             maxInFlightRequestsPerConnection,
+             reconnectBackoffMs,
+             reconnectBackoffMax,
+             socketSendBuffer,
+             socketReceiveBuffer,
+             defaultRequestTimeoutMs,
+             connectionSetupTimeoutMs,
+             connectionSetupTimeoutMaxMs,
+             time,
+             discoverBrokerVersions,
+             apiVersions,
+             throttleTimeSensor,
+             logContext,
+             new DefaultHostResolver(),
+             null,
+             LeastLoadedNodeAlgorithm.VANILLA);
+<span class="nc" id="L210">    }</span>
+
+    public NetworkClient(Selectable selector,
+                         Metadata metadata,
+                         String clientId,
+                         int maxInFlightRequestsPerConnection,
+                         long reconnectBackoffMs,
+                         long reconnectBackoffMax,
+                         int socketSendBuffer,
+                         int socketReceiveBuffer,
+                         int defaultRequestTimeoutMs,
+                         long connectionSetupTimeoutMs,
+                         long connectionSetupTimeoutMaxMs,
+                         Time time,
+                         boolean discoverBrokerVersions,
+                         ApiVersions apiVersions,
+                         Sensor throttleTimeSensor,
+                         LogContext logContext,
+                         String clientSoftwareNameAndCommit) {
+<span class="nc" id="L229">        this(null,</span>
+            metadata,
+            selector,
+            clientId,
+            maxInFlightRequestsPerConnection,
+            reconnectBackoffMs,
+            reconnectBackoffMax,
+            socketSendBuffer,
+            socketReceiveBuffer,
+            defaultRequestTimeoutMs,
+            connectionSetupTimeoutMs,
+            connectionSetupTimeoutMaxMs,
+            time,
+            discoverBrokerVersions,
+            apiVersions,
+            throttleTimeSensor,
+            logContext,
+            new DefaultHostResolver(),
+            clientSoftwareNameAndCommit,
+            LeastLoadedNodeAlgorithm.VANILLA);
+<span class="nc" id="L249">    }</span>
+
+    public NetworkClient(Selectable selector,
+                         Metadata metadata,
+                         String clientId,
+                         int maxInFlightRequestsPerConnection,
+                         long reconnectBackoffMs,
+                         long reconnectBackoffMax,
+                         int socketSendBuffer,
+                         int socketReceiveBuffer,
+                         int defaultRequestTimeoutMs,
+                         long connectionSetupTimeoutMs,
+                         long connectionSetupTimeoutMaxMs,
+                         Time time,
+                         boolean discoverBrokerVersions,
+                         ApiVersions apiVersions,
+                         Sensor throttleTimeSensor,
+                         LogContext logContext,
+                         String clientSoftwareNameAndCommit,
+                         LeastLoadedNodeAlgorithm leastLoadedNodeAlgorithm) {
+<span class="nc" id="L269">        this(null,</span>
+             metadata,
+             selector,
+             clientId,
+             maxInFlightRequestsPerConnection,
+             reconnectBackoffMs,
+             reconnectBackoffMax,
+             socketSendBuffer,
+             socketReceiveBuffer,
+             defaultRequestTimeoutMs,
+             connectionSetupTimeoutMs,
+             connectionSetupTimeoutMaxMs,
+             time,
+             discoverBrokerVersions,
+             apiVersions,
+             throttleTimeSensor,
+             logContext,
+             new DefaultHostResolver(),
+             clientSoftwareNameAndCommit,
+             leastLoadedNodeAlgorithm,
+<span class="nc" id="L289">             Collections.emptyList());</span>
+<span class="nc" id="L290">    }</span>
+
+    public NetworkClient(Selectable selector,
+                         Metadata metadata,
+                         String clientId,
+                         int maxInFlightRequestsPerConnection,
+                         long reconnectBackoffMs,
+                         long reconnectBackoffMax,
+                         int socketSendBuffer,
+                         int socketReceiveBuffer,
+                         int defaultRequestTimeoutMs,
+                         long connectionSetupTimeoutMs,
+                         long connectionSetupTimeoutMaxMs,
+                         Time time,
+                         boolean discoverBrokerVersions,
+                         ApiVersions apiVersions,
+                         Sensor throttleTimeSensor,
+                         LogContext logContext,
+                         String clientSoftwareNameAndCommit,
+                         LeastLoadedNodeAlgorithm leastLoadedNodeAlgorithm,
+                         List&lt;String&gt; bootstrapServerUrls) {
+<span class="fc" id="L311">        this(null,</span>
+             metadata,
+             selector,
+             clientId,
+             maxInFlightRequestsPerConnection,
+             reconnectBackoffMs,
+             reconnectBackoffMax,
+             socketSendBuffer,
+             socketReceiveBuffer,
+             defaultRequestTimeoutMs,
+             connectionSetupTimeoutMs,
+             connectionSetupTimeoutMaxMs,
+             time,
+             discoverBrokerVersions,
+             apiVersions,
+             throttleTimeSensor,
+             logContext,
+             new DefaultHostResolver(),
+             clientSoftwareNameAndCommit,
+             leastLoadedNodeAlgorithm,
+             bootstrapServerUrls);
+<span class="fc" id="L332">    }</span>
+
+    public NetworkClient(Selectable selector,
+                         MetadataUpdater metadataUpdater,
+                         String clientId,
+                         int maxInFlightRequestsPerConnection,
+                         long reconnectBackoffMs,
+                         long reconnectBackoffMax,
+                         int socketSendBuffer,
+                         int socketReceiveBuffer,
+                         int defaultRequestTimeoutMs,
+                         long connectionSetupTimeoutMs,
+                         long connectionSetupTimeoutMaxMs,
+                         Time time,
+                         boolean discoverBrokerVersions,
+                         ApiVersions apiVersions,
+                         LogContext logContext) {
+<span class="nc" id="L349">        this(selector,</span>
+             metadataUpdater,
+             clientId,
+             maxInFlightRequestsPerConnection,
+             reconnectBackoffMs,
+             reconnectBackoffMax,
+             socketSendBuffer,
+             socketReceiveBuffer,
+             defaultRequestTimeoutMs,
+             connectionSetupTimeoutMs,
+             connectionSetupTimeoutMaxMs,
+             time,
+             discoverBrokerVersions,
+             apiVersions,
+             logContext,
+             LeastLoadedNodeAlgorithm.VANILLA);
+<span class="nc" id="L365">    }</span>
+
+    public NetworkClient(Selectable selector,
+                         MetadataUpdater metadataUpdater,
+                         String clientId,
+                         int maxInFlightRequestsPerConnection,
+                         long reconnectBackoffMs,
+                         long reconnectBackoffMax,
+                         int socketSendBuffer,
+                         int socketReceiveBuffer,
+                         int defaultRequestTimeoutMs,
+                         long connectionSetupTimeoutMs,
+                         long connectionSetupTimeoutMaxMs,
+                         Time time,
+                         boolean discoverBrokerVersions,
+                         ApiVersions apiVersions,
+                         LogContext logContext,
+                         LeastLoadedNodeAlgorithm leastLoadedNodeAlgorithm) {
+<span class="nc" id="L383">        this(metadataUpdater,</span>
+             null,
+             selector,
+             clientId,
+             maxInFlightRequestsPerConnection,
+             reconnectBackoffMs,
+             reconnectBackoffMax,
+             socketSendBuffer,
+             socketReceiveBuffer,
+             defaultRequestTimeoutMs,
+             connectionSetupTimeoutMs,
+             connectionSetupTimeoutMaxMs,
+             time,
+             discoverBrokerVersions,
+             apiVersions,
+             null,
+             logContext,
+             new DefaultHostResolver(),
+             null,
+             leastLoadedNodeAlgorithm);
+<span class="nc" id="L403">    }</span>
+
+    public NetworkClient(Selectable selector,
+                         MetadataUpdater metadataUpdater,
+                         String clientId,
+                         int maxInFlightRequestsPerConnection,
+                         long reconnectBackoffMs,
+                         long reconnectBackoffMax,
+                         int socketSendBuffer,
+                         int socketReceiveBuffer,
+                         int defaultRequestTimeoutMs,
+                         long connectionSetupTimeoutMs,
+                         long connectionSetupTimeoutMaxMs,
+                         Time time,
+                         boolean discoverBrokerVersions,
+                         ApiVersions apiVersions,
+                         LogContext logContext,
+                         LeastLoadedNodeAlgorithm leastLoadedNodeAlgorithm,
+                         List&lt;String&gt; bootstrapServersConfig) {
+<span class="nc" id="L422">        this(metadataUpdater,</span>
+             null,
+             selector,
+             clientId,
+             maxInFlightRequestsPerConnection,
+             reconnectBackoffMs,
+             reconnectBackoffMax,
+             socketSendBuffer,
+             socketReceiveBuffer,
+             defaultRequestTimeoutMs,
+             connectionSetupTimeoutMs,
+             connectionSetupTimeoutMaxMs,
+             time,
+             discoverBrokerVersions,
+             apiVersions,
+             null,
+             logContext,
+             new DefaultHostResolver(),
+             null,
+             leastLoadedNodeAlgorithm,
+             bootstrapServersConfig);
+<span class="nc" id="L443">    }</span>
+
+
+    public NetworkClient(MetadataUpdater metadataUpdater,
+                         Metadata metadata,
+                         Selectable selector,
+                         String clientId,
+                         int maxInFlightRequestsPerConnection,
+                         long reconnectBackoffMs,
+                         long reconnectBackoffMax,
+                         int socketSendBuffer,
+                         int socketReceiveBuffer,
+                         int defaultRequestTimeoutMs,
+                         long connectionSetupTimeoutMs,
+                         long connectionSetupTimeoutMaxMs,
+                         Time time,
+                         boolean discoverBrokerVersions,
+                         ApiVersions apiVersions,
+                         Sensor throttleTimeSensor,
+                         LogContext logContext,
+                         HostResolver hostResolver) {
+<span class="nc" id="L464">        this(metadataUpdater,</span>
+             metadata,
+             selector,
+             clientId,
+             maxInFlightRequestsPerConnection,
+             reconnectBackoffMs,
+             reconnectBackoffMax,
+             socketSendBuffer,
+             socketReceiveBuffer,
+             defaultRequestTimeoutMs,
+             connectionSetupTimeoutMs,
+             connectionSetupTimeoutMaxMs,
+             time,
+             discoverBrokerVersions,
+             apiVersions,
+             throttleTimeSensor,
+             logContext,
+             hostResolver,
+             null,
+             LeastLoadedNodeAlgorithm.VANILLA);
+<span class="nc" id="L484">    }</span>
+
+    public NetworkClient(MetadataUpdater metadataUpdater,
+                         Metadata metadata,
+                         Selectable selector,
+                         String clientId,
+                         int maxInFlightRequestsPerConnection,
+                         long reconnectBackoffMs,
+                         long reconnectBackoffMax,
+                         int socketSendBuffer,
+                         int socketReceiveBuffer,
+                         int defaultRequestTimeoutMs,
+                         long connectionSetupTimeoutMs,
+                         long connectionSetupTimeoutMaxMs,
+                         Time time,
+                         boolean discoverBrokerVersions,
+                         ApiVersions apiVersions,
+                         Sensor throttleTimeSensor,
+                         LogContext logContext,
+                         HostResolver hostResolver,
+                         String clientSoftwareNameAndCommit,
+                         LeastLoadedNodeAlgorithm leastLoadedNodeAlgorithm) {
+<span class="nc" id="L506">        this(metadataUpdater,</span>
+             metadata,
+             selector,
+             clientId,
+             maxInFlightRequestsPerConnection,
+             reconnectBackoffMs,
+             reconnectBackoffMax,
+             socketSendBuffer,
+             socketReceiveBuffer,
+             defaultRequestTimeoutMs,
+             connectionSetupTimeoutMs,
+             connectionSetupTimeoutMaxMs,
+             time,
+             discoverBrokerVersions,
+             apiVersions,
+             throttleTimeSensor,
+             logContext,
+             hostResolver,
+             clientSoftwareNameAndCommit,
+             leastLoadedNodeAlgorithm,
+<span class="nc" id="L526">             Collections.emptyList());</span>
+<span class="nc" id="L527">    }</span>
+
+    public NetworkClient(MetadataUpdater metadataUpdater,
+                       Metadata metadata,
+                       Selectable selector,
+                       String clientId,
+                       int maxInFlightRequestsPerConnection,
+                       long reconnectBackoffMs,
+                       long reconnectBackoffMax,
+                       int socketSendBuffer,
+                       int socketReceiveBuffer,
+                       int defaultRequestTimeoutMs,
+                       long connectionSetupTimeoutMs,
+                       long connectionSetupTimeoutMaxMs,
+                       Time time,
+                       boolean discoverBrokerVersions,
+                       ApiVersions apiVersions,
+                       Sensor throttleTimeSensor,
+                       LogContext logContext,
+                       HostResolver hostResolver,
+                       String clientSoftwareNameAndCommit,
+                       LeastLoadedNodeAlgorithm leastLoadedNodeAlgorithm,
+<span class="fc" id="L549">                       List&lt;String&gt; bootstrapServersConfig) {</span>
+        /* It would be better if we could pass `DefaultMetadataUpdater` from the public constructor, but it's not
+         * possible because `DefaultMetadataUpdater` is an inner class and it can only be instantiated after the
+         * super constructor is invoked.
+         */
+<span class="fc bfc" id="L554" title="All 2 branches covered.">        if (metadataUpdater == null) {</span>
+<span class="pc bpc" id="L555" title="1 of 2 branches missed.">            if (metadata == null)</span>
+<span class="nc" id="L556">                throw new IllegalArgumentException(&quot;`metadata` must not be null&quot;);</span>
+<span class="fc" id="L557">            this.metadataUpdater = new DefaultMetadataUpdater(metadata);</span>
+        } else {
+<span class="fc" id="L559">            this.metadataUpdater = metadataUpdater;</span>
+        }
+<span class="fc" id="L561">        this.selector = selector;</span>
+<span class="fc" id="L562">        this.clientId = clientId;</span>
+<span class="fc" id="L563">        this.clientSoftwareNameAndCommit = clientSoftwareNameAndCommit;</span>
+<span class="fc" id="L564">        this.inFlightRequests = new InFlightRequests(maxInFlightRequestsPerConnection);</span>
+<span class="fc" id="L565">        this.connectionStates = new ClusterConnectionStates(</span>
+                reconnectBackoffMs, reconnectBackoffMax,
+                connectionSetupTimeoutMs, connectionSetupTimeoutMaxMs, logContext, hostResolver);
+<span class="fc" id="L568">        this.socketSendBuffer = socketSendBuffer;</span>
+<span class="fc" id="L569">        this.socketReceiveBuffer = socketReceiveBuffer;</span>
+<span class="fc" id="L570">        this.correlation = 0;</span>
+<span class="fc" id="L571">        this.randOffset = new Random();</span>
+<span class="fc" id="L572">        this.defaultRequestTimeoutMs = defaultRequestTimeoutMs;</span>
+<span class="fc" id="L573">        this.reconnectBackoffMs = reconnectBackoffMs;</span>
+<span class="fc" id="L574">        this.time = time;</span>
+<span class="fc" id="L575">        this.discoverBrokerVersions = discoverBrokerVersions;</span>
+<span class="fc" id="L576">        this.apiVersions = apiVersions;</span>
+<span class="fc" id="L577">        this.throttleTimeSensor = throttleTimeSensor;</span>
+<span class="fc" id="L578">        this.log = logContext.logger(NetworkClient.class);</span>
+<span class="fc" id="L579">        this.state = new AtomicReference&lt;&gt;(State.ACTIVE);</span>
+<span class="pc bpc" id="L580" title="1 of 2 branches missed.">        if (leastLoadedNodeAlgorithm == null) {</span>
+<span class="nc" id="L581">            throw new IllegalArgumentException(&quot;must specify leastLoadedNodeAlgorithm&quot;);</span>
+        }
+<span class="fc" id="L583">        this.leastLoadedNodeAlgorithm = leastLoadedNodeAlgorithm;</span>
+<span class="fc" id="L584">        this.bootstrapServers.addAll(bootstrapServersConfig);</span>
+<span class="fc" id="L585">    }</span>
+    /**
+     * Begin connecting to the given node, return true if we are already connected and ready to send to that node.
+     *
+     * @param node The node to check
+     * @param now The current timestamp
+     * @return True if we are ready to send to the given node
+     */
+    @Override
+    public boolean ready(Node node, long now) {
+<span class="pc bpc" id="L595" title="1 of 2 branches missed.">        if (node.isEmpty())</span>
+<span class="nc" id="L596">            throw new IllegalArgumentException(&quot;Cannot connect to empty node &quot; + node);</span>
+
+<span class="pc bpc" id="L598" title="1 of 2 branches missed.">        if (isReady(node, now))</span>
+<span class="nc" id="L599">            return true;</span>
+
+<span class="fc bfc" id="L601" title="All 2 branches covered.">        if (connectionStates.canConnect(node.idString(), now))</span>
+            // if we are interested in sending to a node and we don't have a connection to it, initiate one
+<span class="fc" id="L603">            initiateConnect(node, now);</span>
+
+<span class="fc" id="L605">        return false;</span>
+    }
+
+    public LeastLoadedNodeAlgorithm getLeastLoadedNodeAlgorithm() {
+<span class="nc" id="L609">        return leastLoadedNodeAlgorithm;</span>
+    }
+
+    public void setLeastLoadedNodeAlgorithm(LeastLoadedNodeAlgorithm leastLoadedNodeAlgorithm) {
+<span class="nc" id="L613">        this.leastLoadedNodeAlgorithm = leastLoadedNodeAlgorithm;</span>
+<span class="nc" id="L614">    }</span>
+
+    // Visible for testing
+    boolean canConnect(Node node, long now) {
+<span class="fc" id="L618">        return connectionStates.canConnect(node.idString(), now);</span>
+    }
+
+    /**
+     * Disconnects the connection to a particular node, if there is one.
+     * Any pending ClientRequests for this connection will receive disconnections.
+     *
+     * @param nodeId The id of the node
+     */
+    @Override
+    public void disconnect(String nodeId) {
+<span class="nc bnc" id="L629" title="All 2 branches missed.">        if (connectionStates.isDisconnected(nodeId))</span>
+<span class="nc" id="L630">            return;</span>
+
+<span class="nc" id="L632">        selector.close(nodeId);</span>
+<span class="nc" id="L633">        long now = time.milliseconds();</span>
+
+<span class="nc" id="L635">        cancelInFlightRequests(nodeId, now, abortedSends);</span>
+
+<span class="nc" id="L637">        connectionStates.disconnected(nodeId, now);</span>
+
+<span class="nc bnc" id="L639" title="All 2 branches missed.">        if (log.isTraceEnabled()) {</span>
+<span class="nc" id="L640">            log.trace(&quot;Manually disconnected from {}. Aborted in-flight requests: {}.&quot;, nodeId, inFlightRequests);</span>
+        }
+<span class="nc" id="L642">    }</span>
+
+    private void cancelInFlightRequests(String nodeId, long now, Collection&lt;ClientResponse&gt; responses) {
+<span class="fc" id="L645">        Iterable&lt;InFlightRequest&gt; inFlightRequests = this.inFlightRequests.clearAll(nodeId);</span>
+<span class="pc bpc" id="L646" title="1 of 2 branches missed.">        for (InFlightRequest request : inFlightRequests) {</span>
+<span class="nc" id="L647">            log.trace(&quot;Cancelled request {} {} with correlation id {} due to node {} being disconnected&quot;,</span>
+<span class="nc" id="L648">                request.header.apiKey(), request.request, request.header.correlationId(), nodeId);</span>
+
+<span class="nc bnc" id="L650" title="All 2 branches missed.">            if (!request.isInternalRequest) {</span>
+<span class="nc bnc" id="L651" title="All 2 branches missed.">                if (responses != null)</span>
+<span class="nc" id="L652">                    responses.add(request.disconnected(now, null));</span>
+<span class="nc bnc" id="L653" title="All 2 branches missed.">            } else if (request.header.apiKey() == ApiKeys.METADATA) {</span>
+<span class="nc" id="L654">                metadataUpdater.handleFailedRequest(now, Optional.empty());</span>
+            }
+<span class="nc" id="L656">        }</span>
+<span class="fc" id="L657">    }</span>
+
+    /**
+     * Closes the connection to a particular node (if there is one).
+     * All requests on the connection will be cleared.  ClientRequest callbacks will not be invoked
+     * for the cleared requests, nor will they be returned from poll().
+     *
+     * @param nodeId The id of the node
+     */
+    @Override
+    public void close(String nodeId) {
+<span class="nc" id="L668">        selector.close(nodeId);</span>
+<span class="nc" id="L669">        long now = time.milliseconds();</span>
+<span class="nc" id="L670">        cancelInFlightRequests(nodeId, now, null);</span>
+<span class="nc" id="L671">        connectionStates.remove(nodeId);</span>
+<span class="nc" id="L672">    }</span>
+
+    /**
+     * Returns the number of milliseconds to wait, based on the connection state, before attempting to send data. When
+     * disconnected, this respects the reconnect backoff time. When connecting or connected, this handles slow/stalled
+     * connections.
+     *
+     * @param node The node to check
+     * @param now The current timestamp
+     * @return The number of milliseconds to wait.
+     */
+    @Override
+    public long connectionDelay(Node node, long now) {
+<span class="nc" id="L685">        return connectionStates.connectionDelay(node.idString(), now);</span>
+    }
+
+    // Return the remaining throttling delay in milliseconds if throttling is in progress. Return 0, otherwise.
+    // This is for testing.
+    public long throttleDelayMs(Node node, long now) {
+<span class="nc" id="L691">        return connectionStates.throttleDelayMs(node.idString(), now);</span>
+    }
+
+    /**
+     * Return the poll delay in milliseconds based on both connection and throttle delay.
+     * @param node the connection to check
+     * @param now the current time in ms
+     */
+    @Override
+    public long pollDelayMs(Node node, long now) {
+<span class="fc" id="L701">        return connectionStates.pollDelayMs(node.idString(), now);</span>
+    }
+
+    /**
+     * Check if the connection of the node has failed, based on the connection state. Such connection failure are
+     * usually transient and can be resumed in the next {@link #ready(org.apache.kafka.common.Node, long)} }
+     * call, but there are cases where transient failures needs to be caught and re-acted upon.
+     *
+     * @param node the node to check
+     * @return true iff the connection has failed and the node is disconnected
+     */
+    @Override
+    public boolean connectionFailed(Node node) {
+<span class="fc" id="L714">        return connectionStates.isDisconnected(node.idString());</span>
+    }
+
+    /**
+     * Check if authentication to this node has failed, based on the connection state. Authentication failures are
+     * propagated without any retries.
+     *
+     * @param node the node to check
+     * @return an AuthenticationException iff authentication has failed, null otherwise
+     */
+    @Override
+    public AuthenticationException authenticationException(Node node) {
+<span class="fc" id="L726">        return connectionStates.authenticationException(node.idString());</span>
+    }
+
+    /**
+     * Check if the node with the given id is ready to send more requests.
+     *
+     * @param node The node
+     * @param now The current time in ms
+     * @return true if the node is ready
+     */
+    @Override
+    public boolean isReady(Node node, long now) {
+        // if we need to update our metadata now declare all requests unready to make metadata requests first
+        // priority
+<span class="pc bpc" id="L740" title="1 of 4 branches missed.">        return !metadataUpdater.isUpdateDue(now) &amp;&amp; canSendRequest(node.idString(), now);</span>
+    }
+
+    /**
+     * Are we connected and ready and able to send more requests to the given connection?
+     *
+     * @param node The node
+     * @param now the current timestamp
+     */
+    private boolean canSendRequest(String node, long now) {
+<span class="pc bpc" id="L750" title="3 of 4 branches missed.">        return connectionStates.isReady(node, now) &amp;&amp; selector.isChannelReady(node) &amp;&amp;</span>
+<span class="pc bnc" id="L751" title="All 2 branches missed.">            inFlightRequests.canSendMore(node);</span>
+    }
+
+    /**
+     * Queue up the given request for sending. Requests can only be sent out to ready nodes.
+     * @param request The request
+     * @param now The current timestamp
+     */
+    @Override
+    public void send(ClientRequest request, long now) {
+<span class="nc" id="L761">        doSend(request, false, now);</span>
+<span class="nc" id="L762">    }</span>
+
+    // package-private for testing
+    void sendInternalMetadataRequest(MetadataRequest.Builder builder, String nodeConnectionId, long now) {
+<span class="nc" id="L766">        ClientRequest clientRequest = newClientRequest(nodeConnectionId, builder, now, true);</span>
+<span class="nc" id="L767">        doSend(clientRequest, true, now);</span>
+<span class="nc" id="L768">    }</span>
+
+    private void doSend(ClientRequest clientRequest, boolean isInternalRequest, long now) {
+<span class="nc" id="L771">        ensureActive();</span>
+<span class="nc" id="L772">        String nodeId = clientRequest.destination();</span>
+<span class="nc bnc" id="L773" title="All 2 branches missed.">        if (!isInternalRequest) {</span>
+            // If this request came from outside the NetworkClient, validate
+            // that we can send data.  If the request is internal, we trust
+            // that internal code has done this validation.  Validation
+            // will be slightly different for some internal requests (for
+            // example, ApiVersionsRequests can be sent prior to being in
+            // READY state.)
+<span class="nc bnc" id="L780" title="All 2 branches missed.">            if (!canSendRequest(nodeId, now))</span>
+<span class="nc" id="L781">                throw new IllegalStateException(&quot;Attempt to send a request to node &quot; + nodeId + &quot; which is not ready.&quot;);</span>
+        }
+<span class="nc" id="L783">        AbstractRequest.Builder&lt;?&gt; builder = clientRequest.requestBuilder();</span>
+        try {
+<span class="nc" id="L785">            NodeApiVersions versionInfo = apiVersions.get(nodeId);</span>
+            short version;
+            // Note: if versionInfo is null, we have no server version information. This would be
+            // the case when sending the initial ApiVersionRequest which fetches the version
+            // information itself.  It is also the case when discoverBrokerVersions is set to false.
+<span class="nc bnc" id="L790" title="All 2 branches missed.">            if (versionInfo == null) {</span>
+<span class="nc" id="L791">                version = builder.latestAllowedVersion();</span>
+<span class="nc bnc" id="L792" title="All 4 branches missed.">                if (discoverBrokerVersions &amp;&amp; log.isTraceEnabled())</span>
+<span class="nc" id="L793">                    log.trace(&quot;No version information found when sending {} with correlation id {} to node {}. &quot; +</span>
+<span class="nc" id="L794">                        &quot;Assuming version {}.&quot;, clientRequest.apiKey(), clientRequest.correlationId(), nodeId, version);</span>
+            } else {
+<span class="nc" id="L796">                version = versionInfo.latestUsableVersion(clientRequest.apiKey(), builder.oldestAllowedVersion(),</span>
+<span class="nc" id="L797">                    builder.latestAllowedVersion());</span>
+            }
+            // The call to build may also throw UnsupportedVersionException, if there are essential
+            // fields that cannot be represented in the chosen version.
+<span class="nc" id="L801">            doSend(clientRequest, isInternalRequest, now, builder.build(version));</span>
+<span class="nc" id="L802">        } catch (UnsupportedVersionException unsupportedVersionException) {</span>
+            // If the version is not supported, skip sending the request over the wire.
+            // Instead, simply add it to the local queue of aborted requests.
+<span class="nc" id="L805">            log.debug(&quot;Version mismatch when attempting to send {} with correlation id {} to {}&quot;, builder,</span>
+<span class="nc" id="L806">                    clientRequest.correlationId(), clientRequest.destination(), unsupportedVersionException);</span>
+<span class="nc" id="L807">            ClientResponse clientResponse = new ClientResponse(clientRequest.makeHeader(builder.latestAllowedVersion()),</span>
+<span class="nc" id="L808">                    clientRequest.callback(), clientRequest.destination(), now, now,</span>
+                    false, unsupportedVersionException, null, null);
+
+<span class="nc bnc" id="L811" title="All 2 branches missed.">            if (!isInternalRequest)</span>
+<span class="nc" id="L812">                abortedSends.add(clientResponse);</span>
+<span class="nc bnc" id="L813" title="All 2 branches missed.">            else if (clientRequest.apiKey() == ApiKeys.METADATA)</span>
+<span class="nc" id="L814">                metadataUpdater.handleFailedRequest(now, Optional.of(unsupportedVersionException));</span>
+<span class="nc" id="L815">        }</span>
+<span class="nc" id="L816">    }</span>
+
+    private void doSend(ClientRequest clientRequest, boolean isInternalRequest, long now, AbstractRequest request) {
+<span class="nc" id="L819">        String destination = clientRequest.destination();</span>
+<span class="nc" id="L820">        RequestHeader header = clientRequest.makeHeader(request.version());</span>
+<span class="nc bnc" id="L821" title="All 2 branches missed.">        if (log.isDebugEnabled()) {</span>
+<span class="nc" id="L822">            log.debug(&quot;Sending {} request with header {} and timeout {} to node {}: {}&quot;,</span>
+<span class="nc" id="L823">                clientRequest.apiKey(), header, clientRequest.requestTimeoutMs(), destination, request);</span>
+        }
+<span class="nc" id="L825">        Send send = request.toSend(header);</span>
+<span class="nc" id="L826">        InFlightRequest inFlightRequest = new InFlightRequest(</span>
+                clientRequest,
+                header,
+                isInternalRequest,
+                request,
+                send,
+                now);
+<span class="nc" id="L833">        this.inFlightRequests.add(inFlightRequest);</span>
+<span class="nc" id="L834">        selector.send(new NetworkSend(clientRequest.destination(), send));</span>
+<span class="nc" id="L835">    }</span>
+
+    /**
+     * Do actual reads and writes to sockets.
+     *
+     * @param timeout The maximum amount of time to wait (in ms) for responses if there are none immediately,
+     *                must be non-negative. The actual timeout will be the minimum of timeout, request timeout and
+     *                metadata timeout
+     * @param now The current time in milliseconds
+     * @return The list of responses received
+     */
+    @Override
+    public List&lt;ClientResponse&gt; poll(long timeout, long now) {
+<span class="fc" id="L848">        ensureActive();</span>
+
+<span class="pc bpc" id="L850" title="1 of 2 branches missed.">        if (!abortedSends.isEmpty()) {</span>
+            // If there are aborted sends because of unsupported version exceptions or disconnects,
+            // handle them immediately without waiting for Selector#poll.
+<span class="nc" id="L853">            List&lt;ClientResponse&gt; responses = new ArrayList&lt;&gt;();</span>
+<span class="nc" id="L854">            handleAbortedSends(responses);</span>
+<span class="nc" id="L855">            completeResponses(responses);</span>
+<span class="nc" id="L856">            return responses;</span>
+        }
+
+<span class="fc" id="L859">        long metadataTimeout = metadataUpdater.maybeUpdate(now);</span>
+        try {
+<span class="fc" id="L861">            this.selector.poll(Utils.min(timeout, metadataTimeout, defaultRequestTimeoutMs));</span>
+<span class="nc" id="L862">        } catch (IOException e) {</span>
+<span class="nc" id="L863">            log.error(&quot;Unexpected error during I/O&quot;, e);</span>
+<span class="fc" id="L864">        }</span>
+
+        // process completed actions
+<span class="fc" id="L867">        long updatedNow = this.time.milliseconds();</span>
+<span class="fc" id="L868">        List&lt;ClientResponse&gt; responses = new ArrayList&lt;&gt;();</span>
+<span class="fc" id="L869">        handleCompletedSends(responses, updatedNow);</span>
+<span class="fc" id="L870">        handleCompletedReceives(responses, updatedNow);</span>
+<span class="fc" id="L871">        handleDisconnections(responses, updatedNow);</span>
+<span class="fc" id="L872">        handleConnections();</span>
+<span class="fc" id="L873">        handleInitiateApiVersionRequests(updatedNow);</span>
+<span class="fc" id="L874">        handleTimedOutConnections(responses, updatedNow);</span>
+<span class="fc" id="L875">        handleTimedOutRequests(responses, updatedNow);</span>
+<span class="fc" id="L876">        completeResponses(responses);</span>
+
+<span class="fc" id="L878">        return responses;</span>
+    }
+
+    private void completeResponses(List&lt;ClientResponse&gt; responses) {
+<span class="pc bpc" id="L882" title="1 of 2 branches missed.">        for (ClientResponse response : responses) {</span>
+            try {
+<span class="nc" id="L884">                response.onComplete();</span>
+<span class="nc" id="L885">            } catch (Exception e) {</span>
+<span class="nc" id="L886">                log.error(&quot;Uncaught error in request completion:&quot;, e);</span>
+<span class="nc" id="L887">            }</span>
+<span class="nc" id="L888">        }</span>
+<span class="fc" id="L889">    }</span>
+
+    /**
+     * Get the number of in-flight requests
+     */
+    @Override
+    public int inFlightRequestCount() {
+<span class="fc" id="L896">        return this.inFlightRequests.count();</span>
+    }
+
+    @Override
+    public boolean hasInFlightRequests() {
+<span class="nc bnc" id="L901" title="All 2 branches missed.">        return !this.inFlightRequests.isEmpty();</span>
+    }
+
+    /**
+     * Get the number of in-flight requests for a given node
+     */
+    @Override
+    public int inFlightRequestCount(String node) {
+<span class="nc" id="L909">        return this.inFlightRequests.count(node);</span>
+    }
+
+    @Override
+    public boolean hasInFlightRequests(String node) {
+<span class="nc bnc" id="L914" title="All 2 branches missed.">        return !this.inFlightRequests.isEmpty(node);</span>
+    }
+
+    @Override
+    public boolean hasReadyNodes(long now) {
+<span class="nc" id="L919">        return connectionStates.hasReadyNodes(now);</span>
+    }
+
+    /**
+     * Interrupt the client if it is blocked waiting on I/O.
+     */
+    @Override
+    public void wakeup() {
+<span class="fc" id="L927">        this.selector.wakeup();</span>
+<span class="fc" id="L928">    }</span>
+
+    @Override
+    public void initiateClose() {
+<span class="nc bnc" id="L932" title="All 2 branches missed.">        if (state.compareAndSet(State.ACTIVE, State.CLOSING)) {</span>
+<span class="nc" id="L933">            wakeup();</span>
+        }
+<span class="nc" id="L935">    }</span>
+
+    @Override
+    public boolean active() {
+<span class="pc bpc" id="L939" title="1 of 2 branches missed.">        return state.get() == State.ACTIVE;</span>
+    }
+
+    private void ensureActive() {
+<span class="pc bpc" id="L943" title="1 of 2 branches missed.">        if (!active())</span>
+<span class="nc" id="L944">            throw new DisconnectException(&quot;NetworkClient is no longer active, state is &quot; + state);</span>
+<span class="fc" id="L945">    }</span>
+
+    /**
+     * Close the network client
+     */
+    @Override
+    public void close() {
+<span class="fc" id="L952">        state.compareAndSet(State.ACTIVE, State.CLOSING);</span>
+<span class="pc bpc" id="L953" title="1 of 2 branches missed.">        if (state.compareAndSet(State.CLOSING, State.CLOSED)) {</span>
+<span class="fc" id="L954">            this.selector.close();</span>
+<span class="fc" id="L955">            this.metadataUpdater.close();</span>
+        } else {
+<span class="nc" id="L957">            log.warn(&quot;Attempting to close NetworkClient that has already been closed.&quot;);</span>
+        }
+<span class="fc" id="L959">    }</span>
+
+    /**
+     * Choose the node with the fewest outstanding requests which is at least eligible for connection. This method will
+     * prefer a node with an existing connection, but will potentially choose a node for which we don't yet have a
+     * connection if all existing connections are in use. If no connection exists, this method will prefer a node
+     * with least recent connection attempts. This method will never choose a node for which there is no
+     * existing connection and from which we have disconnected within the reconnect backoff period, or an active
+     * connection which is being throttled.
+     *
+     * @return The node with the fewest in-flight requests.
+     */
+    @Override
+    public Node leastLoadedNode(long now) {
+<span class="fc" id="L973">        List&lt;Node&gt; nodes = this.metadataUpdater.fetchNodes();</span>
+<span class="pc bpc" id="L974" title="1 of 2 branches missed.">        if (nodes.isEmpty())</span>
+<span class="nc" id="L975">            throw new IllegalStateException(&quot;There are no nodes in the Kafka cluster&quot;);</span>
+<span class="fc" id="L976">        LeastLoadedNodeAlgorithm algo = this.leastLoadedNodeAlgorithm;</span>
+<span class="pc bpc" id="L977" title="1 of 2 branches missed.">        if (algo == null) {</span>
+<span class="nc" id="L978">            throw new IllegalStateException(&quot;leastLoadedNodeAlgorithm cannot be null&quot;);</span>
+        }
+
+<span class="pc bpc" id="L981" title="1 of 2 branches missed.">        if (this.metadataUpdater.isUpdateClusterMetadataDue(now)) {</span>
+            //update cluster metadata due, resolve bootstrap server and randomly pick up
+            //one node from the resolved node set as least loaded node
+<span class="nc" id="L984">            List&lt;InetSocketAddress&gt; addresses = ClientUtils.parseAndValidateAddresses(</span>
+                this.bootstrapServers);
+<span class="nc" id="L986">            List&lt;Node&gt; newNodes = new ArrayList&lt;&gt;();</span>
+
+<span class="nc" id="L988">            int nodeId = -1;</span>
+<span class="nc bnc" id="L989" title="All 2 branches missed.">            for (InetSocketAddress address : addresses) {</span>
+<span class="nc" id="L990">                newNodes.add(new Node(nodeId--, address.getHostString(), address.getPort()));</span>
+<span class="nc" id="L991">            }</span>
+
+<span class="nc bnc" id="L993" title="All 2 branches missed.">            if (newNodes.size() == 0) {</span>
+<span class="nc" id="L994">                return null;</span>
+            }
+            
+<span class="nc" id="L997">            int offset = this.randOffset.nextInt(newNodes.size());</span>
+<span class="nc" id="L998">            Node node = newNodes.get(offset);</span>
+<span class="nc" id="L999">            log.trace(&quot;Resolved bootstrap server again, randomly picked node {} as least loaded node from the resolved node set&quot;, node);</span>
+
+<span class="nc" id="L1001">            return node;</span>
+        }
+
+<span class="pc bpc" id="L1004" title="4 of 5 branches missed.">        switch (algo) {</span>
+            case VANILLA:
+<span class="fc" id="L1006">                return vanillaLeastLoadedNode(now, nodes);</span>
+            case AT_LEAST_THREE:
+<span class="nc" id="L1008">                return atLeastThreeLeastLoadedNode(now, nodes);</span>
+            case RANDOM:
+<span class="nc" id="L1010">                return randomLeastLoadedNode(now, nodes);</span>
+            case RANDOM_BETWEEN_5_TO_15:
+<span class="nc" id="L1012">                return haskinsLeastLoadedNode(now, nodes);</span>
+            default:
+<span class="nc" id="L1014">                throw new IllegalStateException(&quot;unhandled selection algorithm &quot; + algo);</span>
+        }
+    }
+
+    private Node vanillaLeastLoadedNode(long now, List&lt;Node&gt; nodes) {
+<span class="fc" id="L1019">        int inflight = Integer.MAX_VALUE;</span>
+
+<span class="fc" id="L1021">        Node foundConnecting = null;</span>
+<span class="fc" id="L1022">        Node foundCanConnect = null;</span>
+<span class="fc" id="L1023">        Node foundReady = null;</span>
+
+<span class="fc" id="L1025">        int offset = this.randOffset.nextInt(nodes.size());</span>
+<span class="fc bfc" id="L1026" title="All 2 branches covered.">        for (int i = 0; i &lt; nodes.size(); i++) {</span>
+<span class="fc" id="L1027">            int idx = (offset + i) % nodes.size();</span>
+<span class="fc" id="L1028">            Node node = nodes.get(idx);</span>
+<span class="pc bpc" id="L1029" title="1 of 2 branches missed.">            if (canSendRequest(node.idString(), now)) {</span>
+<span class="nc" id="L1030">                int currInflight = this.inFlightRequests.count(node.idString());</span>
+<span class="nc bnc" id="L1031" title="All 2 branches missed.">                if (currInflight == 0) {</span>
+                    // if we find an established connection with no in-flight requests we can stop right away
+<span class="nc" id="L1033">                    log.trace(&quot;Found least loaded node {} connected with no in-flight requests&quot;, node);</span>
+<span class="nc" id="L1034">                    return node;</span>
+<span class="nc bnc" id="L1035" title="All 2 branches missed.">                } else if (currInflight &lt; inflight) {</span>
+                    // otherwise if this is the best we have found so far, record that
+<span class="nc" id="L1037">                    inflight = currInflight;</span>
+<span class="nc" id="L1038">                    foundReady = node;</span>
+                }
+<span class="pc bfc" id="L1040" title="All 2 branches covered.">            } else if (connectionStates.isPreparingConnection(node.idString())) {</span>
+<span class="fc" id="L1041">                foundConnecting = node;</span>
+<span class="fc bfc" id="L1042" title="All 2 branches covered.">            } else if (canConnect(node, now)) {</span>
+<span class="pc bpc" id="L1043" title="1 of 2 branches missed.">                if (foundCanConnect == null ||</span>
+<span class="nc" id="L1044">                    this.connectionStates.lastConnectAttemptMs(foundCanConnect.idString()) &gt;</span>
+<span class="nc bnc" id="L1045" title="All 2 branches missed.">                        this.connectionStates.lastConnectAttemptMs(node.idString())) {</span>
+<span class="fc" id="L1046">                    foundCanConnect = node;</span>
+                }
+            } else {
+<span class="fc" id="L1049">                log.trace(&quot;Removing node {} from least loaded node selection since it is neither ready &quot; +</span>
+                    &quot;for sending or connecting&quot;, node);
+            }
+        }
+
+        // We prefer established connections if possible. Otherwise, we will wait for connections
+        // which are being established before connecting to new nodes.
+<span class="pc bpc" id="L1056" title="1 of 2 branches missed.">        if (foundReady != null) {</span>
+<span class="nc" id="L1057">            log.trace(&quot;Found least loaded node {} with {} inflight requests&quot;, foundReady, inflight);</span>
+<span class="nc" id="L1058">            return foundReady;</span>
+<span class="fc bfc" id="L1059" title="All 2 branches covered.">        } else if (foundConnecting != null) {</span>
+<span class="fc" id="L1060">            log.trace(&quot;Found least loaded connecting node {}&quot;, foundConnecting);</span>
+<span class="fc" id="L1061">            return foundConnecting;</span>
+<span class="fc bfc" id="L1062" title="All 2 branches covered.">        } else if (foundCanConnect != null) {</span>
+<span class="fc" id="L1063">            log.trace(&quot;Found least loaded node {} with no active connection&quot;, foundCanConnect);</span>
+<span class="fc" id="L1064">            return foundCanConnect;</span>
+        } else {
+<span class="fc" id="L1066">            log.trace(&quot;Least loaded node selection failed to find an available node&quot;);</span>
+<span class="fc" id="L1067">            return null;</span>
+        }
+    }
+
+    //visible for testing
+<span class="nc" id="L1072">    static enum NodeState {</span>
+<span class="nc" id="L1073">        HAS_CAPACITY, CONNECTING, CONNECTABLE</span>
+    }
+
+    /**
+     * candidate nodes for least loaded node.
+     * comparison is implemented such that WORST candidate is the least value,
+     * because {@link PriorityQueue} is implemented such that poll() returns the
+     * least element (and we want poll() to pop out the worst candidate)
+     */
+    //visible for testing
+    static class CandidateNode implements Comparable&lt;CandidateNode&gt; {
+        final Node node;
+        final NodeState state;
+        final int weight;
+
+<span class="nc" id="L1088">        public CandidateNode(Node node, NodeState state, int weight) {</span>
+<span class="nc" id="L1089">            this.node = node;</span>
+<span class="nc" id="L1090">            this.state = state;</span>
+<span class="nc" id="L1091">            this.weight = weight;</span>
+<span class="nc" id="L1092">        }</span>
+
+        @Override
+        public int compareTo(CandidateNode o) {
+<span class="nc" id="L1096">            int byState = o.state.compareTo(state);</span>
+<span class="nc bnc" id="L1097" title="All 2 branches missed.">            if (byState != 0) {</span>
+<span class="nc" id="L1098">                return byState;</span>
+            }
+<span class="nc" id="L1100">            return o.weight - weight;</span>
+        }
+    }
+
+    private Node atLeastThreeLeastLoadedNode(long now, List&lt;Node&gt; nodes) {
+
+<span class="nc" id="L1106">        PriorityQueue&lt;CandidateNode&gt; pool = new PriorityQueue&lt;&gt;(4);</span>
+
+        //scan over nodes starting at a random location to compensate for our early loop
+        //termination clause
+<span class="nc" id="L1110">        int offset = this.randOffset.nextInt(nodes.size());</span>
+<span class="nc bnc" id="L1111" title="All 2 branches missed.">        for (int i = 0; i &lt; nodes.size(); i++) {</span>
+<span class="nc" id="L1112">            int idx = (offset + i) % nodes.size();</span>
+<span class="nc" id="L1113">            Node node = nodes.get(idx);</span>
+<span class="nc" id="L1114">            String id = node.idString();</span>
+<span class="nc bnc" id="L1115" title="All 2 branches missed.">            if (canSendRequest(node.idString(), now)) {</span>
+<span class="nc" id="L1116">                int currInflight = this.inFlightRequests.count(node.idString());</span>
+<span class="nc" id="L1117">                pool.add(new CandidateNode(node, NodeState.HAS_CAPACITY, currInflight));</span>
+<span class="nc bnc" id="L1118" title="All 2 branches missed.">            } else if (connectionStates.isPreparingConnection(node.idString())) {</span>
+<span class="nc" id="L1119">                pool.add(new CandidateNode(node, NodeState.CONNECTING, 0));</span>
+<span class="nc bnc" id="L1120" title="All 2 branches missed.">            } else if (canConnect(node, now)) {</span>
+<span class="nc" id="L1121">                pool.add(new CandidateNode(node, NodeState.CONNECTABLE, 0));</span>
+            } else {
+<span class="nc" id="L1123">                log.trace(&quot;Removing node {} from least loaded node selection since it is neither ready &quot; +</span>
+                    &quot;for sending or connecting&quot;, node);
+<span class="nc" id="L1125">                continue;</span>
+            }
+
+<span class="nc bnc" id="L1128" title="All 2 branches missed.">            if (pool.size() &gt;= 3) {</span>
+<span class="nc bnc" id="L1129" title="All 2 branches missed.">                if (pool.size() &gt; 3) {</span>
+<span class="nc" id="L1130">                    pool.poll(); //remove &quot;worst&quot; node leaving 3</span>
+                }
+<span class="nc" id="L1132">                CandidateNode worstCandidate = pool.peek();</span>
+<span class="nc bnc" id="L1133" title="All 4 branches missed.">                if (NodeState.HAS_CAPACITY.equals(worstCandidate.state) &amp;&amp; worstCandidate.weight == 0) {</span>
+                    //early loop termination - we have 3 candidates with live sockets and 0 in-flight
+<span class="nc" id="L1135">                    break;</span>
+                }
+            }
+        }
+
+<span class="nc bnc" id="L1140" title="All 2 branches missed.">        if (pool.isEmpty()) {</span>
+<span class="nc" id="L1141">            log.trace(&quot;Least loaded node selection failed to find an available node (empty pool)&quot;);</span>
+<span class="nc" id="L1142">            return null;</span>
+        }
+
+<span class="nc" id="L1145">        int chosen = randOffset.nextInt(pool.size());</span>
+<span class="nc" id="L1146">        CandidateNode[] finalists = pool.toArray(new CandidateNode[0]);</span>
+<span class="nc" id="L1147">        Node chosenNode = finalists[chosen].node;</span>
+<span class="nc" id="L1148">        log.trace(&quot;Least loaded node selected {} out of a pool of {}&quot;, chosenNode.idString(), pool.size());</span>
+<span class="nc" id="L1149">        return chosenNode;</span>
+    }
+
+    private Node randomLeastLoadedNode(long now, List&lt;Node&gt; nodes) {
+<span class="nc" id="L1153">        int offset = this.randOffset.nextInt(nodes.size());</span>
+<span class="nc bnc" id="L1154" title="All 2 branches missed.">        for (int i = 0; i &lt; nodes.size(); i++) {</span>
+<span class="nc" id="L1155">            int idx = (offset + i) % nodes.size();</span>
+<span class="nc" id="L1156">            Node node = nodes.get(idx);</span>
+<span class="nc bnc" id="L1157" title="All 2 branches missed.">            if (canSendRequest(node.idString(), now)) {</span>
+<span class="nc" id="L1158">                log.trace(&quot;Found random least loaded node {} connected with spare capacity&quot;, node);</span>
+<span class="nc" id="L1159">                return node;</span>
+<span class="nc bnc" id="L1160" title="All 2 branches missed.">            } else if (connectionStates.isPreparingConnection(node.idString())) {</span>
+<span class="nc" id="L1161">                log.trace(&quot;Found random least loaded connecting node {}&quot;, node);</span>
+<span class="nc" id="L1162">                return node;</span>
+<span class="nc bnc" id="L1163" title="All 2 branches missed.">            } else if (canConnect(node, now)) {</span>
+<span class="nc" id="L1164">                log.trace(&quot;Found random least loaded connecting node {} with no active connection&quot;, node);</span>
+<span class="nc" id="L1165">                return node;</span>
+            } else {
+<span class="nc" id="L1167">                log.trace(&quot;Removing node {} from least loaded node selection since it is neither ready &quot; +</span>
+                    &quot;for sending or connecting&quot;, node);
+            }
+        }
+<span class="nc" id="L1171">        log.trace(&quot;Least loaded node random selection failed to find an available node&quot;);</span>
+<span class="nc" id="L1172">        return null;</span>
+    }
+
+    private Node haskinsLeastLoadedNode(long now, List&lt;Node&gt; nodes) {
+
+<span class="nc" id="L1177">        PriorityQueue&lt;CandidateNode&gt; pool = new PriorityQueue&lt;&gt;(16);</span>
+
+        //scan over nodes starting at a random location to compensate for our early loop
+        //termination clause
+<span class="nc" id="L1181">        int offset = this.randOffset.nextInt(nodes.size());</span>
+<span class="nc bnc" id="L1182" title="All 2 branches missed.">        for (int i = 0; i &lt; nodes.size(); i++) {</span>
+<span class="nc" id="L1183">            int idx = (offset + i) % nodes.size();</span>
+<span class="nc" id="L1184">            Node node = nodes.get(idx);</span>
+<span class="nc" id="L1185">            String id = node.idString();</span>
+<span class="nc bnc" id="L1186" title="All 2 branches missed.">            if (canSendRequest(node.idString(), now)) {</span>
+<span class="nc" id="L1187">                int currInflight = this.inFlightRequests.count(node.idString());</span>
+<span class="nc" id="L1188">                pool.add(new CandidateNode(node, NodeState.HAS_CAPACITY, currInflight));</span>
+<span class="nc bnc" id="L1189" title="All 2 branches missed.">            } else if (connectionStates.isPreparingConnection(node.idString())) {</span>
+<span class="nc" id="L1190">                pool.add(new CandidateNode(node, NodeState.CONNECTING, 0));</span>
+<span class="nc bnc" id="L1191" title="All 2 branches missed.">            } else if (canConnect(node, now)) {</span>
+<span class="nc" id="L1192">                pool.add(new CandidateNode(node, NodeState.CONNECTABLE, 0));</span>
+            } else {
+<span class="nc" id="L1194">                log.trace(&quot;Removing node {} from least loaded node selection since it is neither ready &quot; +</span>
+                    &quot;for sending or connecting&quot;, node);
+<span class="nc" id="L1196">                continue;</span>
+            }
+
+<span class="nc bnc" id="L1199" title="All 2 branches missed.">            if (pool.size() &gt;= 15) {</span>
+<span class="nc bnc" id="L1200" title="All 2 branches missed.">                if (pool.size() &gt; 15) {</span>
+<span class="nc" id="L1201">                    pool.poll(); //remove &quot;worst&quot; node leaving 15</span>
+                }
+<span class="nc" id="L1203">                CandidateNode worstCandidate = pool.peek();</span>
+<span class="nc bnc" id="L1204" title="All 4 branches missed.">                if (NodeState.HAS_CAPACITY.equals(worstCandidate.state) &amp;&amp; worstCandidate.weight == 0) {</span>
+                    //early loop termination - we have 15 candidates with live sockets and 0 in-flight
+<span class="nc" id="L1206">                    break;</span>
+                }
+            }
+        }
+
+<span class="nc bnc" id="L1211" title="All 2 branches missed.">        if (pool.isEmpty()) {</span>
+<span class="nc" id="L1212">            log.trace(&quot;Least loaded node selection failed to find an available node (empty pool)&quot;);</span>
+<span class="nc" id="L1213">            return null;</span>
+        }
+
+<span class="nc" id="L1216">        CandidateNode[] finalists = pool.toArray(new CandidateNode[0]);</span>
+<span class="nc" id="L1217">        int numCandidates = finalists.length;</span>
+        int chosen;
+<span class="nc bnc" id="L1219" title="All 2 branches missed.">        if (numCandidates &gt;= 7) {</span>
+            //ignore the top 5
+<span class="nc" id="L1221">            chosen = 5 + randOffset.nextInt(numCandidates - 5);</span>
+        } else {
+            //dont have enough candidates to ignore anything
+<span class="nc" id="L1224">            chosen = randOffset.nextInt(numCandidates);</span>
+        }
+<span class="nc" id="L1226">        Node chosenNode = finalists[chosen].node;</span>
+<span class="nc" id="L1227">        log.trace(&quot;Least loaded node selected {} out of a pool of {}&quot;, chosenNode.idString(), pool.size());</span>
+<span class="nc" id="L1228">        return chosenNode;</span>
+    }
+
+    public static AbstractResponse parseResponse(ByteBuffer responseBuffer, RequestHeader requestHeader) {
+        try {
+<span class="fc" id="L1233">            return AbstractResponse.parseResponse(responseBuffer, requestHeader);</span>
+<span class="nc" id="L1234">        } catch (BufferUnderflowException e) {</span>
+<span class="nc" id="L1235">            throw new SchemaException(&quot;Buffer underflow while parsing response for request with header &quot; + requestHeader, e);</span>
+<span class="nc" id="L1236">        } catch (CorrelationIdMismatchException e) {</span>
+<span class="nc bnc" id="L1237" title="All 2 branches missed.">            if (SaslClientAuthenticator.isReserved(requestHeader.correlationId())</span>
+<span class="nc bnc" id="L1238" title="All 2 branches missed.">                &amp;&amp; !SaslClientAuthenticator.isReserved(e.responseCorrelationId()))</span>
+<span class="nc" id="L1239">                throw new SchemaException(&quot;The response is unrelated to Sasl request since its correlation id is &quot;</span>
+<span class="nc" id="L1240">                    + e.responseCorrelationId() + &quot; and the reserved range for Sasl request is [ &quot;</span>
+                    + SaslClientAuthenticator.MIN_RESERVED_CORRELATION_ID + &quot;,&quot;
+                    + SaslClientAuthenticator.MAX_RESERVED_CORRELATION_ID + &quot;]&quot;);
+            else {
+<span class="nc" id="L1244">                throw e;</span>
+            }
+        }
+    }
+
+    /**
+     * Post process disconnection of a node
+     *
+     * @param responses The list of responses to update
+     * @param nodeId Id of the node to be disconnected
+     * @param now The current time
+     * @param disconnectState The state of the disconnected channel
+     */
+    private void processDisconnection(List&lt;ClientResponse&gt; responses,
+                                      String nodeId,
+                                      long now,
+                                      ChannelState disconnectState) {
+<span class="fc" id="L1261">        connectionStates.disconnected(nodeId, now);</span>
+<span class="fc" id="L1262">        apiVersions.remove(nodeId);</span>
+<span class="fc" id="L1263">        nodesNeedingApiVersionsFetch.remove(nodeId);</span>
+<span class="pc bpc" id="L1264" title="3 of 4 branches missed.">        switch (disconnectState.state()) {</span>
+            case AUTHENTICATION_FAILED:
+<span class="fc" id="L1266">                AuthenticationException exception = disconnectState.exception();</span>
+<span class="fc" id="L1267">                connectionStates.authenticationFailed(nodeId, now, exception);</span>
+<span class="fc" id="L1268">                log.error(&quot;Connection to node {} ({}) failed authentication due to: {}&quot;, nodeId,</span>
+<span class="fc" id="L1269">                    disconnectState.remoteAddress(), exception.getMessage());</span>
+<span class="fc" id="L1270">                break;</span>
+            case AUTHENTICATE:
+<span class="nc" id="L1272">                log.warn(&quot;Connection to node {} ({}) terminated during authentication. This may happen &quot; +</span>
+                    &quot;due to any of the following reasons: (1) Authentication failed due to invalid &quot; +
+                    &quot;credentials with brokers older than 1.0.0, (2) Firewall blocking Kafka TLS &quot; +
+                    &quot;traffic (eg it may only allow HTTPS traffic), (3) Transient network issue.&quot;,
+<span class="nc" id="L1276">                    nodeId, disconnectState.remoteAddress());</span>
+<span class="nc" id="L1277">                break;</span>
+            case NOT_CONNECTED:
+<span class="nc" id="L1279">                log.warn(&quot;Connection to node {} ({}) could not be established. Broker may not be available.&quot;, nodeId, disconnectState.remoteAddress());</span>
+<span class="nc" id="L1280">                break;</span>
+            default:
+                break; // Disconnections in other states are logged at debug level in Selector
+        }
+
+<span class="fc" id="L1285">        cancelInFlightRequests(nodeId, now, responses);</span>
+<span class="fc" id="L1286">        metadataUpdater.handleServerDisconnect(now, nodeId, Optional.ofNullable(disconnectState.exception()));</span>
+<span class="fc" id="L1287">    }</span>
+
+    /**
+     * Iterate over all the inflight requests and expire any requests that have exceeded the configured requestTimeout.
+     * The connection to the node associated with the request will be terminated and will be treated as a disconnection.
+     *
+     * @param responses The list of responses to update
+     * @param now The current time
+     */
+    private void handleTimedOutRequests(List&lt;ClientResponse&gt; responses, long now) {
+<span class="fc" id="L1297">        List&lt;String&gt; nodeIds = this.inFlightRequests.nodesWithTimedOutRequests(now);</span>
+<span class="pc bpc" id="L1298" title="1 of 2 branches missed.">        for (String nodeId : nodeIds) {</span>
+            // close connection to the node
+<span class="nc" id="L1300">            this.selector.close(nodeId);</span>
+<span class="nc" id="L1301">            log.debug(&quot;Disconnecting from node {} due to request timeout.&quot;, nodeId);</span>
+<span class="nc" id="L1302">            processDisconnection(responses, nodeId, now, ChannelState.LOCAL_CLOSE);</span>
+<span class="nc" id="L1303">        }</span>
+<span class="fc" id="L1304">    }</span>
+
+    private void handleAbortedSends(List&lt;ClientResponse&gt; responses) {
+<span class="nc" id="L1307">        responses.addAll(abortedSends);</span>
+<span class="nc" id="L1308">        abortedSends.clear();</span>
+<span class="nc" id="L1309">    }</span>
+
+    /**
+     * Handle socket channel connection timeout. The timeout will hit iff a connection
+     * stays at the ConnectionState.CONNECTING state longer than the timeout value,
+     * as indicated by ClusterConnectionStates.NodeConnectionState.
+     *
+     * @param responses The list of responses to update
+     * @param now The current time
+     */
+    private void handleTimedOutConnections(List&lt;ClientResponse&gt; responses, long now) {
+<span class="fc" id="L1320">        List&lt;String&gt; nodes = connectionStates.nodesWithConnectionSetupTimeout(now);</span>
+<span class="pc bpc" id="L1321" title="1 of 2 branches missed.">        for (String nodeId : nodes) {</span>
+<span class="nc" id="L1322">            this.selector.close(nodeId);</span>
+<span class="nc" id="L1323">            log.debug(</span>
+                &quot;Disconnecting from node {} due to socket connection setup timeout. &quot; +
+                &quot;The timeout value is {} ms.&quot;,
+                nodeId,
+<span class="nc" id="L1327">                connectionStates.connectionSetupTimeoutMs(nodeId));</span>
+<span class="nc" id="L1328">            processDisconnection(responses, nodeId, now, ChannelState.LOCAL_CLOSE);</span>
+<span class="nc" id="L1329">        }</span>
+<span class="fc" id="L1330">    }</span>
+
+    /**
+     * Handle any completed request send. In particular if no response is expected consider the request complete.
+     *
+     * @param responses The list of responses to update
+     * @param now The current time
+     */
+    private void handleCompletedSends(List&lt;ClientResponse&gt; responses, long now) {
+        // if no response is expected then when the send is completed, return it
+<span class="pc bpc" id="L1340" title="1 of 2 branches missed.">        for (NetworkSend send : this.selector.completedSends()) {</span>
+<span class="nc" id="L1341">            InFlightRequest request = this.inFlightRequests.lastSent(send.destinationId());</span>
+<span class="nc bnc" id="L1342" title="All 2 branches missed.">            if (!request.expectResponse) {</span>
+<span class="nc" id="L1343">                this.inFlightRequests.completeLastSent(send.destinationId());</span>
+<span class="nc" id="L1344">                responses.add(request.completed(null, now));</span>
+            }
+<span class="nc" id="L1346">        }</span>
+<span class="fc" id="L1347">    }</span>
+
+    /**
+     * If a response from a node includes a non-zero throttle delay and client-side throttling has been enabled for
+     * the connection to the node, throttle the connection for the specified delay.
+     *
+     * @param response the response
+     * @param apiVersion the API version of the response
+     * @param nodeId the id of the node
+     * @param now The current time
+     */
+    private void maybeThrottle(AbstractResponse response, short apiVersion, String nodeId, long now) {
+<span class="nc" id="L1359">        int throttleTimeMs = response.throttleTimeMs();</span>
+<span class="nc bnc" id="L1360" title="All 4 branches missed.">        if (throttleTimeMs &gt; 0 &amp;&amp; response.shouldClientThrottle(apiVersion)) {</span>
+<span class="nc" id="L1361">            connectionStates.throttle(nodeId, now + throttleTimeMs);</span>
+<span class="nc" id="L1362">            log.trace(&quot;Connection to node {} is throttled for {} ms until timestamp {}&quot;, nodeId, throttleTimeMs,</span>
+<span class="nc" id="L1363">                      now + throttleTimeMs);</span>
+        }
+<span class="nc" id="L1365">    }</span>
+
+    /**
+     * Handle any completed receives and update the response list with the responses received.
+     *
+     * @param responses The list of responses to update
+     * @param now The current time
+     */
+    private void handleCompletedReceives(List&lt;ClientResponse&gt; responses, long now) {
+<span class="pc bpc" id="L1374" title="1 of 2 branches missed.">        for (NetworkReceive receive : this.selector.completedReceives()) {</span>
+<span class="nc" id="L1375">            String source = receive.source();</span>
+<span class="nc" id="L1376">            InFlightRequest req = inFlightRequests.completeNext(source);</span>
+
+<span class="nc" id="L1378">            AbstractResponse response = parseResponse(receive.payload(), req.header);</span>
+<span class="nc bnc" id="L1379" title="All 2 branches missed.">            if (throttleTimeSensor != null)</span>
+<span class="nc" id="L1380">                throttleTimeSensor.record(response.throttleTimeMs(), now);</span>
+
+<span class="nc bnc" id="L1382" title="All 2 branches missed.">            if (log.isDebugEnabled()) {</span>
+<span class="nc" id="L1383">                log.debug(&quot;Received {} response from node {} for request with header {}: {}&quot;,</span>
+<span class="nc" id="L1384">                    req.header.apiKey(), req.destination, req.header, response);</span>
+            }
+
+            // If the received response includes a throttle delay, throttle the connection.
+<span class="nc" id="L1388">            maybeThrottle(response, req.header.apiVersion(), req.destination, now);</span>
+<span class="nc bnc" id="L1389" title="All 4 branches missed.">            if (req.isInternalRequest &amp;&amp; response instanceof MetadataResponse)</span>
+<span class="nc" id="L1390">                metadataUpdater.handleSuccessfulResponse(req.header, now, (MetadataResponse) response, req.destination);</span>
+<span class="nc bnc" id="L1391" title="All 4 branches missed.">            else if (req.isInternalRequest &amp;&amp; response instanceof ApiVersionsResponse)</span>
+<span class="nc" id="L1392">                handleApiVersionsResponse(responses, req, now, (ApiVersionsResponse) response);</span>
+            else
+<span class="nc" id="L1394">                responses.add(req.completed(response, now));</span>
+<span class="nc" id="L1395">        }</span>
+<span class="fc" id="L1396">    }</span>
+
+    private void handleApiVersionsResponse(List&lt;ClientResponse&gt; responses,
+                                           InFlightRequest req, long now, ApiVersionsResponse apiVersionsResponse) {
+<span class="nc" id="L1400">        final String node = req.destination;</span>
+<span class="nc bnc" id="L1401" title="All 2 branches missed.">        if (apiVersionsResponse.data().errorCode() != Errors.NONE.code()) {</span>
+<span class="nc bnc" id="L1402" title="All 4 branches missed.">            if (req.request.version() == 0 || apiVersionsResponse.data().errorCode() != Errors.UNSUPPORTED_VERSION.code()) {</span>
+<span class="nc" id="L1403">                log.warn(&quot;Received error {} from node {} when making an ApiVersionsRequest with correlation id {}. Disconnecting.&quot;,</span>
+<span class="nc" id="L1404">                        Errors.forCode(apiVersionsResponse.data().errorCode()), node, req.header.correlationId());</span>
+<span class="nc" id="L1405">                this.selector.close(node);</span>
+<span class="nc" id="L1406">                processDisconnection(responses, node, now, ChannelState.LOCAL_CLOSE);</span>
+            } else {
+                // Starting from Apache Kafka 2.4, ApiKeys field is populated with the supported versions of
+                // the ApiVersionsRequest when an UNSUPPORTED_VERSION error is returned.
+                // If not provided, the client falls back to version 0.
+<span class="nc" id="L1411">                short maxApiVersion = 0;</span>
+<span class="nc bnc" id="L1412" title="All 2 branches missed.">                if (apiVersionsResponse.data().apiKeys().size() &gt; 0) {</span>
+<span class="nc" id="L1413">                    ApiVersion apiVersion = apiVersionsResponse.data().apiKeys().find(ApiKeys.API_VERSIONS.id);</span>
+<span class="nc bnc" id="L1414" title="All 2 branches missed.">                    if (apiVersion != null) {</span>
+<span class="nc" id="L1415">                        maxApiVersion = apiVersion.maxVersion();</span>
+                    }
+                }
+<span class="nc" id="L1418">                nodesNeedingApiVersionsFetch.put(node, new ApiVersionsRequest.Builder(maxApiVersion, this.clientSoftwareNameAndCommit));</span>
+            }
+<span class="nc" id="L1420">            return;</span>
+        }
+<span class="nc" id="L1422">        NodeApiVersions nodeVersionInfo = new NodeApiVersions(apiVersionsResponse.data().apiKeys());</span>
+<span class="nc" id="L1423">        apiVersions.update(node, nodeVersionInfo);</span>
+<span class="nc" id="L1424">        this.connectionStates.ready(node);</span>
+<span class="nc" id="L1425">        log.debug(&quot;Node {} has finalized features epoch: {}, finalized features: {}, supported features: {}, API versions: {}.&quot;,</span>
+<span class="nc" id="L1426">                node, apiVersionsResponse.data().finalizedFeaturesEpoch(), apiVersionsResponse.data().finalizedFeatures(),</span>
+<span class="nc" id="L1427">                apiVersionsResponse.data().supportedFeatures(), nodeVersionInfo);</span>
+<span class="nc" id="L1428">    }</span>
+
+    /**
+     * Handle any disconnected connections
+     *
+     * @param responses The list of responses that completed with the disconnection
+     * @param now The current time
+     */
+    private void handleDisconnections(List&lt;ClientResponse&gt; responses, long now) {
+<span class="fc bfc" id="L1437" title="All 2 branches covered.">        for (Map.Entry&lt;String, ChannelState&gt; entry : this.selector.disconnected().entrySet()) {</span>
+<span class="fc" id="L1438">            String node = entry.getKey();</span>
+<span class="fc" id="L1439">            log.debug(&quot;Node {} disconnected.&quot;, node);</span>
+<span class="fc" id="L1440">            processDisconnection(responses, node, now, entry.getValue());</span>
+<span class="fc" id="L1441">        }</span>
+<span class="fc" id="L1442">    }</span>
+
+    /**
+     * Record any newly completed connections
+     */
+    private void handleConnections() {
+<span class="fc bfc" id="L1448" title="All 2 branches covered.">        for (String node : this.selector.connected()) {</span>
+            // We are now connected.  Note that we might not still be able to send requests. For instance,
+            // if SSL is enabled, the SSL handshake happens after the connection is established.
+            // Therefore, it is still necessary to check isChannelReady before attempting to send on this
+            // connection.
+<span class="pc bpc" id="L1453" title="1 of 2 branches missed.">            if (discoverBrokerVersions) {</span>
+<span class="fc" id="L1454">                this.connectionStates.checkingApiVersions(node);</span>
+<span class="fc" id="L1455">                nodesNeedingApiVersionsFetch.put(node, new ApiVersionsRequest.Builder(this.clientSoftwareNameAndCommit));</span>
+<span class="fc" id="L1456">                log.debug(&quot;Completed connection to node {}. Fetching API versions.&quot;, node);</span>
+            } else {
+<span class="nc" id="L1458">                this.connectionStates.ready(node);</span>
+<span class="nc" id="L1459">                log.debug(&quot;Completed connection to node {}. Ready.&quot;, node);</span>
+            }
+<span class="fc" id="L1461">        }</span>
+<span class="fc" id="L1462">    }</span>
+
+    private void handleInitiateApiVersionRequests(long now) {
+<span class="fc" id="L1465">        Iterator&lt;Map.Entry&lt;String, ApiVersionsRequest.Builder&gt;&gt; iter = nodesNeedingApiVersionsFetch.entrySet().iterator();</span>
+<span class="fc bfc" id="L1466" title="All 2 branches covered.">        while (iter.hasNext()) {</span>
+<span class="fc" id="L1467">            Map.Entry&lt;String, ApiVersionsRequest.Builder&gt; entry = iter.next();</span>
+<span class="fc" id="L1468">            String node = entry.getKey();</span>
+<span class="pc bpc" id="L1469" title="3 of 4 branches missed.">            if (selector.isChannelReady(node) &amp;&amp; inFlightRequests.canSendMore(node)) {</span>
+<span class="nc" id="L1470">                log.debug(&quot;Initiating API versions fetch from node {}.&quot;, node);</span>
+<span class="nc" id="L1471">                ApiVersionsRequest.Builder apiVersionRequestBuilder = entry.getValue();</span>
+<span class="nc" id="L1472">                ClientRequest clientRequest = newClientRequest(node, apiVersionRequestBuilder, now, true);</span>
+<span class="nc" id="L1473">                doSend(clientRequest, true, now);</span>
+<span class="nc" id="L1474">                iter.remove();</span>
+            }
+<span class="fc" id="L1476">        }</span>
+<span class="fc" id="L1477">    }</span>
+
+    /**
+     * Initiate a connection to the given node
+     * @param node the node to connect to
+     * @param now current time in epoch milliseconds
+     */
+    private void initiateConnect(Node node, long now) {
+<span class="fc" id="L1485">        String nodeConnectionId = node.idString();</span>
+        try {
+<span class="fc" id="L1487">            connectionStates.connecting(nodeConnectionId, now, node.host());</span>
+<span class="fc" id="L1488">            InetAddress address = connectionStates.currentAddress(nodeConnectionId);</span>
+<span class="fc" id="L1489">            log.debug(&quot;Initiating connection to node {} using address {}&quot;, node, address);</span>
+<span class="fc" id="L1490">            selector.connect(nodeConnectionId,</span>
+<span class="fc" id="L1491">                    new InetSocketAddress(address, node.port()),</span>
+                    this.socketSendBuffer,
+                    this.socketReceiveBuffer);
+<span class="nc" id="L1494">        } catch (IOException e) {</span>
+<span class="nc" id="L1495">            log.warn(&quot;Error connecting to node {}&quot;, node, e);</span>
+            // Attempt failed, we'll try again after the backoff
+<span class="nc" id="L1497">            connectionStates.disconnected(nodeConnectionId, now);</span>
+            // Notify metadata updater of the connection failure
+<span class="nc" id="L1499">            metadataUpdater.handleServerDisconnect(now, nodeConnectionId, Optional.empty());</span>
+<span class="fc" id="L1500">        }</span>
+<span class="fc" id="L1501">    }</span>
+
+    class DefaultMetadataUpdater implements MetadataUpdater {
+
+        /* the current cluster metadata */
+        private final Metadata metadata;
+
+        // Defined if there is a request in progress, null otherwise
+        private InProgressData inProgress;
+
+<span class="fc" id="L1511">        DefaultMetadataUpdater(Metadata metadata) {</span>
+<span class="fc" id="L1512">            this.metadata = metadata;</span>
+<span class="fc" id="L1513">            this.inProgress = null;</span>
+<span class="fc" id="L1514">        }</span>
+
+        @Override
+        public List&lt;Node&gt; fetchNodes() {
+<span class="fc" id="L1518">            return metadata.fetch().nodes();</span>
+        }
+
+        @Override
+        public boolean isUpdateDue(long now) {
+<span class="pc bpc" id="L1523" title="2 of 4 branches missed.">            return !hasFetchInProgress() &amp;&amp; this.metadata.timeToNextUpdate(now) == 0;</span>
+        }
+
+        @Override
+        public boolean isUpdateClusterMetadataDue(long now) {
+<span class="fc" id="L1528">            return this.metadata.shouldUpdateClusterMetadataFromBootstrap(now);</span>
+        }
+
+        private boolean hasFetchInProgress() {
+<span class="pc bpc" id="L1532" title="1 of 2 branches missed.">            return inProgress != null;</span>
+        }
+
+        @Override
+        public long maybeUpdate(long now) {
+            // should we update our metadata?
+<span class="fc" id="L1538">            long timeToNextMetadataUpdate = metadata.timeToNextUpdate(now);</span>
+<span class="pc bpc" id="L1539" title="1 of 2 branches missed.">            long waitForMetadataFetch = hasFetchInProgress() ? defaultRequestTimeoutMs : 0;</span>
+
+<span class="fc" id="L1541">            long metadataTimeout = Math.max(timeToNextMetadataUpdate, waitForMetadataFetch);</span>
+<span class="fc bfc" id="L1542" title="All 2 branches covered.">            if (metadataTimeout &gt; 0) {</span>
+<span class="fc" id="L1543">                return metadataTimeout;</span>
+            }
+
+            // Beware that the behavior of this method and the computation of timeouts for poll() are
+            // highly dependent on the behavior of leastLoadedNode.
+<span class="fc" id="L1548">            Node node = leastLoadedNode(now);</span>
+<span class="pc bpc" id="L1549" title="1 of 2 branches missed.">            if (node == null) {</span>
+<span class="nc" id="L1550">                log.debug(&quot;Give up sending metadata request since no node is available&quot;);</span>
+<span class="nc" id="L1551">                return reconnectBackoffMs;</span>
+            }
+
+<span class="fc" id="L1554">            return maybeUpdate(now, node);</span>
+        }
+
+        @Override
+        public void handleServerDisconnect(long now, String destinationId, Optional&lt;AuthenticationException&gt; maybeFatalException) {
+<span class="fc" id="L1559">            Cluster cluster = metadata.fetch();</span>
+            // 'processDisconnection' generates warnings for misconfigured bootstrap server configuration
+            // resulting in 'Connection Refused' and misconfigured security resulting in authentication failures.
+            // The warning below handles the case where a connection to a broker was established, but was disconnected
+            // before metadata could be obtained.
+<span class="pc bpc" id="L1564" title="1 of 2 branches missed.">            if (cluster.isBootstrapConfigured()) {</span>
+<span class="fc" id="L1565">                int nodeId = Integer.parseInt(destinationId);</span>
+<span class="fc" id="L1566">                Node node = cluster.nodeById(nodeId);</span>
+<span class="pc bpc" id="L1567" title="1 of 2 branches missed.">                if (node != null)</span>
+<span class="fc" id="L1568">                    log.warn(&quot;Bootstrap broker {} disconnected&quot;, node);</span>
+            }
+
+            // If we have a disconnect while an update is due, we treat it as a failed update
+            // so that we can backoff properly
+<span class="pc bpc" id="L1573" title="1 of 2 branches missed.">            if (isUpdateDue(now))</span>
+<span class="fc" id="L1574">                handleFailedRequest(now, Optional.empty());</span>
+
+<span class="fc" id="L1576">            maybeFatalException.ifPresent(metadata::fatalError);</span>
+
+            // The disconnect may be the result of stale metadata, so request an update
+<span class="fc" id="L1579">            metadata.requestUpdate();</span>
+<span class="fc" id="L1580">        }</span>
+
+        @Override
+        public void handleFailedRequest(long now, Optional&lt;KafkaException&gt; maybeFatalException) {
+<span class="fc" id="L1584">            maybeFatalException.ifPresent(metadata::fatalError);</span>
+<span class="fc" id="L1585">            metadata.failedUpdate(now);</span>
+<span class="fc" id="L1586">            inProgress = null;</span>
+<span class="fc" id="L1587">        }</span>
+
+        @Override
+        public void handleSuccessfulResponse(RequestHeader requestHeader, long now, MetadataResponse response, String destination) {
+            // If any partition has leader with missing listeners, log up to ten of these partitions
+            // for diagnosing broker configuration issues.
+            // This could be a transient issue if listeners were added dynamically to brokers.
+<span class="nc" id="L1594">            List&lt;TopicPartition&gt; missingListenerPartitions = response.topicMetadata().stream().flatMap(topicMetadata -&gt;</span>
+<span class="nc" id="L1595">                topicMetadata.partitionMetadata().stream()</span>
+<span class="nc bnc" id="L1596" title="All 2 branches missed.">                    .filter(partitionMetadata -&gt; partitionMetadata.error == Errors.LISTENER_NOT_FOUND)</span>
+<span class="nc" id="L1597">                    .map(partitionMetadata -&gt; new TopicPartition(topicMetadata.topic(), partitionMetadata.partition())))</span>
+<span class="nc" id="L1598">                .collect(Collectors.toList());</span>
+<span class="nc bnc" id="L1599" title="All 2 branches missed.">            if (!missingListenerPartitions.isEmpty()) {</span>
+<span class="nc" id="L1600">                int count = missingListenerPartitions.size();</span>
+<span class="nc" id="L1601">                log.warn(&quot;{} partitions have leader brokers without a matching listener, including {}&quot;,</span>
+<span class="nc" id="L1602">                        count, missingListenerPartitions.subList(0, Math.min(10, count)));</span>
+            }
+
+            // Check if any topic's metadata failed to get updated
+<span class="nc" id="L1606">            Map&lt;String, Errors&gt; errors = response.errors();</span>
+<span class="nc bnc" id="L1607" title="All 2 branches missed.">            if (!errors.isEmpty()) {</span>
+<span class="nc" id="L1608">                log.warn(&quot;Error while fetching metadata with from source {} with correlation id {} : {}&quot;, destination,</span>
+<span class="nc" id="L1609">                    requestHeader.correlationId(), errors);</span>
+            }
+
+            // When talking to the startup phase of a broker, it is possible to receive an empty metadata set, which
+            // we should retry later.
+<span class="nc bnc" id="L1614" title="All 2 branches missed.">            if (response.brokers().isEmpty()) {</span>
+<span class="nc" id="L1615">                log.trace(&quot;Ignoring empty metadata response with correlation id {}.&quot;, requestHeader.correlationId());</span>
+<span class="nc" id="L1616">                this.metadata.failedUpdate(now);</span>
+            } else {
+<span class="nc" id="L1618">                log.trace(&quot;Updating cached metadata from source {} with {} brokers&quot;, destination, response.brokersById().size());</span>
+<span class="nc" id="L1619">                this.metadata.update(inProgress.requestVersion, response, inProgress.isPartialUpdate, now);</span>
+            }
+
+<span class="nc" id="L1622">            inProgress = null;</span>
+<span class="nc" id="L1623">        }</span>
+
+        @Override
+        public void close() {
+<span class="fc" id="L1627">            this.metadata.close();</span>
+<span class="fc" id="L1628">        }</span>
+
+        /**
+         * Return true if there's at least one connection establishment is currently underway
+         */
+        private boolean isAnyNodeConnecting() {
+<span class="fc bfc" id="L1634" title="All 2 branches covered.">            for (Node node : fetchNodes()) {</span>
+<span class="fc bfc" id="L1635" title="All 2 branches covered.">                if (connectionStates.isConnecting(node.idString())) {</span>
+<span class="fc" id="L1636">                    return true;</span>
+                }
+<span class="fc" id="L1638">            }</span>
+<span class="fc" id="L1639">            return false;</span>
+        }
+
+        /**
+         * Add a metadata request to the list of sends if we can make one
+         */
+        private long maybeUpdate(long now, Node node) {
+<span class="fc" id="L1646">            String nodeConnectionId = node.idString();</span>
+<span class="fc" id="L1647">            this.metadata.incrementNodesTriedSinceLastSuccessfulRefresh();</span>
+
+<span class="pc bpc" id="L1649" title="1 of 2 branches missed.">            if (canSendRequest(nodeConnectionId, now)) {</span>
+<span class="nc" id="L1650">                Metadata.MetadataRequestAndVersion requestAndVersion = metadata.newMetadataRequestAndVersion(now);</span>
+<span class="nc" id="L1651">                MetadataRequest.Builder metadataRequest = requestAndVersion.requestBuilder;</span>
+<span class="nc" id="L1652">                log.debug(&quot;Sending metadata request {} to node {}&quot;, metadataRequest, node);</span>
+<span class="nc" id="L1653">                sendInternalMetadataRequest(metadataRequest, nodeConnectionId, now);</span>
+<span class="nc" id="L1654">                inProgress = new InProgressData(requestAndVersion.requestVersion, requestAndVersion.isPartialUpdate);</span>
+<span class="nc" id="L1655">                return defaultRequestTimeoutMs;</span>
+            }
+
+            // If there's any connection establishment underway, wait until it completes. This prevents
+            // the client from unnecessarily connecting to additional nodes while a previous connection
+            // attempt has not been completed.
+<span class="fc bfc" id="L1661" title="All 2 branches covered.">            if (isAnyNodeConnecting()) {</span>
+                // Strictly the timeout we should return here is &quot;connect timeout&quot;, but as we don't
+                // have such application level configuration, using reconnect backoff instead.
+<span class="fc" id="L1664">                return reconnectBackoffMs;</span>
+            }
+
+<span class="fc bfc" id="L1667" title="All 2 branches covered.">            if (connectionStates.canConnect(nodeConnectionId, now)) {</span>
+                // We don't have a connection to this node right now, make one
+<span class="fc" id="L1669">                log.debug(&quot;Initialize connection to node {} for sending metadata request&quot;, node);</span>
+<span class="fc" id="L1670">                initiateConnect(node, now);</span>
+<span class="fc" id="L1671">                return reconnectBackoffMs;</span>
+            }
+
+            // connected, but can't send more OR connecting
+            // In either case, we just need to wait for a network event to let us know the selected
+            // connection might be usable again.
+<span class="fc" id="L1677">            return Long.MAX_VALUE;</span>
+        }
+
+        public class InProgressData {
+            public final int requestVersion;
+            public final boolean isPartialUpdate;
+
+<span class="nc" id="L1684">            private InProgressData(int requestVersion, boolean isPartialUpdate) {</span>
+<span class="nc" id="L1685">                this.requestVersion = requestVersion;</span>
+<span class="nc" id="L1686">                this.isPartialUpdate = isPartialUpdate;</span>
+<span class="nc" id="L1687">            }</span>
+        }
+
+    }
+
+    @Override
+    public ClientRequest newClientRequest(String nodeId,
+                                          AbstractRequest.Builder&lt;?&gt; requestBuilder,
+                                          long createdTimeMs,
+                                          boolean expectResponse) {
+<span class="nc" id="L1697">        return newClientRequest(nodeId, requestBuilder, createdTimeMs, expectResponse, defaultRequestTimeoutMs, null);</span>
+    }
+
+    // visible for testing
+    int nextCorrelationId() {
+<span class="pc bpc" id="L1702" title="1 of 2 branches missed.">        if (SaslClientAuthenticator.isReserved(correlation)) {</span>
+            // the numeric overflow is fine as negative values is acceptable
+<span class="nc" id="L1704">            correlation = SaslClientAuthenticator.MAX_RESERVED_CORRELATION_ID + 1;</span>
+        }
+<span class="fc" id="L1706">        return correlation++;</span>
+    }
+
+    @Override
+    public ClientRequest newClientRequest(String nodeId,
+                                          AbstractRequest.Builder&lt;?&gt; requestBuilder,
+                                          long createdTimeMs,
+                                          boolean expectResponse,
+                                          int requestTimeoutMs,
+                                          RequestCompletionHandler callback) {
+<span class="fc" id="L1716">        return new ClientRequest(nodeId, requestBuilder, nextCorrelationId(), clientId, createdTimeMs, expectResponse,</span>
+                requestTimeoutMs, callback);
+    }
+
+    public boolean discoverBrokerVersions() {
+<span class="nc" id="L1721">        return discoverBrokerVersions;</span>
+    }
+
+    static class InFlightRequest {
+        final RequestHeader header;
+        final String destination;
+        final RequestCompletionHandler callback;
+        final boolean expectResponse;
+        final AbstractRequest request;
+        final boolean isInternalRequest; // used to flag requests which are initiated internally by NetworkClient
+        final Send send;
+        final long sendTimeMs;
+        final long createdTimeMs;
+        final long requestTimeoutMs;
+
+        public InFlightRequest(ClientRequest clientRequest,
+                               RequestHeader header,
+                               boolean isInternalRequest,
+                               AbstractRequest request,
+                               Send send,
+                               long sendTimeMs) {
+<span class="nc" id="L1742">            this(header,</span>
+<span class="nc" id="L1743">                 clientRequest.requestTimeoutMs(),</span>
+<span class="nc" id="L1744">                 clientRequest.createdTimeMs(),</span>
+<span class="nc" id="L1745">                 clientRequest.destination(),</span>
+<span class="nc" id="L1746">                 clientRequest.callback(),</span>
+<span class="nc" id="L1747">                 clientRequest.expectResponse(),</span>
+                 isInternalRequest,
+                 request,
+                 send,
+                 sendTimeMs);
+<span class="nc" id="L1752">        }</span>
+
+        public InFlightRequest(RequestHeader header,
+                               int requestTimeoutMs,
+                               long createdTimeMs,
+                               String destination,
+                               RequestCompletionHandler callback,
+                               boolean expectResponse,
+                               boolean isInternalRequest,
+                               AbstractRequest request,
+                               Send send,
+<span class="nc" id="L1763">                               long sendTimeMs) {</span>
+<span class="nc" id="L1764">            this.header = header;</span>
+<span class="nc" id="L1765">            this.requestTimeoutMs = requestTimeoutMs;</span>
+<span class="nc" id="L1766">            this.createdTimeMs = createdTimeMs;</span>
+<span class="nc" id="L1767">            this.destination = destination;</span>
+<span class="nc" id="L1768">            this.callback = callback;</span>
+<span class="nc" id="L1769">            this.expectResponse = expectResponse;</span>
+<span class="nc" id="L1770">            this.isInternalRequest = isInternalRequest;</span>
+<span class="nc" id="L1771">            this.request = request;</span>
+<span class="nc" id="L1772">            this.send = send;</span>
+<span class="nc" id="L1773">            this.sendTimeMs = sendTimeMs;</span>
+<span class="nc" id="L1774">        }</span>
+
+        public ClientResponse completed(AbstractResponse response, long timeMs) {
+<span class="nc" id="L1777">            return new ClientResponse(header, callback, destination, createdTimeMs, timeMs,</span>
+                    false, null, null, response);
+        }
+
+        public ClientResponse disconnected(long timeMs, AuthenticationException authenticationException) {
+<span class="nc" id="L1782">            return new ClientResponse(header, callback, destination, createdTimeMs, timeMs,</span>
+                    true, null, authenticationException, null);
+        }
+
+        @Override
+        public String toString() {
+<span class="nc" id="L1788">            return &quot;InFlightRequest(header=&quot; + header +</span>
+                    &quot;, destination=&quot; + destination +
+                    &quot;, expectResponse=&quot; + expectResponse +
+                    &quot;, createdTimeMs=&quot; + createdTimeMs +
+                    &quot;, sendTimeMs=&quot; + sendTimeMs +
+                    &quot;, isInternalRequest=&quot; + isInternalRequest +
+                    &quot;, request=&quot; + request +
+                    &quot;, callback=&quot; + callback +
+                    &quot;, send=&quot; + send + &quot;)&quot;;
+        }
+    }
+
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

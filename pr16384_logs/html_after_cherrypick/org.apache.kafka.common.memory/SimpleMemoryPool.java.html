@@ -1,0 +1,141 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>SimpleMemoryPool.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common.memory</a> &gt; <span class="el_source">SimpleMemoryPool.java</span></div><h1>SimpleMemoryPool.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.common.memory;
+
+import java.nio.ByteBuffer;
+import java.util.concurrent.atomic.AtomicLong;
+
+import org.apache.kafka.common.metrics.Sensor;
+import org.apache.kafka.common.utils.Utils;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+
+/**
+ * a simple pool implementation. this implementation just provides a limit on the total outstanding memory.
+ * any buffer allocated must be release()ed always otherwise memory is not marked as reclaimed (and &quot;leak&quot;s)
+ */
+public class SimpleMemoryPool implements MemoryPool {
+<span class="fc" id="L33">    protected final Logger log = LoggerFactory.getLogger(getClass()); //subclass-friendly</span>
+
+    protected final long sizeBytes;
+    protected final boolean strict;
+    protected final AtomicLong availableMemory;
+    protected final int maxSingleAllocationSize;
+<span class="fc" id="L39">    protected final AtomicLong startOfNoMemPeriod = new AtomicLong(); //nanoseconds</span>
+    protected volatile Sensor oomTimeSensor;
+    protected volatile Sensor allocateSensor;
+
+<span class="fc" id="L43">    public SimpleMemoryPool(long sizeInBytes, int maxSingleAllocationBytes, boolean strict, Sensor oomPeriodSensor, Sensor allocateSensor) {</span>
+<span class="pc bpc" id="L44" title="3 of 6 branches missed.">        if (sizeInBytes &lt;= 0 || maxSingleAllocationBytes &lt;= 0 || maxSingleAllocationBytes &gt; sizeInBytes)</span>
+<span class="nc" id="L45">            throw new IllegalArgumentException(&quot;must provide a positive size and max single allocation size smaller than size.&quot;</span>
+                + &quot;provided &quot; + sizeInBytes + &quot; and &quot; + maxSingleAllocationBytes + &quot; respectively&quot;);
+<span class="fc" id="L47">        this.sizeBytes = sizeInBytes;</span>
+<span class="fc" id="L48">        this.strict = strict;</span>
+<span class="fc" id="L49">        this.availableMemory = new AtomicLong(sizeInBytes);</span>
+<span class="fc" id="L50">        this.maxSingleAllocationSize = maxSingleAllocationBytes;</span>
+<span class="fc" id="L51">        this.oomTimeSensor = oomPeriodSensor;</span>
+<span class="fc" id="L52">        this.allocateSensor = allocateSensor;</span>
+<span class="fc" id="L53">    }</span>
+
+    @Override
+    public ByteBuffer tryAllocate(int sizeBytes) {
+<span class="pc bpc" id="L57" title="1 of 2 branches missed.">        if (sizeBytes &lt; 1)</span>
+<span class="nc" id="L58">            throw new IllegalArgumentException(&quot;requested size &quot; + sizeBytes + &quot;&lt;=0&quot;);</span>
+<span class="pc bpc" id="L59" title="1 of 2 branches missed.">        if (sizeBytes &gt; maxSingleAllocationSize)</span>
+<span class="nc" id="L60">            throw new IllegalArgumentException(&quot;requested size &quot; + sizeBytes + &quot; is larger than maxSingleAllocationSize &quot; + maxSingleAllocationSize);</span>
+
+        long available;
+<span class="fc" id="L63">        boolean success = false;</span>
+        //in strict mode we will only allocate memory if we have at least the size required.
+        //in non-strict mode we will allocate memory if we have _any_ memory available (so available memory
+        //can dip into the negative and max allocated memory would be sizeBytes + maxSingleAllocationSize)
+<span class="pc bpc" id="L67" title="1 of 2 branches missed.">        long threshold = strict ? sizeBytes : 1;</span>
+<span class="fc bfc" id="L68" title="All 2 branches covered.">        while ((available = availableMemory.get()) &gt;= threshold) {</span>
+<span class="fc" id="L69">            success = availableMemory.compareAndSet(available, available - sizeBytes);</span>
+<span class="pc bpc" id="L70" title="1 of 2 branches missed.">            if (success)</span>
+<span class="fc" id="L71">                break;</span>
+        }
+
+<span class="fc bfc" id="L74" title="All 2 branches covered.">        if (success) {</span>
+<span class="fc" id="L75">            maybeRecordEndOfDrySpell();</span>
+        } else {
+<span class="pc bpc" id="L77" title="1 of 2 branches missed.">            if (oomTimeSensor != null) {</span>
+<span class="nc" id="L78">                startOfNoMemPeriod.compareAndSet(0, System.nanoTime());</span>
+            }
+<span class="fc" id="L80">            log.trace(&quot;refused to allocate buffer of size {}&quot;, sizeBytes);</span>
+<span class="fc" id="L81">            return null;</span>
+        }
+
+<span class="fc" id="L84">        ByteBuffer allocated = ByteBuffer.allocate(sizeBytes);</span>
+<span class="fc" id="L85">        bufferToBeReturned(allocated);</span>
+<span class="fc" id="L86">        return allocated;</span>
+    }
+
+    @Override
+    public void release(ByteBuffer previouslyAllocated) {
+<span class="pc bpc" id="L91" title="1 of 2 branches missed.">        if (previouslyAllocated == null)</span>
+<span class="nc" id="L92">            throw new IllegalArgumentException(&quot;provided null buffer&quot;);</span>
+
+<span class="fc" id="L94">        bufferToBeReleased(previouslyAllocated);</span>
+<span class="fc" id="L95">        availableMemory.addAndGet(previouslyAllocated.capacity());</span>
+<span class="fc" id="L96">        maybeRecordEndOfDrySpell();</span>
+<span class="fc" id="L97">    }</span>
+
+    @Override
+    public long size() {
+<span class="fc" id="L101">        return sizeBytes;</span>
+    }
+
+    @Override
+    public long availableMemory() {
+<span class="fc" id="L106">        return availableMemory.get();</span>
+    }
+
+    @Override
+    public boolean isOutOfMemory() {
+<span class="fc bfc" id="L111" title="All 2 branches covered.">        return availableMemory.get() &lt;= 0;</span>
+    }
+
+    //allows subclasses to do their own bookkeeping (and validation) _before_ memory is returned to client code.
+    protected void bufferToBeReturned(ByteBuffer justAllocated) {
+<span class="fc" id="L116">        this.allocateSensor.record(justAllocated.capacity());</span>
+<span class="fc" id="L117">        log.trace(&quot;allocated buffer of size {} &quot;, justAllocated.capacity());</span>
+<span class="fc" id="L118">    }</span>
+
+    //allows subclasses to do their own bookkeeping (and validation) _before_ memory is marked as reclaimed.
+    protected void bufferToBeReleased(ByteBuffer justReleased) {
+<span class="fc" id="L122">        log.trace(&quot;released buffer of size {}&quot;, justReleased.capacity());</span>
+<span class="fc" id="L123">    }</span>
+
+    @Override
+    public String toString() {
+<span class="nc" id="L127">        long allocated = sizeBytes - availableMemory.get();</span>
+<span class="nc" id="L128">        return &quot;SimpleMemoryPool{&quot; + Utils.formatBytes(allocated) + &quot;/&quot; + Utils.formatBytes(sizeBytes) + &quot; used}&quot;;</span>
+    }
+
+    protected void maybeRecordEndOfDrySpell() {
+<span class="pc bpc" id="L132" title="1 of 2 branches missed.">        if (oomTimeSensor != null) {</span>
+<span class="nc" id="L133">            long startOfDrySpell = startOfNoMemPeriod.getAndSet(0);</span>
+<span class="nc bnc" id="L134" title="All 2 branches missed.">            if (startOfDrySpell != 0) {</span>
+                //how long were we refusing allocation requests for
+<span class="nc" id="L136">                oomTimeSensor.record((System.nanoTime() - startOfDrySpell) / 1000000.0); //fractional (double) millis</span>
+            }
+        }
+<span class="fc" id="L139">    }</span>
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

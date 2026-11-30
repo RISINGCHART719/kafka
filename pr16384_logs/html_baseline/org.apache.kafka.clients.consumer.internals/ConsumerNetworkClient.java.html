@@ -1,0 +1,726 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>ConsumerNetworkClient.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.clients.consumer.internals</a> &gt; <span class="el_source">ConsumerNetworkClient.java</span></div><h1>ConsumerNetworkClient.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.clients.consumer.internals;
+
+import org.apache.kafka.clients.ClientRequest;
+import org.apache.kafka.clients.ClientResponse;
+import org.apache.kafka.clients.KafkaClient;
+import org.apache.kafka.clients.Metadata;
+import org.apache.kafka.clients.RequestCompletionHandler;
+import org.apache.kafka.common.Node;
+import org.apache.kafka.common.errors.AuthenticationException;
+import org.apache.kafka.common.errors.DisconnectException;
+import org.apache.kafka.common.errors.InterruptException;
+import org.apache.kafka.common.errors.TimeoutException;
+import org.apache.kafka.common.errors.WakeupException;
+import org.apache.kafka.common.requests.AbstractRequest;
+import org.apache.kafka.common.utils.LogContext;
+import org.apache.kafka.common.utils.Time;
+import org.apache.kafka.common.utils.Timer;
+import org.slf4j.Logger;
+
+import java.io.Closeable;
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.Iterator;
+import java.util.List;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.ReentrantLock;
+
+/**
+ * Higher level consumer access to the network layer with basic support for request futures. This class
+ * is thread-safe, but provides no synchronization for response callbacks. This guarantees that no locks
+ * are held when they are invoked.
+ */
+public class ConsumerNetworkClient implements Closeable {
+    private static final int MAX_POLL_TIMEOUT_MS = 5000;
+
+    // the mutable state of this class is protected by the object's monitor (excluding the wakeup
+    // flag and the request completion queue below).
+    private final Logger log;
+    private final KafkaClient client;
+<span class="nc" id="L61">    private final UnsentRequests unsent = new UnsentRequests();</span>
+    private final Metadata metadata;
+    private final Time time;
+    private final long retryBackoffMs;
+    private final int maxPollTimeoutMs;
+    private final int requestTimeoutMs;
+<span class="nc" id="L67">    private final AtomicBoolean wakeupDisabled = new AtomicBoolean();</span>
+
+    // We do not need high throughput, so use a fair lock to try to avoid starvation
+<span class="nc" id="L70">    private final ReentrantLock lock = new ReentrantLock(true);</span>
+
+    // when requests complete, they are transferred to this queue prior to invocation. The purpose
+    // is to avoid invoking them while holding this object's monitor which can open the door for deadlocks.
+<span class="nc" id="L74">    private final ConcurrentLinkedQueue&lt;RequestFutureCompletionHandler&gt; pendingCompletion = new ConcurrentLinkedQueue&lt;&gt;();</span>
+
+<span class="nc" id="L76">    private final ConcurrentLinkedQueue&lt;Node&gt; pendingDisconnects = new ConcurrentLinkedQueue&lt;&gt;();</span>
+
+    // this flag allows the client to be safely woken up without waiting on the lock above. It is
+    // atomic to avoid the need to acquire the lock above in order to enable it concurrently.
+<span class="nc" id="L80">    private final AtomicBoolean wakeup = new AtomicBoolean(false);</span>
+
+    public ConsumerNetworkClient(LogContext logContext,
+                                 KafkaClient client,
+                                 Metadata metadata,
+                                 Time time,
+                                 long retryBackoffMs,
+                                 int requestTimeoutMs,
+<span class="nc" id="L88">                                 int maxPollTimeoutMs) {</span>
+<span class="nc" id="L89">        this.log = logContext.logger(ConsumerNetworkClient.class);</span>
+<span class="nc" id="L90">        this.client = client;</span>
+<span class="nc" id="L91">        this.metadata = metadata;</span>
+<span class="nc" id="L92">        this.time = time;</span>
+<span class="nc" id="L93">        this.retryBackoffMs = retryBackoffMs;</span>
+<span class="nc" id="L94">        this.maxPollTimeoutMs = Math.min(maxPollTimeoutMs, MAX_POLL_TIMEOUT_MS);</span>
+<span class="nc" id="L95">        this.requestTimeoutMs = requestTimeoutMs;</span>
+<span class="nc" id="L96">    }</span>
+
+    public int defaultRequestTimeoutMs() {
+<span class="nc" id="L99">        return requestTimeoutMs;</span>
+    }
+
+    /**
+     * Send a request with the default timeout. See {@link #send(Node, AbstractRequest.Builder, int)}.
+     */
+    public RequestFuture&lt;ClientResponse&gt; send(Node node, AbstractRequest.Builder&lt;?&gt; requestBuilder) {
+<span class="nc" id="L106">        return send(node, requestBuilder, requestTimeoutMs);</span>
+    }
+
+    /**
+     * Send a new request. Note that the request is not actually transmitted on the
+     * network until one of the {@link #poll(Timer)} variants is invoked. At this
+     * point the request will either be transmitted successfully or will fail.
+     * Use the returned future to obtain the result of the send. Note that there is no
+     * need to check for disconnects explicitly on the {@link ClientResponse} object;
+     * instead, the future will be failed with a {@link DisconnectException}.
+     *
+     * @param node The destination of the request
+     * @param requestBuilder A builder for the request payload
+     * @param requestTimeoutMs Maximum time in milliseconds to await a response before disconnecting the socket and
+     *                         cancelling the request. The request may be cancelled sooner if the socket disconnects
+     *                         for any reason.
+     * @return A future which indicates the result of the send.
+     */
+    public RequestFuture&lt;ClientResponse&gt; send(Node node,
+                                              AbstractRequest.Builder&lt;?&gt; requestBuilder,
+                                              int requestTimeoutMs) {
+<span class="nc" id="L127">        long now = time.milliseconds();</span>
+<span class="nc" id="L128">        RequestFutureCompletionHandler completionHandler = new RequestFutureCompletionHandler();</span>
+<span class="nc" id="L129">        ClientRequest clientRequest = client.newClientRequest(node.idString(), requestBuilder, now, true,</span>
+            requestTimeoutMs, completionHandler);
+<span class="nc" id="L131">        unsent.put(node, clientRequest);</span>
+
+        // wakeup the client in case it is blocking in poll so that we can send the queued request
+<span class="nc" id="L134">        client.wakeup();</span>
+<span class="nc" id="L135">        return completionHandler.future;</span>
+    }
+
+    public Node leastLoadedNode() {
+<span class="nc" id="L139">        lock.lock();</span>
+        try {
+<span class="nc" id="L141">            return client.leastLoadedNode(time.milliseconds());</span>
+        } finally {
+<span class="nc" id="L143">            lock.unlock();</span>
+        }
+    }
+
+    public boolean hasReadyNodes(long now) {
+<span class="nc" id="L148">        lock.lock();</span>
+        try {
+<span class="nc" id="L150">            return client.hasReadyNodes(now);</span>
+        } finally {
+<span class="nc" id="L152">            lock.unlock();</span>
+        }
+    }
+
+    /**
+     * Block waiting on the metadata refresh with a timeout.
+     *
+     * @return true if update succeeded, false otherwise.
+     */
+    public boolean awaitMetadataUpdate(Timer timer) {
+<span class="nc" id="L162">        int version = this.metadata.requestUpdate();</span>
+        do {
+<span class="nc" id="L164">            poll(timer);</span>
+<span class="nc bnc" id="L165" title="All 4 branches missed.">        } while (this.metadata.updateVersion() == version &amp;&amp; timer.notExpired());</span>
+<span class="nc bnc" id="L166" title="All 2 branches missed.">        return this.metadata.updateVersion() &gt; version;</span>
+    }
+
+    /**
+     * Ensure our metadata is fresh (if an update is expected, this will block
+     * until it has completed).
+     */
+    boolean ensureFreshMetadata(Timer timer) {
+<span class="nc bnc" id="L174" title="All 4 branches missed.">        if (this.metadata.updateRequested() || this.metadata.timeToNextUpdate(timer.currentTimeMs()) == 0) {</span>
+<span class="nc" id="L175">            return awaitMetadataUpdate(timer);</span>
+        } else {
+            // the metadata is already fresh
+<span class="nc" id="L178">            return true;</span>
+        }
+    }
+
+    /**
+     * Wakeup an active poll. This will cause the polling thread to throw an exception either
+     * on the current poll if one is active, or the next poll.
+     */
+    public void wakeup() {
+        // wakeup should be safe without holding the client lock since it simply delegates to
+        // Selector's wakeup, which is thread-safe
+<span class="nc" id="L189">        log.debug(&quot;Received user wakeup&quot;);</span>
+<span class="nc" id="L190">        this.wakeup.set(true);</span>
+<span class="nc" id="L191">        this.client.wakeup();</span>
+<span class="nc" id="L192">    }</span>
+
+    /**
+     * Block indefinitely until the given request future has finished.
+     * @param future The request future to await.
+     * @throws WakeupException if {@link #wakeup()} is called from another thread
+     * @throws InterruptException if the calling thread is interrupted
+     */
+    public void poll(RequestFuture&lt;?&gt; future) {
+<span class="nc bnc" id="L201" title="All 2 branches missed.">        while (!future.isDone())</span>
+<span class="nc" id="L202">            poll(time.timer(Long.MAX_VALUE), future);</span>
+<span class="nc" id="L203">    }</span>
+
+    /**
+     * Block until the provided request future request has finished or the timeout has expired.
+     * @param future The request future to wait for
+     * @param timer Timer bounding how long this method can block
+     * @return true if the future is done, false otherwise
+     * @throws WakeupException if {@link #wakeup()} is called from another thread
+     * @throws InterruptException if the calling thread is interrupted
+     */
+    public boolean poll(RequestFuture&lt;?&gt; future, Timer timer) {
+        do {
+<span class="nc" id="L215">            poll(timer, future);</span>
+<span class="nc bnc" id="L216" title="All 4 branches missed.">        } while (!future.isDone() &amp;&amp; timer.notExpired());</span>
+<span class="nc" id="L217">        return future.isDone();</span>
+    }
+
+    /**
+     * Poll for any network IO.
+     * @param timer Timer bounding how long this method can block
+     * @throws WakeupException if {@link #wakeup()} is called from another thread
+     * @throws InterruptException if the calling thread is interrupted
+     */
+    public void poll(Timer timer) {
+<span class="nc" id="L227">        poll(timer, null);</span>
+<span class="nc" id="L228">    }</span>
+
+    /**
+     * Poll for any network IO.
+     * @param timer Timer bounding how long this method can block
+     * @param pollCondition Nullable blocking condition
+     */
+    public void poll(Timer timer, PollCondition pollCondition) {
+<span class="nc" id="L236">        poll(timer, pollCondition, false);</span>
+<span class="nc" id="L237">    }</span>
+
+    /**
+     * Poll for any network IO.
+     * @param timer Timer bounding how long this method can block
+     * @param pollCondition Nullable blocking condition
+     * @param disableWakeup If TRUE disable triggering wake-ups
+     */
+    public void poll(Timer timer, PollCondition pollCondition, boolean disableWakeup) {
+        // there may be handlers which need to be invoked if we woke up the previous call to poll
+<span class="nc" id="L247">        firePendingCompletedRequests();</span>
+
+<span class="nc" id="L249">        lock.lock();</span>
+        try {
+            // Handle async disconnects prior to attempting any sends
+<span class="nc" id="L252">            handlePendingDisconnects();</span>
+
+            // send all the requests we can send now
+<span class="nc" id="L255">            long pollDelayMs = trySend(timer.currentTimeMs());</span>
+
+            // check whether the poll is still needed by the caller. Note that if the expected completion
+            // condition becomes satisfied after the call to shouldBlock() (because of a fired completion
+            // handler), the client will be woken up.
+<span class="nc bnc" id="L260" title="All 6 branches missed.">            if (pendingCompletion.isEmpty() &amp;&amp; (pollCondition == null || pollCondition.shouldBlock())) {</span>
+                // if there are no requests in flight, do not block longer than the retry backoff
+<span class="nc" id="L262">                long pollTimeout = Math.min(timer.remainingMs(), pollDelayMs);</span>
+<span class="nc bnc" id="L263" title="All 2 branches missed.">                if (client.inFlightRequestCount() == 0)</span>
+<span class="nc" id="L264">                    pollTimeout = Math.min(pollTimeout, retryBackoffMs);</span>
+<span class="nc" id="L265">                client.poll(pollTimeout, timer.currentTimeMs());</span>
+<span class="nc" id="L266">            } else {</span>
+<span class="nc" id="L267">                client.poll(0, timer.currentTimeMs());</span>
+            }
+<span class="nc" id="L269">            timer.update();</span>
+
+            // handle any disconnects by failing the active requests. note that disconnects must
+            // be checked immediately following poll since any subsequent call to client.ready()
+            // will reset the disconnect status
+<span class="nc" id="L274">            checkDisconnects(timer.currentTimeMs());</span>
+<span class="nc bnc" id="L275" title="All 2 branches missed.">            if (!disableWakeup) {</span>
+                // trigger wakeups after checking for disconnects so that the callbacks will be ready
+                // to be fired on the next call to poll()
+<span class="nc" id="L278">                maybeTriggerWakeup();</span>
+            }
+            // throw InterruptException if this thread is interrupted
+<span class="nc" id="L281">            maybeThrowInterruptException();</span>
+
+            // try again to send requests since buffer space may have been
+            // cleared or a connect finished in the poll
+<span class="nc" id="L285">            trySend(timer.currentTimeMs());</span>
+
+            // fail requests that couldn't be sent if they have expired
+<span class="nc" id="L288">            failExpiredRequests(timer.currentTimeMs());</span>
+
+            // clean unsent requests collection to keep the map from growing indefinitely
+<span class="nc" id="L291">            unsent.clean();</span>
+        } finally {
+<span class="nc" id="L293">            lock.unlock();</span>
+        }
+
+        // called without the lock to avoid deadlock potential if handlers need to acquire locks
+<span class="nc" id="L297">        firePendingCompletedRequests();</span>
+
+<span class="nc" id="L299">        metadata.maybeThrowAnyException();</span>
+<span class="nc" id="L300">    }</span>
+
+    /**
+     * Poll for network IO and return immediately. This will not trigger wakeups.
+     */
+    public void pollNoWakeup() {
+<span class="nc" id="L306">        poll(time.timer(0), null, true);</span>
+<span class="nc" id="L307">    }</span>
+
+    /**
+     * Poll for network IO in best-effort only trying to transmit the ready-to-send request
+     * Do not check any pending requests or metadata errors so that no exception should ever
+     * be thrown, also no wakeups be triggered and no interrupted exception either.
+     */
+    public void transmitSends() {
+<span class="nc" id="L315">        Timer timer = time.timer(0);</span>
+
+        // do not try to handle any disconnects, prev request failures, metadata exception etc;
+        // just try once and return immediately
+<span class="nc" id="L319">        lock.lock();</span>
+        try {
+            // send all the requests we can send now
+<span class="nc" id="L322">            trySend(timer.currentTimeMs());</span>
+
+<span class="nc" id="L324">            client.poll(0, timer.currentTimeMs());</span>
+        } finally {
+<span class="nc" id="L326">            lock.unlock();</span>
+        }
+<span class="nc" id="L328">    }</span>
+
+    /**
+     * Block until all pending requests from the given node have finished.
+     * @param node The node to await requests from
+     * @param timer Timer bounding how long this method can block
+     * @return true If all requests finished, false if the timeout expired first
+     */
+    public boolean awaitPendingRequests(Node node, Timer timer) {
+<span class="nc bnc" id="L337" title="All 4 branches missed.">        while (hasPendingRequests(node) &amp;&amp; timer.notExpired()) {</span>
+<span class="nc" id="L338">            poll(timer);</span>
+        }
+<span class="nc bnc" id="L340" title="All 2 branches missed.">        return !hasPendingRequests(node);</span>
+    }
+
+    /**
+     * Get the count of pending requests to the given node. This includes both request that
+     * have been transmitted (i.e. in-flight requests) and those which are awaiting transmission.
+     * @param node The node in question
+     * @return The number of pending requests
+     */
+    public int pendingRequestCount(Node node) {
+<span class="nc" id="L350">        lock.lock();</span>
+        try {
+<span class="nc" id="L352">            return unsent.requestCount(node) + client.inFlightRequestCount(node.idString());</span>
+        } finally {
+<span class="nc" id="L354">            lock.unlock();</span>
+        }
+    }
+
+    /**
+     * Check whether there is pending request to the given node. This includes both request that
+     * have been transmitted (i.e. in-flight requests) and those which are awaiting transmission.
+     * @param node The node in question
+     * @return A boolean indicating whether there is pending request
+     */
+    public boolean hasPendingRequests(Node node) {
+<span class="nc bnc" id="L365" title="All 2 branches missed.">        if (unsent.hasRequests(node))</span>
+<span class="nc" id="L366">            return true;</span>
+<span class="nc" id="L367">        lock.lock();</span>
+        try {
+<span class="nc" id="L369">            return client.hasInFlightRequests(node.idString());</span>
+        } finally {
+<span class="nc" id="L371">            lock.unlock();</span>
+        }
+    }
+
+    /**
+     * Get the total count of pending requests from all nodes. This includes both requests that
+     * have been transmitted (i.e. in-flight requests) and those which are awaiting transmission.
+     * @return The total count of pending requests
+     */
+    public int pendingRequestCount() {
+<span class="nc" id="L381">        lock.lock();</span>
+        try {
+<span class="nc" id="L383">            return unsent.requestCount() + client.inFlightRequestCount();</span>
+        } finally {
+<span class="nc" id="L385">            lock.unlock();</span>
+        }
+    }
+
+    /**
+     * Check whether there is pending request. This includes both requests that
+     * have been transmitted (i.e. in-flight requests) and those which are awaiting transmission.
+     * @return A boolean indicating whether there is pending request
+     */
+    public boolean hasPendingRequests() {
+<span class="nc bnc" id="L395" title="All 2 branches missed.">        if (unsent.hasRequests())</span>
+<span class="nc" id="L396">            return true;</span>
+<span class="nc" id="L397">        lock.lock();</span>
+        try {
+<span class="nc" id="L399">            return client.hasInFlightRequests();</span>
+        } finally {
+<span class="nc" id="L401">            lock.unlock();</span>
+        }
+    }
+
+    private void firePendingCompletedRequests() {
+<span class="nc" id="L406">        boolean completedRequestsFired = false;</span>
+        for (;;) {
+<span class="nc" id="L408">            RequestFutureCompletionHandler completionHandler = pendingCompletion.poll();</span>
+<span class="nc bnc" id="L409" title="All 2 branches missed.">            if (completionHandler == null)</span>
+<span class="nc" id="L410">                break;</span>
+
+<span class="nc" id="L412">            completionHandler.fireCompletion();</span>
+<span class="nc" id="L413">            completedRequestsFired = true;</span>
+<span class="nc" id="L414">        }</span>
+
+        // wakeup the client in case it is blocking in poll for this future's completion
+<span class="nc bnc" id="L417" title="All 2 branches missed.">        if (completedRequestsFired)</span>
+<span class="nc" id="L418">            client.wakeup();</span>
+<span class="nc" id="L419">    }</span>
+
+    private void checkDisconnects(long now) {
+        // any disconnects affecting requests that have already been transmitted will be handled
+        // by NetworkClient, so we just need to check whether connections for any of the unsent
+        // requests have been disconnected; if they have, then we complete the corresponding future
+        // and set the disconnect flag in the ClientResponse
+<span class="nc bnc" id="L426" title="All 2 branches missed.">        for (Node node : unsent.nodes()) {</span>
+<span class="nc bnc" id="L427" title="All 2 branches missed.">            if (client.connectionFailed(node)) {</span>
+                // Remove entry before invoking request callback to avoid callbacks handling
+                // coordinator failures traversing the unsent list again.
+<span class="nc" id="L430">                Collection&lt;ClientRequest&gt; requests = unsent.remove(node);</span>
+<span class="nc bnc" id="L431" title="All 2 branches missed.">                for (ClientRequest request : requests) {</span>
+<span class="nc" id="L432">                    RequestFutureCompletionHandler handler = (RequestFutureCompletionHandler) request.callback();</span>
+<span class="nc" id="L433">                    AuthenticationException authenticationException = client.authenticationException(node);</span>
+<span class="nc" id="L434">                    handler.onComplete(new ClientResponse(request.makeHeader(request.requestBuilder().latestAllowedVersion()),</span>
+<span class="nc" id="L435">                            request.callback(), request.destination(), request.createdTimeMs(), now, true,</span>
+                            null, authenticationException, null));
+<span class="nc" id="L437">                }</span>
+            }
+<span class="nc" id="L439">        }</span>
+<span class="nc" id="L440">    }</span>
+
+    private void handlePendingDisconnects() {
+<span class="nc" id="L443">        lock.lock();</span>
+        try {
+            while (true) {
+<span class="nc" id="L446">                Node node = pendingDisconnects.poll();</span>
+<span class="nc bnc" id="L447" title="All 2 branches missed.">                if (node == null)</span>
+<span class="nc" id="L448">                    break;</span>
+
+<span class="nc" id="L450">                failUnsentRequests(node, DisconnectException.INSTANCE);</span>
+<span class="nc" id="L451">                client.disconnect(node.idString());</span>
+<span class="nc" id="L452">            }</span>
+        } finally {
+<span class="nc" id="L454">            lock.unlock();</span>
+        }
+<span class="nc" id="L456">    }</span>
+
+    public void disconnectAsync(Node node) {
+<span class="nc" id="L459">        pendingDisconnects.offer(node);</span>
+<span class="nc" id="L460">        client.wakeup();</span>
+<span class="nc" id="L461">    }</span>
+
+    private void failExpiredRequests(long now) {
+        // clear all expired unsent requests and fail their corresponding futures
+<span class="nc" id="L465">        Collection&lt;ClientRequest&gt; expiredRequests = unsent.removeExpiredRequests(now);</span>
+<span class="nc bnc" id="L466" title="All 2 branches missed.">        for (ClientRequest request : expiredRequests) {</span>
+<span class="nc" id="L467">            RequestFutureCompletionHandler handler = (RequestFutureCompletionHandler) request.callback();</span>
+<span class="nc" id="L468">            handler.onFailure(new TimeoutException(&quot;Failed to send request after &quot; + request.requestTimeoutMs() + &quot; ms.&quot;));</span>
+<span class="nc" id="L469">        }</span>
+<span class="nc" id="L470">    }</span>
+
+    private void failUnsentRequests(Node node, RuntimeException e) {
+        // clear unsent requests to node and fail their corresponding futures
+<span class="nc" id="L474">        lock.lock();</span>
+        try {
+<span class="nc" id="L476">            Collection&lt;ClientRequest&gt; unsentRequests = unsent.remove(node);</span>
+<span class="nc bnc" id="L477" title="All 2 branches missed.">            for (ClientRequest unsentRequest : unsentRequests) {</span>
+<span class="nc" id="L478">                RequestFutureCompletionHandler handler = (RequestFutureCompletionHandler) unsentRequest.callback();</span>
+<span class="nc" id="L479">                handler.onFailure(e);</span>
+<span class="nc" id="L480">            }</span>
+        } finally {
+<span class="nc" id="L482">            lock.unlock();</span>
+        }
+<span class="nc" id="L484">    }</span>
+
+    // Visible for testing
+    long trySend(long now) {
+<span class="nc" id="L488">        long pollDelayMs = maxPollTimeoutMs;</span>
+
+        // send any requests that can be sent now
+<span class="nc bnc" id="L491" title="All 2 branches missed.">        for (Node node : unsent.nodes()) {</span>
+<span class="nc" id="L492">            Iterator&lt;ClientRequest&gt; iterator = unsent.requestIterator(node);</span>
+<span class="nc bnc" id="L493" title="All 2 branches missed.">            if (iterator.hasNext())</span>
+<span class="nc" id="L494">                pollDelayMs = Math.min(pollDelayMs, client.pollDelayMs(node, now));</span>
+
+<span class="nc bnc" id="L496" title="All 2 branches missed.">            while (iterator.hasNext()) {</span>
+<span class="nc" id="L497">                ClientRequest request = iterator.next();</span>
+<span class="nc bnc" id="L498" title="All 2 branches missed.">                if (client.ready(node, now)) {</span>
+<span class="nc" id="L499">                    client.send(request, now);</span>
+<span class="nc" id="L500">                    iterator.remove();</span>
+                } else {
+                    // try next node when current node is not ready
+                    break;
+                }
+<span class="nc" id="L505">            }</span>
+<span class="nc" id="L506">        }</span>
+<span class="nc" id="L507">        return pollDelayMs;</span>
+    }
+
+    public void maybeTriggerWakeup() {
+<span class="nc bnc" id="L511" title="All 4 branches missed.">        if (!wakeupDisabled.get() &amp;&amp; wakeup.get()) {</span>
+<span class="nc" id="L512">            log.debug(&quot;Raising WakeupException in response to user wakeup&quot;);</span>
+<span class="nc" id="L513">            wakeup.set(false);</span>
+<span class="nc" id="L514">            throw new WakeupException();</span>
+        }
+<span class="nc" id="L516">    }</span>
+
+    private void maybeThrowInterruptException() {
+<span class="nc bnc" id="L519" title="All 2 branches missed.">        if (Thread.interrupted()) {</span>
+<span class="nc" id="L520">            throw new InterruptException(new InterruptedException());</span>
+        }
+<span class="nc" id="L522">    }</span>
+
+    public void disableWakeups() {
+<span class="nc" id="L525">        wakeupDisabled.set(true);</span>
+<span class="nc" id="L526">    }</span>
+
+    @Override
+    public void close() throws IOException {
+<span class="nc" id="L530">        lock.lock();</span>
+        try {
+<span class="nc" id="L532">            client.close();</span>
+        } finally {
+<span class="nc" id="L534">            lock.unlock();</span>
+        }
+<span class="nc" id="L536">    }</span>
+
+
+    /**
+     * Check if the code is disconnected and unavailable for immediate reconnection (i.e. if it is in
+     * reconnect backoff window following the disconnect).
+     */
+    public boolean isUnavailable(Node node) {
+<span class="nc" id="L544">        lock.lock();</span>
+        try {
+<span class="nc bnc" id="L546" title="All 4 branches missed.">            return client.connectionFailed(node) &amp;&amp; client.connectionDelay(node, time.milliseconds()) &gt; 0;</span>
+        } finally {
+<span class="nc" id="L548">            lock.unlock();</span>
+        }
+    }
+
+    /**
+     * Check for an authentication error on a given node and raise the exception if there is one.
+     */
+    public void maybeThrowAuthFailure(Node node) {
+<span class="nc" id="L556">        lock.lock();</span>
+        try {
+<span class="nc" id="L558">            AuthenticationException exception = client.authenticationException(node);</span>
+<span class="nc bnc" id="L559" title="All 2 branches missed.">            if (exception != null)</span>
+<span class="nc" id="L560">                throw exception;</span>
+        } finally {
+<span class="nc" id="L562">            lock.unlock();</span>
+        }
+<span class="nc" id="L564">    }</span>
+
+    /**
+     * Initiate a connection if currently possible. This is only really useful for resetting the failed
+     * status of a socket. If there is an actual request to send, then {@link #send(Node, AbstractRequest.Builder)}
+     * should be used.
+     * @param node The node to connect to
+     */
+    public void tryConnect(Node node) {
+<span class="nc" id="L573">        lock.lock();</span>
+        try {
+<span class="nc" id="L575">            client.ready(node, time.milliseconds());</span>
+        } finally {
+<span class="nc" id="L577">            lock.unlock();</span>
+        }
+<span class="nc" id="L579">    }</span>
+
+    private class RequestFutureCompletionHandler implements RequestCompletionHandler {
+        private final RequestFuture&lt;ClientResponse&gt; future;
+        private ClientResponse response;
+        private RuntimeException e;
+
+<span class="nc" id="L586">        private RequestFutureCompletionHandler() {</span>
+<span class="nc" id="L587">            this.future = new RequestFuture&lt;&gt;();</span>
+<span class="nc" id="L588">        }</span>
+
+        public void fireCompletion() {
+<span class="nc bnc" id="L591" title="All 2 branches missed.">            if (e != null) {</span>
+<span class="nc" id="L592">                future.raise(e);</span>
+<span class="nc bnc" id="L593" title="All 2 branches missed.">            } else if (response.authenticationException() != null) {</span>
+<span class="nc" id="L594">                future.raise(response.authenticationException());</span>
+<span class="nc bnc" id="L595" title="All 2 branches missed.">            } else if (response.wasDisconnected()) {</span>
+<span class="nc" id="L596">                log.debug(&quot;Cancelled request with header {} due to node {} being disconnected&quot;,</span>
+<span class="nc" id="L597">                        response.requestHeader(), response.destination());</span>
+<span class="nc" id="L598">                future.raise(DisconnectException.INSTANCE);</span>
+<span class="nc bnc" id="L599" title="All 2 branches missed.">            } else if (response.versionMismatch() != null) {</span>
+<span class="nc" id="L600">                future.raise(response.versionMismatch());</span>
+            } else {
+<span class="nc" id="L602">                future.complete(response);</span>
+            }
+<span class="nc" id="L604">        }</span>
+
+        public void onFailure(RuntimeException e) {
+<span class="nc" id="L607">            this.e = e;</span>
+<span class="nc" id="L608">            pendingCompletion.add(this);</span>
+<span class="nc" id="L609">        }</span>
+
+        @Override
+        public void onComplete(ClientResponse response) {
+<span class="nc" id="L613">            this.response = response;</span>
+<span class="nc" id="L614">            pendingCompletion.add(this);</span>
+<span class="nc" id="L615">        }</span>
+    }
+
+    /**
+     * When invoking poll from a multi-threaded environment, it is possible that the condition that
+     * the caller is awaiting has already been satisfied prior to the invocation of poll. We therefore
+     * introduce this interface to push the condition checking as close as possible to the invocation
+     * of poll. In particular, the check will be done while holding the lock used to protect concurrent
+     * access to {@link org.apache.kafka.clients.NetworkClient}, which means implementations must be
+     * very careful about locking order if the callback must acquire additional locks.
+     */
+    public interface PollCondition {
+        /**
+         * Return whether the caller is still awaiting an IO event.
+         * @return true if so, false otherwise.
+         */
+        boolean shouldBlock();
+    }
+
+    /*
+     * A thread-safe helper class to hold requests per node that have not been sent yet
+     */
+    private static final class UnsentRequests {
+        private final ConcurrentMap&lt;Node, ConcurrentLinkedQueue&lt;ClientRequest&gt;&gt; unsent;
+
+<span class="nc" id="L640">        private UnsentRequests() {</span>
+<span class="nc" id="L641">            unsent = new ConcurrentHashMap&lt;&gt;();</span>
+<span class="nc" id="L642">        }</span>
+
+        public void put(Node node, ClientRequest request) {
+            // the lock protects the put from a concurrent removal of the queue for the node
+<span class="nc" id="L646">            synchronized (unsent) {</span>
+<span class="nc" id="L647">                ConcurrentLinkedQueue&lt;ClientRequest&gt; requests = unsent.computeIfAbsent(node, key -&gt; new ConcurrentLinkedQueue&lt;&gt;());</span>
+<span class="nc" id="L648">                requests.add(request);</span>
+<span class="nc" id="L649">            }</span>
+<span class="nc" id="L650">        }</span>
+
+        public int requestCount(Node node) {
+<span class="nc" id="L653">            ConcurrentLinkedQueue&lt;ClientRequest&gt; requests = unsent.get(node);</span>
+<span class="nc bnc" id="L654" title="All 2 branches missed.">            return requests == null ? 0 : requests.size();</span>
+        }
+
+        public int requestCount() {
+<span class="nc" id="L658">            int total = 0;</span>
+<span class="nc bnc" id="L659" title="All 2 branches missed.">            for (ConcurrentLinkedQueue&lt;ClientRequest&gt; requests : unsent.values())</span>
+<span class="nc" id="L660">                total += requests.size();</span>
+<span class="nc" id="L661">            return total;</span>
+        }
+
+        public boolean hasRequests(Node node) {
+<span class="nc" id="L665">            ConcurrentLinkedQueue&lt;ClientRequest&gt; requests = unsent.get(node);</span>
+<span class="nc bnc" id="L666" title="All 4 branches missed.">            return requests != null &amp;&amp; !requests.isEmpty();</span>
+        }
+
+        public boolean hasRequests() {
+<span class="nc bnc" id="L670" title="All 2 branches missed.">            for (ConcurrentLinkedQueue&lt;ClientRequest&gt; requests : unsent.values())</span>
+<span class="nc bnc" id="L671" title="All 2 branches missed.">                if (!requests.isEmpty())</span>
+<span class="nc" id="L672">                    return true;</span>
+<span class="nc" id="L673">            return false;</span>
+        }
+
+        private Collection&lt;ClientRequest&gt; removeExpiredRequests(long now) {
+<span class="nc" id="L677">            List&lt;ClientRequest&gt; expiredRequests = new ArrayList&lt;&gt;();</span>
+<span class="nc bnc" id="L678" title="All 2 branches missed.">            for (ConcurrentLinkedQueue&lt;ClientRequest&gt; requests : unsent.values()) {</span>
+<span class="nc" id="L679">                Iterator&lt;ClientRequest&gt; requestIterator = requests.iterator();</span>
+<span class="nc bnc" id="L680" title="All 2 branches missed.">                while (requestIterator.hasNext()) {</span>
+<span class="nc" id="L681">                    ClientRequest request = requestIterator.next();</span>
+<span class="nc" id="L682">                    long elapsedMs = Math.max(0, now - request.createdTimeMs());</span>
+<span class="nc bnc" id="L683" title="All 2 branches missed.">                    if (elapsedMs &gt; request.requestTimeoutMs()) {</span>
+<span class="nc" id="L684">                        expiredRequests.add(request);</span>
+<span class="nc" id="L685">                        requestIterator.remove();</span>
+                    } else
+                        break;
+<span class="nc" id="L688">                }</span>
+<span class="nc" id="L689">            }</span>
+<span class="nc" id="L690">            return expiredRequests;</span>
+        }
+
+        public void clean() {
+            // the lock protects removal from a concurrent put which could otherwise mutate the
+            // queue after it has been removed from the map
+<span class="nc" id="L696">            synchronized (unsent) {</span>
+<span class="nc" id="L697">                Iterator&lt;ConcurrentLinkedQueue&lt;ClientRequest&gt;&gt; iterator = unsent.values().iterator();</span>
+<span class="nc bnc" id="L698" title="All 2 branches missed.">                while (iterator.hasNext()) {</span>
+<span class="nc" id="L699">                    ConcurrentLinkedQueue&lt;ClientRequest&gt; requests = iterator.next();</span>
+<span class="nc bnc" id="L700" title="All 2 branches missed.">                    if (requests.isEmpty())</span>
+<span class="nc" id="L701">                        iterator.remove();</span>
+<span class="nc" id="L702">                }</span>
+<span class="nc" id="L703">            }</span>
+<span class="nc" id="L704">        }</span>
+
+        public Collection&lt;ClientRequest&gt; remove(Node node) {
+            // the lock protects removal from a concurrent put which could otherwise mutate the
+            // queue after it has been removed from the map
+<span class="nc" id="L709">            synchronized (unsent) {</span>
+<span class="nc" id="L710">                ConcurrentLinkedQueue&lt;ClientRequest&gt; requests = unsent.remove(node);</span>
+<span class="nc bnc" id="L711" title="All 2 branches missed.">                return requests == null ? Collections.&lt;ClientRequest&gt;emptyList() : requests;</span>
+            }
+        }
+
+        public Iterator&lt;ClientRequest&gt; requestIterator(Node node) {
+<span class="nc" id="L716">            ConcurrentLinkedQueue&lt;ClientRequest&gt; requests = unsent.get(node);</span>
+<span class="nc bnc" id="L717" title="All 2 branches missed.">            return requests == null ? Collections.&lt;ClientRequest&gt;emptyIterator() : requests.iterator();</span>
+        }
+
+        public Collection&lt;Node&gt; nodes() {
+<span class="nc" id="L721">            return unsent.keySet();</span>
+        }
+    }
+
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

@@ -1,0 +1,195 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>Protocol.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common.protocol</a> &gt; <span class="el_source">Protocol.java</span></div><h1>Protocol.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.common.protocol;
+
+import org.apache.kafka.common.message.RequestHeaderData;
+import org.apache.kafka.common.message.ResponseHeaderData;
+import org.apache.kafka.common.protocol.types.BoundField;
+import org.apache.kafka.common.protocol.types.Schema;
+import org.apache.kafka.common.protocol.types.TaggedFields;
+import org.apache.kafka.common.protocol.types.Type;
+
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.Map;
+import java.util.Set;
+
+<span class="nc" id="L31">public class Protocol {</span>
+
+    private static String indentString(int size) {
+<span class="nc" id="L34">        StringBuilder b = new StringBuilder(size);</span>
+<span class="nc bnc" id="L35" title="All 2 branches missed.">        for (int i = 0; i &lt; size; i++)</span>
+<span class="nc" id="L36">            b.append(&quot; &quot;);</span>
+<span class="nc" id="L37">        return b.toString();</span>
+    }
+
+    private static void schemaToBnfHtml(Schema schema, StringBuilder b, int indentSize) {
+<span class="nc" id="L41">        final String indentStr = indentString(indentSize);</span>
+<span class="nc" id="L42">        final Map&lt;String, Type&gt; subTypes = new LinkedHashMap&lt;&gt;();</span>
+
+        // Top level fields
+<span class="nc bnc" id="L45" title="All 2 branches missed.">        for (BoundField field: schema.fields()) {</span>
+<span class="nc" id="L46">            Type type = field.def.type;</span>
+<span class="nc bnc" id="L47" title="All 2 branches missed.">            if (type.isArray()) {</span>
+<span class="nc" id="L48">                b.append(&quot;[&quot;);</span>
+<span class="nc" id="L49">                b.append(field.def.name);</span>
+<span class="nc" id="L50">                b.append(&quot;] &quot;);</span>
+<span class="nc bnc" id="L51" title="All 2 branches missed.">                if (!subTypes.containsKey(field.def.name)) {</span>
+<span class="nc" id="L52">                    subTypes.put(field.def.name, type.arrayElementType().get());</span>
+                }
+<span class="nc bnc" id="L54" title="All 2 branches missed.">            } else if (type instanceof TaggedFields) {</span>
+<span class="nc" id="L55">                b.append(&quot;TAG_BUFFER &quot;);</span>
+            } else {
+<span class="nc" id="L57">                b.append(field.def.name);</span>
+<span class="nc" id="L58">                b.append(&quot; &quot;);</span>
+<span class="nc bnc" id="L59" title="All 2 branches missed.">                if (!subTypes.containsKey(field.def.name))</span>
+<span class="nc" id="L60">                    subTypes.put(field.def.name, type);</span>
+            }
+        }
+<span class="nc" id="L63">        b.append(&quot;\n&quot;);</span>
+
+        // Sub Types/Schemas
+<span class="nc bnc" id="L66" title="All 2 branches missed.">        for (Map.Entry&lt;String, Type&gt; entry: subTypes.entrySet()) {</span>
+<span class="nc bnc" id="L67" title="All 2 branches missed.">            if (entry.getValue() instanceof Schema) {</span>
+                // Complex Schema Type
+<span class="nc" id="L69">                b.append(indentStr);</span>
+<span class="nc" id="L70">                b.append(entry.getKey());</span>
+<span class="nc" id="L71">                b.append(&quot; =&gt; &quot;);</span>
+<span class="nc" id="L72">                schemaToBnfHtml((Schema) entry.getValue(), b, indentSize + 2);</span>
+            } else {
+                // Standard Field Type
+<span class="nc" id="L75">                b.append(indentStr);</span>
+<span class="nc" id="L76">                b.append(entry.getKey());</span>
+<span class="nc" id="L77">                b.append(&quot; =&gt; &quot;);</span>
+<span class="nc" id="L78">                b.append(entry.getValue());</span>
+<span class="nc" id="L79">                b.append(&quot;\n&quot;);</span>
+            }
+<span class="nc" id="L81">        }</span>
+<span class="nc" id="L82">    }</span>
+
+    private static void populateSchemaFields(Schema schema, Set&lt;BoundField&gt; fields) {
+<span class="nc bnc" id="L85" title="All 2 branches missed.">        for (BoundField field: schema.fields()) {</span>
+<span class="nc" id="L86">            fields.add(field);</span>
+<span class="nc bnc" id="L87" title="All 2 branches missed.">            if (field.def.type.isArray()) {</span>
+<span class="nc" id="L88">                Type innerType = field.def.type.arrayElementType().get();</span>
+<span class="nc bnc" id="L89" title="All 2 branches missed.">                if (innerType instanceof Schema)</span>
+<span class="nc" id="L90">                    populateSchemaFields((Schema) innerType, fields);</span>
+<span class="nc bnc" id="L91" title="All 2 branches missed.">            } else if (field.def.type instanceof Schema)</span>
+<span class="nc" id="L92">                populateSchemaFields((Schema) field.def.type, fields);</span>
+        }
+<span class="nc" id="L94">    }</span>
+
+    private static void schemaToFieldTableHtml(Schema schema, StringBuilder b) {
+<span class="nc" id="L97">        Set&lt;BoundField&gt; fields = new LinkedHashSet&lt;&gt;();</span>
+<span class="nc" id="L98">        populateSchemaFields(schema, fields);</span>
+
+<span class="nc" id="L100">        b.append(&quot;&lt;table class=\&quot;data-table\&quot;&gt;&lt;tbody&gt;\n&quot;);</span>
+<span class="nc" id="L101">        b.append(&quot;&lt;tr&gt;&quot;);</span>
+<span class="nc" id="L102">        b.append(&quot;&lt;th&gt;Field&lt;/th&gt;\n&quot;);</span>
+<span class="nc" id="L103">        b.append(&quot;&lt;th&gt;Description&lt;/th&gt;\n&quot;);</span>
+<span class="nc" id="L104">        b.append(&quot;&lt;/tr&gt;&quot;);</span>
+<span class="nc bnc" id="L105" title="All 2 branches missed.">        for (BoundField field : fields) {</span>
+<span class="nc" id="L106">            b.append(&quot;&lt;tr&gt;\n&quot;);</span>
+<span class="nc" id="L107">            b.append(&quot;&lt;td&gt;&quot;);</span>
+<span class="nc" id="L108">            b.append(field.def.name);</span>
+<span class="nc" id="L109">            b.append(&quot;&lt;/td&gt;&quot;);</span>
+<span class="nc" id="L110">            b.append(&quot;&lt;td&gt;&quot;);</span>
+<span class="nc" id="L111">            b.append(field.def.docString);</span>
+<span class="nc" id="L112">            b.append(&quot;&lt;/td&gt;&quot;);</span>
+<span class="nc" id="L113">            b.append(&quot;&lt;/tr&gt;\n&quot;);</span>
+<span class="nc" id="L114">        }</span>
+<span class="nc" id="L115">        b.append(&quot;&lt;/table&gt;\n&quot;);</span>
+<span class="nc" id="L116">    }</span>
+
+    public static String toHtml() {
+<span class="nc" id="L119">        final StringBuilder b = new StringBuilder();</span>
+<span class="nc" id="L120">        b.append(&quot;&lt;h5&gt;Headers:&lt;/h5&gt;\n&quot;);</span>
+
+<span class="nc bnc" id="L122" title="All 2 branches missed.">        for (int i = 0; i &lt; RequestHeaderData.SCHEMAS.length; i++) {</span>
+<span class="nc" id="L123">            b.append(&quot;&lt;pre&gt;&quot;);</span>
+<span class="nc" id="L124">            b.append(&quot;Request Header v&quot;).append(i).append(&quot; =&gt; &quot;);</span>
+<span class="nc" id="L125">            schemaToBnfHtml(RequestHeaderData.SCHEMAS[i], b, 2);</span>
+<span class="nc" id="L126">            b.append(&quot;&lt;/pre&gt;\n&quot;);</span>
+<span class="nc" id="L127">            schemaToFieldTableHtml(RequestHeaderData.SCHEMAS[i], b);</span>
+        }
+<span class="nc bnc" id="L129" title="All 2 branches missed.">        for (int i = 0; i &lt; ResponseHeaderData.SCHEMAS.length; i++) {</span>
+<span class="nc" id="L130">            b.append(&quot;&lt;pre&gt;&quot;);</span>
+<span class="nc" id="L131">            b.append(&quot;Response Header v&quot;).append(i).append(&quot; =&gt; &quot;);</span>
+<span class="nc" id="L132">            schemaToBnfHtml(ResponseHeaderData.SCHEMAS[i], b, 2);</span>
+<span class="nc" id="L133">            b.append(&quot;&lt;/pre&gt;\n&quot;);</span>
+<span class="nc" id="L134">            schemaToFieldTableHtml(ResponseHeaderData.SCHEMAS[i], b);</span>
+        }
+<span class="nc bnc" id="L136" title="All 2 branches missed.">        for (ApiKeys key : ApiKeys.zkBrokerApis()) {</span>
+            // Key
+<span class="nc" id="L138">            b.append(&quot;&lt;h5&gt;&quot;);</span>
+<span class="nc" id="L139">            b.append(&quot;&lt;a name=\&quot;The_Messages_&quot; + key.name + &quot;\&quot;&gt;&quot;);</span>
+<span class="nc" id="L140">            b.append(key.name);</span>
+<span class="nc" id="L141">            b.append(&quot; API (Key: &quot;);</span>
+<span class="nc" id="L142">            b.append(key.id);</span>
+<span class="nc" id="L143">            b.append(&quot;):&lt;/a&gt;&lt;/h5&gt;\n\n&quot;);</span>
+            // Requests
+<span class="nc" id="L145">            b.append(&quot;&lt;b&gt;Requests:&lt;/b&gt;&lt;br&gt;\n&quot;);</span>
+<span class="nc" id="L146">            Schema[] requests = key.messageType.requestSchemas();</span>
+<span class="nc bnc" id="L147" title="All 2 branches missed.">            for (int i = 0; i &lt; requests.length; i++) {</span>
+<span class="nc" id="L148">                Schema schema = requests[i];</span>
+                // Schema
+<span class="nc bnc" id="L150" title="All 2 branches missed.">                if (schema != null) {</span>
+<span class="nc" id="L151">                    b.append(&quot;&lt;p&gt;&quot;);</span>
+                    // Version header
+<span class="nc" id="L153">                    b.append(&quot;&lt;pre&gt;&quot;);</span>
+<span class="nc" id="L154">                    b.append(key.name);</span>
+<span class="nc" id="L155">                    b.append(&quot; Request (Version: &quot;);</span>
+<span class="nc" id="L156">                    b.append(i);</span>
+<span class="nc" id="L157">                    b.append(&quot;) =&gt; &quot;);</span>
+<span class="nc" id="L158">                    schemaToBnfHtml(requests[i], b, 2);</span>
+<span class="nc" id="L159">                    b.append(&quot;&lt;/pre&gt;&quot;);</span>
+<span class="nc" id="L160">                    schemaToFieldTableHtml(requests[i], b);</span>
+                }
+<span class="nc" id="L162">                b.append(&quot;&lt;/p&gt;\n&quot;);</span>
+            }
+
+            // Responses
+<span class="nc" id="L166">            b.append(&quot;&lt;b&gt;Responses:&lt;/b&gt;&lt;br&gt;\n&quot;);</span>
+<span class="nc" id="L167">            Schema[] responses = key.messageType.responseSchemas();</span>
+<span class="nc bnc" id="L168" title="All 2 branches missed.">            for (int i = 0; i &lt; responses.length; i++) {</span>
+<span class="nc" id="L169">                Schema schema = responses[i];</span>
+                // Schema
+<span class="nc bnc" id="L171" title="All 2 branches missed.">                if (schema != null) {</span>
+<span class="nc" id="L172">                    b.append(&quot;&lt;p&gt;&quot;);</span>
+                    // Version header
+<span class="nc" id="L174">                    b.append(&quot;&lt;pre&gt;&quot;);</span>
+<span class="nc" id="L175">                    b.append(key.name);</span>
+<span class="nc" id="L176">                    b.append(&quot; Response (Version: &quot;);</span>
+<span class="nc" id="L177">                    b.append(i);</span>
+<span class="nc" id="L178">                    b.append(&quot;) =&gt; &quot;);</span>
+<span class="nc" id="L179">                    schemaToBnfHtml(responses[i], b, 2);</span>
+<span class="nc" id="L180">                    b.append(&quot;&lt;/pre&gt;&quot;);</span>
+<span class="nc" id="L181">                    schemaToFieldTableHtml(responses[i], b);</span>
+                }
+<span class="nc" id="L183">                b.append(&quot;&lt;/p&gt;\n&quot;);</span>
+            }
+<span class="nc" id="L185">        }</span>
+
+<span class="nc" id="L187">        return b.toString();</span>
+    }
+
+    public static void main(String[] args) {
+<span class="nc" id="L191">        System.out.println(toHtml());</span>
+<span class="nc" id="L192">    }</span>
+
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

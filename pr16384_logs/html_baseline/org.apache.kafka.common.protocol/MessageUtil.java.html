@@ -1,0 +1,219 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>MessageUtil.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common.protocol</a> &gt; <span class="el_source">MessageUtil.java</span></div><h1>MessageUtil.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.kafka.common.protocol;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import org.apache.kafka.common.protocol.types.RawTaggedField;
+import org.apache.kafka.common.utils.Utils;
+
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.util.Arrays;
+import java.util.Iterator;
+import java.util.List;
+
+
+<span class="nc" id="L31">public final class MessageUtil {</span>
+    /**
+     * Copy a byte buffer into an array.  This will not affect the buffer's
+     * position or mark.
+     */
+    public static byte[] byteBufferToArray(ByteBuffer buf) {
+<span class="nc" id="L37">        byte[] arr = new byte[buf.remaining()];</span>
+<span class="nc" id="L38">        int prevPosition = buf.position();</span>
+        try {
+<span class="nc" id="L40">            buf.get(arr);</span>
+        } finally {
+<span class="nc" id="L42">            buf.position(prevPosition);</span>
+        }
+<span class="nc" id="L44">        return arr;</span>
+    }
+
+    public static String deepToString(Iterator&lt;?&gt; iter) {
+<span class="nc" id="L48">        StringBuilder bld = new StringBuilder(&quot;[&quot;);</span>
+<span class="nc" id="L49">        String prefix = &quot;&quot;;</span>
+<span class="nc bnc" id="L50" title="All 2 branches missed.">        while (iter.hasNext()) {</span>
+<span class="nc" id="L51">            Object object = iter.next();</span>
+<span class="nc" id="L52">            bld.append(prefix);</span>
+<span class="nc" id="L53">            bld.append(object.toString());</span>
+<span class="nc" id="L54">            prefix = &quot;, &quot;;</span>
+<span class="nc" id="L55">        }</span>
+<span class="nc" id="L56">        bld.append(&quot;]&quot;);</span>
+<span class="nc" id="L57">        return bld.toString();</span>
+    }
+
+    public static byte jsonNodeToByte(JsonNode node, String about) {
+<span class="nc" id="L61">        int value = jsonNodeToInt(node, about);</span>
+<span class="nc bnc" id="L62" title="All 2 branches missed.">        if (value &gt; Byte.MAX_VALUE) {</span>
+<span class="nc bnc" id="L63" title="All 2 branches missed.">            if (value &lt;= 256) {</span>
+                // It's more traditional to refer to bytes as unsigned,
+                // so we support that here.
+<span class="nc" id="L66">                value -= 128;</span>
+            } else {
+<span class="nc" id="L68">                throw new RuntimeException(about + &quot;: value &quot; + value +</span>
+                    &quot; does not fit in an 8-bit signed integer.&quot;);
+            }
+        }
+<span class="nc bnc" id="L72" title="All 2 branches missed.">        if (value &lt; Byte.MIN_VALUE) {</span>
+<span class="nc" id="L73">            throw new RuntimeException(about + &quot;: value &quot; + value +</span>
+                &quot; does not fit in an 8-bit signed integer.&quot;);
+        }
+<span class="nc" id="L76">        return (byte) value;</span>
+    }
+
+    public static short jsonNodeToShort(JsonNode node, String about) {
+<span class="nc" id="L80">        int value = jsonNodeToInt(node, about);</span>
+<span class="nc bnc" id="L81" title="All 4 branches missed.">        if ((value &lt; Short.MIN_VALUE) || (value &gt; Short.MAX_VALUE)) {</span>
+<span class="nc" id="L82">            throw new RuntimeException(about + &quot;: value &quot; + value +</span>
+                &quot; does not fit in a 16-bit signed integer.&quot;);
+        }
+<span class="nc" id="L85">        return (short) value;</span>
+    }
+
+    public static int jsonNodeToUnsignedShort(JsonNode node, String about) {
+<span class="nc" id="L89">        int value = jsonNodeToInt(node, about);</span>
+<span class="nc bnc" id="L90" title="All 4 branches missed.">        if (value &lt; 0 || value &gt; 65535) {</span>
+<span class="nc" id="L91">            throw new RuntimeException(about + &quot;: value &quot; + value +</span>
+                &quot; does not fit in a 16-bit unsigned integer.&quot;);
+        }
+<span class="nc" id="L94">        return value;</span>
+    }
+
+    public static int jsonNodeToInt(JsonNode node, String about) {
+<span class="nc bnc" id="L98" title="All 2 branches missed.">        if (node.isInt()) {</span>
+<span class="nc" id="L99">            return node.asInt();</span>
+        }
+<span class="nc bnc" id="L101" title="All 2 branches missed.">        if (node.isTextual()) {</span>
+<span class="nc" id="L102">            throw new NumberFormatException(about + &quot;: expected an integer or &quot; +</span>
+<span class="nc" id="L103">                &quot;string type, but got &quot; + node.getNodeType());</span>
+        }
+<span class="nc" id="L105">        String text = node.asText();</span>
+<span class="nc bnc" id="L106" title="All 2 branches missed.">        if (text.startsWith(&quot;0x&quot;)) {</span>
+            try {
+<span class="nc" id="L108">                return Integer.parseInt(text.substring(2), 16);</span>
+<span class="nc" id="L109">            } catch (NumberFormatException e) {</span>
+<span class="nc" id="L110">                throw new NumberFormatException(about + &quot;: failed to &quot; +</span>
+<span class="nc" id="L111">                    &quot;parse hexadecimal number: &quot; + e.getMessage());</span>
+            }
+        } else {
+            try {
+<span class="nc" id="L115">                return Integer.parseInt(text);</span>
+<span class="nc" id="L116">            } catch (NumberFormatException e) {</span>
+<span class="nc" id="L117">                throw new NumberFormatException(about + &quot;: failed to &quot; +</span>
+<span class="nc" id="L118">                    &quot;parse number: &quot; + e.getMessage());</span>
+            }
+        }
+    }
+
+    public static long jsonNodeToLong(JsonNode node, String about) {
+<span class="nc bnc" id="L124" title="All 2 branches missed.">        if (node.isLong()) {</span>
+<span class="nc" id="L125">            return node.asLong();</span>
+        }
+<span class="nc bnc" id="L127" title="All 2 branches missed.">        if (node.isTextual()) {</span>
+<span class="nc" id="L128">            throw new NumberFormatException(about + &quot;: expected an integer or &quot; +</span>
+<span class="nc" id="L129">                &quot;string type, but got &quot; + node.getNodeType());</span>
+        }
+<span class="nc" id="L131">        String text = node.asText();</span>
+<span class="nc bnc" id="L132" title="All 2 branches missed.">        if (text.startsWith(&quot;0x&quot;)) {</span>
+            try {
+<span class="nc" id="L134">                return Long.parseLong(text.substring(2), 16);</span>
+<span class="nc" id="L135">            } catch (NumberFormatException e) {</span>
+<span class="nc" id="L136">                throw new NumberFormatException(about + &quot;: failed to &quot; +</span>
+<span class="nc" id="L137">                    &quot;parse hexadecimal number: &quot; + e.getMessage());</span>
+            }
+        } else {
+            try {
+<span class="nc" id="L141">                return Long.parseLong(text);</span>
+<span class="nc" id="L142">            } catch (NumberFormatException e) {</span>
+<span class="nc" id="L143">                throw new NumberFormatException(about + &quot;: failed to &quot; +</span>
+<span class="nc" id="L144">                    &quot;parse number: &quot; + e.getMessage());</span>
+            }
+        }
+    }
+
+    public static byte[] jsonNodeToBinary(JsonNode node, String about) {
+<span class="nc bnc" id="L150" title="All 2 branches missed.">        if (!node.isBinary()) {</span>
+<span class="nc" id="L151">            throw new RuntimeException(about + &quot;: expected Base64-encoded binary data.&quot;);</span>
+        }
+        try {
+<span class="nc" id="L154">            byte[] value = node.binaryValue();</span>
+<span class="nc" id="L155">            return value;</span>
+<span class="nc" id="L156">        } catch (IOException e) {</span>
+<span class="nc" id="L157">            throw new RuntimeException(about + &quot;: unable to retrieve Base64-encoded binary data&quot;, e);</span>
+        }
+    }
+
+    public static double jsonNodeToDouble(JsonNode node, String about) {
+<span class="nc bnc" id="L162" title="All 2 branches missed.">        if (!node.isFloatingPointNumber()) {</span>
+<span class="nc" id="L163">            throw new NumberFormatException(about + &quot;: expected a floating point &quot; +</span>
+<span class="nc" id="L164">                &quot;type, but got &quot; + node.getNodeType());</span>
+        }
+<span class="nc" id="L166">        return node.asDouble();</span>
+    }
+
+    public static byte[] duplicate(byte[] array) {
+<span class="nc bnc" id="L170" title="All 2 branches missed.">        if (array == null)</span>
+<span class="nc" id="L171">            return null;</span>
+<span class="nc" id="L172">        return Arrays.copyOf(array, array.length);</span>
+    }
+
+    /**
+     * Compare two RawTaggedFields lists.
+     * A null list is equivalent to an empty one in this context.
+     */
+    public static boolean compareRawTaggedFields(List&lt;RawTaggedField&gt; first,
+                                                 List&lt;RawTaggedField&gt; second) {
+<span class="nc bnc" id="L181" title="All 2 branches missed.">        if (first == null) {</span>
+<span class="nc bnc" id="L182" title="All 4 branches missed.">            return second == null || second.isEmpty();</span>
+<span class="nc bnc" id="L183" title="All 2 branches missed.">        } else if (second == null) {</span>
+<span class="nc" id="L184">            return first.isEmpty();</span>
+        } else {
+<span class="nc" id="L186">            return first.equals(second);</span>
+        }
+    }
+
+    public static ByteBuffer toByteBuffer(final Message message, final short version) {
+<span class="nc" id="L191">        ObjectSerializationCache cache = new ObjectSerializationCache();</span>
+<span class="nc" id="L192">        int messageSize = message.size(cache, version);</span>
+<span class="nc" id="L193">        ByteBufferAccessor bytes = new ByteBufferAccessor(ByteBuffer.allocate(messageSize));</span>
+<span class="nc" id="L194">        message.write(bytes, cache, version);</span>
+<span class="nc" id="L195">        bytes.flip();</span>
+<span class="nc" id="L196">        return bytes.buffer();</span>
+    }
+
+    public static ByteBuffer toVersionPrefixedByteBuffer(final short version, final Message message) {
+<span class="nc" id="L200">        ObjectSerializationCache cache = new ObjectSerializationCache();</span>
+<span class="nc" id="L201">        int messageSize = message.size(cache, version);</span>
+<span class="nc" id="L202">        ByteBufferAccessor bytes = new ByteBufferAccessor(ByteBuffer.allocate(messageSize + 2));</span>
+<span class="nc" id="L203">        bytes.writeShort(version);</span>
+<span class="nc" id="L204">        message.write(bytes, cache, version);</span>
+<span class="nc" id="L205">        bytes.flip();</span>
+<span class="nc" id="L206">        return bytes.buffer();</span>
+    }
+
+    public static byte[] toVersionPrefixedBytes(final short version, final Message message) {
+<span class="nc" id="L210">        ByteBuffer buffer = toVersionPrefixedByteBuffer(version, message);</span>
+        // take the inner array directly if it is full with data
+<span class="nc bnc" id="L212" title="All 2 branches missed.">        if (buffer.hasArray() &amp;&amp;</span>
+<span class="nc bnc" id="L213" title="All 2 branches missed.">                buffer.arrayOffset() == 0 &amp;&amp;</span>
+<span class="nc bnc" id="L214" title="All 2 branches missed.">                buffer.position() == 0 &amp;&amp;</span>
+<span class="nc bnc" id="L215" title="All 2 branches missed.">                buffer.limit() == buffer.array().length) return buffer.array();</span>
+<span class="nc" id="L216">        else return Utils.toArray(buffer);</span>
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

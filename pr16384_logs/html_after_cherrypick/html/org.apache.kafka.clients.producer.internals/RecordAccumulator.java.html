@@ -1,0 +1,896 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>RecordAccumulator.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.clients.producer.internals</a> &gt; <span class="el_source">RecordAccumulator.java</span></div><h1>RecordAccumulator.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.clients.producer.internals;
+
+import java.nio.ByteBuffer;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Deque;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.TimeUnit;
+import org.apache.kafka.clients.ApiVersions;
+import org.apache.kafka.clients.producer.Callback;
+import org.apache.kafka.common.utils.ProducerIdAndEpoch;
+import org.apache.kafka.common.Cluster;
+import org.apache.kafka.common.KafkaException;
+import org.apache.kafka.common.MetricName;
+import org.apache.kafka.common.Node;
+import org.apache.kafka.common.PartitionInfo;
+import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.errors.RecordBatchTooLargeException;
+import org.apache.kafka.common.errors.TimeoutException;
+import org.apache.kafka.common.errors.UnsupportedVersionException;
+import org.apache.kafka.common.header.Header;
+import org.apache.kafka.common.metrics.Measurable;
+import org.apache.kafka.common.metrics.MetricConfig;
+import org.apache.kafka.common.metrics.Metrics;
+import org.apache.kafka.common.record.AbstractRecords;
+import org.apache.kafka.common.record.CompressionRatioEstimator;
+import org.apache.kafka.common.record.CompressionType;
+import org.apache.kafka.common.record.MemoryRecords;
+import org.apache.kafka.common.record.MemoryRecordsBuilder;
+import org.apache.kafka.common.record.Record;
+import org.apache.kafka.common.record.RecordBatch;
+import org.apache.kafka.common.record.TimestampType;
+import org.apache.kafka.common.utils.CopyOnWriteMap;
+import org.apache.kafka.common.utils.LogContext;
+import org.apache.kafka.common.utils.Time;
+import org.slf4j.Logger;
+
+
+/**
+ * This class acts as a queue that accumulates records into {@link MemoryRecords}
+ * instances to be sent to the server.
+ * &lt;p&gt;
+ * The accumulator uses a bounded amount of memory and append calls will block when that memory is exhausted, unless
+ * this behavior is explicitly disabled.
+ */
+public final class RecordAccumulator {
+
+    private final Logger log;
+    private volatile boolean closed;
+    private final AtomicInteger flushesInProgress;
+    private final AtomicInteger appendsInProgress;
+    private final int batchSize;
+    private final CompressionType compression;
+    private final int lingerMs;
+    private final long retryBackoffMs;
+    private final int deliveryTimeoutMs;
+    private final BufferPool free;
+    private final Time time;
+    private final ApiVersions apiVersions;
+    private final ConcurrentMap&lt;TopicPartition, Deque&lt;ProducerBatch&gt;&gt; batches;
+    private final IncompleteBatches incomplete;
+    // The following variables are only accessed by the sender thread, so we don't need to protect them.
+    private final Set&lt;TopicPartition&gt; muted;
+    private int drainIndex;
+    private final TransactionManager transactionManager;
+<span class="fc" id="L90">    private long nextBatchExpiryTimeMs = Long.MAX_VALUE; // the earliest time (absolute) a batch will expire.</span>
+
+    /**
+     * Create a new record accumulator
+     *
+     * @param logContext The log context used for logging
+     * @param batchSize The size to use when allocating {@link MemoryRecords} instances
+     * @param compression The compression codec for the records
+     * @param lingerMs An artificial delay time to add before declaring a records instance that isn't full ready for
+     *        sending. This allows time for more records to arrive. Setting a non-zero lingerMs will trade off some
+     *        latency for potentially better throughput due to more batching (and hence fewer, larger requests).
+     * @param retryBackoffMs An artificial delay time to retry the produce request upon receiving an error. This avoids
+     *        exhausting all retries in a short period of time.
+     * @param metrics The metrics
+     * @param time The time instance to use
+     * @param apiVersions Request API versions for current connected brokers
+     * @param transactionManager The shared transaction state object which tracks producer IDs, epochs, and sequence
+     *                           numbers per partition.
+     */
+    public RecordAccumulator(LogContext logContext,
+                             int batchSize,
+                             CompressionType compression,
+                             int lingerMs,
+                             long retryBackoffMs,
+                             int deliveryTimeoutMs,
+                             Metrics metrics,
+                             String metricGrpName,
+                             Time time,
+                             ApiVersions apiVersions,
+                             TransactionManager transactionManager,
+<span class="fc" id="L120">                             BufferPool bufferPool) {</span>
+<span class="fc" id="L121">        this.log = logContext.logger(RecordAccumulator.class);</span>
+<span class="fc" id="L122">        this.drainIndex = 0;</span>
+<span class="fc" id="L123">        this.closed = false;</span>
+<span class="fc" id="L124">        this.flushesInProgress = new AtomicInteger(0);</span>
+<span class="fc" id="L125">        this.appendsInProgress = new AtomicInteger(0);</span>
+<span class="fc" id="L126">        this.batchSize = batchSize;</span>
+<span class="fc" id="L127">        this.compression = compression;</span>
+<span class="fc" id="L128">        this.lingerMs = lingerMs;</span>
+<span class="fc" id="L129">        this.retryBackoffMs = retryBackoffMs;</span>
+<span class="fc" id="L130">        this.deliveryTimeoutMs = deliveryTimeoutMs;</span>
+<span class="fc" id="L131">        this.batches = new CopyOnWriteMap&lt;&gt;();</span>
+<span class="fc" id="L132">        this.free = bufferPool;</span>
+<span class="fc" id="L133">        this.incomplete = new IncompleteBatches();</span>
+<span class="fc" id="L134">        this.muted = new HashSet&lt;&gt;();</span>
+<span class="fc" id="L135">        this.time = time;</span>
+<span class="fc" id="L136">        this.apiVersions = apiVersions;</span>
+<span class="fc" id="L137">        this.transactionManager = transactionManager;</span>
+<span class="fc" id="L138">        registerMetrics(metrics, metricGrpName);</span>
+<span class="fc" id="L139">    }</span>
+
+    private void registerMetrics(Metrics metrics, String metricGrpName) {
+<span class="fc" id="L142">        MetricName metricName = metrics.metricName(&quot;waiting-threads&quot;, metricGrpName, &quot;The number of user threads blocked waiting for buffer memory to enqueue their records&quot;);</span>
+<span class="fc" id="L143">        Measurable waitingThreads = new Measurable() {</span>
+            public double measure(MetricConfig config, long now) {
+<span class="nc" id="L145">                return free.queued();</span>
+            }
+        };
+<span class="fc" id="L148">        metrics.addMetric(metricName, waitingThreads);</span>
+
+<span class="fc" id="L150">        metricName = metrics.metricName(&quot;buffer-total-bytes&quot;, metricGrpName, &quot;The maximum amount of buffer memory the client can use (whether or not it is currently used).&quot;);</span>
+<span class="fc" id="L151">        Measurable totalBytes = new Measurable() {</span>
+            public double measure(MetricConfig config, long now) {
+<span class="nc" id="L153">                return free.totalMemory();</span>
+            }
+        };
+<span class="fc" id="L156">        metrics.addMetric(metricName, totalBytes);</span>
+
+<span class="fc" id="L158">        metricName = metrics.metricName(&quot;buffer-available-bytes&quot;, metricGrpName, &quot;The total amount of buffer memory that is not being used (either unallocated or in the free list).&quot;);</span>
+<span class="fc" id="L159">        Measurable availableBytes = new Measurable() {</span>
+            public double measure(MetricConfig config, long now) {
+<span class="nc" id="L161">                return free.availableMemory();</span>
+            }
+        };
+<span class="fc" id="L164">        metrics.addMetric(metricName, availableBytes);</span>
+<span class="fc" id="L165">    }</span>
+
+    /**
+     * Add a record to the accumulator, return the append result
+     * &lt;p&gt;
+     * The append result will contain the future metadata, and flag for whether the appended batch is full or a new batch is created
+     * &lt;p&gt;
+     *
+     * @param tp The topic/partition to which this record is being sent
+     * @param timestamp The timestamp of the record
+     * @param key The key for the record
+     * @param value The value for the record
+     * @param headers the Headers for the record
+     * @param callback The user-supplied callback to execute when the request is complete
+     * @param maxTimeToBlock The maximum time in milliseconds to block for buffer memory to be available
+     * @param abortOnNewBatch A boolean that indicates returning before a new batch is created and
+     *                        running the partitioner's onNewBatch method before trying to append again
+     * @param nowMs The current time, in milliseconds
+     */
+    public RecordAppendResult append(TopicPartition tp,
+                                     long timestamp,
+                                     byte[] key,
+                                     byte[] value,
+                                     Header[] headers,
+                                     Callback callback,
+                                     long maxTimeToBlock,
+                                     boolean abortOnNewBatch,
+                                     long nowMs) throws InterruptedException {
+        // We keep track of the number of appending thread to make sure we do not miss batches in
+        // abortIncompleteBatches().
+<span class="nc" id="L195">        appendsInProgress.incrementAndGet();</span>
+<span class="nc" id="L196">        ByteBuffer buffer = null;</span>
+<span class="nc bnc" id="L197" title="All 2 branches missed.">        if (headers == null) headers = Record.EMPTY_HEADERS;</span>
+        try {
+            // check if we have an in-progress batch
+<span class="nc" id="L200">            Deque&lt;ProducerBatch&gt; dq = getOrCreateDeque(tp);</span>
+<span class="nc" id="L201">            synchronized (dq) {</span>
+<span class="nc bnc" id="L202" title="All 2 branches missed.">                if (closed)</span>
+<span class="nc" id="L203">                    throw new KafkaException(&quot;Producer closed while send in progress&quot;);</span>
+<span class="nc" id="L204">                RecordAppendResult appendResult = tryAppend(timestamp, key, value, headers, callback, dq, nowMs);</span>
+<span class="nc bnc" id="L205" title="All 2 branches missed.">                if (appendResult != null)</span>
+<span class="nc" id="L206">                    return appendResult;</span>
+<span class="nc" id="L207">            }</span>
+
+            // we don't have an in-progress record batch try to allocate a new batch
+<span class="nc bnc" id="L210" title="All 2 branches missed.">            if (abortOnNewBatch) {</span>
+                // Return a result that will cause another call to append.
+<span class="nc" id="L212">                return new RecordAppendResult(null, false, false, true);</span>
+            }
+
+<span class="nc" id="L215">            byte maxUsableMagic = apiVersions.maxUsableProduceMagic();</span>
+<span class="nc" id="L216">            int size = Math.max(this.batchSize, AbstractRecords.estimateSizeInBytesUpperBound(maxUsableMagic, compression, key, value, headers));</span>
+<span class="nc" id="L217">            log.trace(&quot;Allocating a new {} byte message buffer for topic {} partition {} with remaining timeout {}ms&quot;, size, tp.topic(), tp.partition(), maxTimeToBlock);</span>
+<span class="nc" id="L218">            buffer = free.allocate(size, maxTimeToBlock);</span>
+
+            // Update the current time in case the buffer allocation blocked above.
+<span class="nc" id="L221">            nowMs = time.milliseconds();</span>
+<span class="nc" id="L222">            synchronized (dq) {</span>
+                // Need to check if producer is closed again after grabbing the dequeue lock.
+<span class="nc bnc" id="L224" title="All 2 branches missed.">                if (closed)</span>
+<span class="nc" id="L225">                    throw new KafkaException(&quot;Producer closed while send in progress&quot;);</span>
+
+<span class="nc" id="L227">                RecordAppendResult appendResult = tryAppend(timestamp, key, value, headers, callback, dq, nowMs);</span>
+<span class="nc bnc" id="L228" title="All 2 branches missed.">                if (appendResult != null) {</span>
+                    // Somebody else found us a batch, return the one we waited for! Hopefully this doesn't happen often...
+<span class="nc" id="L230">                    return appendResult;</span>
+                }
+
+<span class="nc" id="L233">                MemoryRecordsBuilder recordsBuilder = recordsBuilder(buffer, maxUsableMagic);</span>
+<span class="nc" id="L234">                ProducerBatch batch = new ProducerBatch(tp, recordsBuilder, nowMs);</span>
+<span class="nc" id="L235">                FutureRecordMetadata future = Objects.requireNonNull(batch.tryAppend(timestamp, key, value, headers,</span>
+                        callback, nowMs));
+
+<span class="nc" id="L238">                dq.addLast(batch);</span>
+<span class="nc" id="L239">                incomplete.add(batch);</span>
+
+                // Don't deallocate this buffer in the finally block as it's being used in the record batch
+<span class="nc" id="L242">                buffer = null;</span>
+<span class="nc bnc" id="L243" title="All 4 branches missed.">                return new RecordAppendResult(future, dq.size() &gt; 1 || batch.isFull(), true, false);</span>
+            }
+        } finally {
+<span class="nc bnc" id="L246" title="All 2 branches missed.">            if (buffer != null)</span>
+<span class="nc" id="L247">                free.deallocate(buffer);</span>
+<span class="nc" id="L248">            appendsInProgress.decrementAndGet();</span>
+        }
+    }
+
+    private MemoryRecordsBuilder recordsBuilder(ByteBuffer buffer, byte maxUsableMagic) {
+<span class="nc bnc" id="L253" title="All 4 branches missed.">        if (transactionManager != null &amp;&amp; maxUsableMagic &lt; RecordBatch.MAGIC_VALUE_V2) {</span>
+<span class="nc" id="L254">            throw new UnsupportedVersionException(&quot;Attempting to use idempotence with a broker which does not &quot; +</span>
+                &quot;support the required message format (v2). The broker must be version 0.11 or later.&quot;);
+        }
+<span class="nc" id="L257">        return MemoryRecords.builder(buffer, maxUsableMagic, compression, TimestampType.CREATE_TIME, 0L);</span>
+    }
+
+    /**
+     *  Try to append to a ProducerBatch.
+     *
+     *  If it is full, we return null and a new batch is created. We also close the batch for record appends to free up
+     *  resources like compression buffers. The batch will be fully closed (ie. the record batch headers will be written
+     *  and memory records built) in one of the following cases (whichever comes first): right before send,
+     *  if it is expired, or when the producer is closed.
+     */
+    private RecordAppendResult tryAppend(long timestamp, byte[] key, byte[] value, Header[] headers,
+                                         Callback callback, Deque&lt;ProducerBatch&gt; deque, long nowMs) {
+<span class="nc" id="L270">        ProducerBatch last = deque.peekLast();</span>
+<span class="nc bnc" id="L271" title="All 2 branches missed.">        if (last != null) {</span>
+<span class="nc" id="L272">            FutureRecordMetadata future = last.tryAppend(timestamp, key, value, headers, callback, nowMs);</span>
+<span class="nc bnc" id="L273" title="All 2 branches missed.">            if (future == null)</span>
+<span class="nc" id="L274">                last.closeForRecordAppends();</span>
+            else
+<span class="nc bnc" id="L276" title="All 4 branches missed.">                return new RecordAppendResult(future, deque.size() &gt; 1 || last.isFull(), false, false);</span>
+        }
+<span class="nc" id="L278">        return null;</span>
+    }
+
+    private boolean isMuted(TopicPartition tp) {
+<span class="nc" id="L282">        return muted.contains(tp);</span>
+    }
+
+    public void resetNextBatchExpiryTime() {
+<span class="fc" id="L286">        nextBatchExpiryTimeMs = Long.MAX_VALUE;</span>
+<span class="fc" id="L287">    }</span>
+
+    public void maybeUpdateNextBatchExpiryTime(ProducerBatch batch) {
+<span class="nc bnc" id="L290" title="All 2 branches missed.">        if (batch.createdMs + deliveryTimeoutMs  &gt; 0) {</span>
+            // the non-negative check is to guard us against potential overflow due to setting
+            // a large value for deliveryTimeoutMs
+<span class="nc" id="L293">            nextBatchExpiryTimeMs = Math.min(nextBatchExpiryTimeMs, batch.createdMs + deliveryTimeoutMs);</span>
+        } else {
+<span class="nc" id="L295">            log.warn(&quot;Skipping next batch expiry time update due to addition overflow: &quot;</span>
+<span class="nc" id="L296">                + &quot;batch.createMs={}, deliveryTimeoutMs={}&quot;, batch.createdMs, deliveryTimeoutMs);</span>
+        }
+<span class="nc" id="L298">    }</span>
+
+    /**
+     * Get a list of batches which have been sitting in the accumulator too long and need to be expired.
+     */
+    public List&lt;ProducerBatch&gt; expiredBatches(long now) {
+<span class="fc" id="L304">        List&lt;ProducerBatch&gt; expiredBatches = new ArrayList&lt;&gt;();</span>
+<span class="pc bpc" id="L305" title="1 of 2 branches missed.">        for (Map.Entry&lt;TopicPartition, Deque&lt;ProducerBatch&gt;&gt; entry : this.batches.entrySet()) {</span>
+            // expire the batches in the order of sending
+<span class="nc" id="L307">            Deque&lt;ProducerBatch&gt; deque = entry.getValue();</span>
+<span class="nc" id="L308">            synchronized (deque) {</span>
+<span class="nc bnc" id="L309" title="All 2 branches missed.">                while (!deque.isEmpty()) {</span>
+<span class="nc" id="L310">                    ProducerBatch batch = deque.getFirst();</span>
+<span class="nc bnc" id="L311" title="All 2 branches missed.">                    if (batch.hasReachedDeliveryTimeout(deliveryTimeoutMs, now)) {</span>
+<span class="nc" id="L312">                        deque.poll();</span>
+<span class="nc" id="L313">                        batch.abortRecordAppends();</span>
+<span class="nc" id="L314">                        expiredBatches.add(batch);</span>
+                    } else {
+<span class="nc" id="L316">                        maybeUpdateNextBatchExpiryTime(batch);</span>
+<span class="nc" id="L317">                        break;</span>
+                    }
+<span class="nc" id="L319">                }</span>
+<span class="nc" id="L320">            }</span>
+<span class="nc" id="L321">        }</span>
+<span class="fc" id="L322">        return expiredBatches;</span>
+    }
+
+    public long getDeliveryTimeoutMs() {
+<span class="nc" id="L326">        return deliveryTimeoutMs;</span>
+    }
+
+    /**
+     * Re-enqueue the given record batch in the accumulator. In Sender.completeBatch method, we check
+     * whether the batch has reached deliveryTimeoutMs or not. Hence we do not do the delivery timeout check here.
+     */
+    public void reenqueue(ProducerBatch batch, long now) {
+<span class="nc" id="L334">        batch.reenqueued(now);</span>
+<span class="nc" id="L335">        Deque&lt;ProducerBatch&gt; deque = getOrCreateDeque(batch.topicPartition);</span>
+<span class="nc" id="L336">        synchronized (deque) {</span>
+<span class="nc bnc" id="L337" title="All 2 branches missed.">            if (transactionManager != null)</span>
+<span class="nc" id="L338">                insertInSequenceOrder(deque, batch);</span>
+            else
+<span class="nc" id="L340">                deque.addFirst(batch);</span>
+<span class="nc" id="L341">        }</span>
+<span class="nc" id="L342">    }</span>
+
+    /**
+     * Split the big batch that has been rejected and reenqueue the split batches in to the accumulator.
+     * @return the number of split batches.
+     */
+    public int splitAndReenqueue(ProducerBatch bigBatch) {
+        // Reset the estimated compression ratio to the initial value or the big batch compression ratio, whichever
+        // is bigger. There are several different ways to do the reset. We chose the most conservative one to ensure
+        // the split doesn't happen too often.
+<span class="nc" id="L352">        CompressionRatioEstimator.setEstimation(bigBatch.topicPartition.topic(), compression,</span>
+<span class="nc" id="L353">                                                Math.max(1.0f, (float) bigBatch.compressionRatio()));</span>
+<span class="nc" id="L354">        Deque&lt;ProducerBatch&gt; dq = bigBatch.split(this.batchSize);</span>
+<span class="nc" id="L355">        int numSplitBatches = dq.size();</span>
+<span class="nc" id="L356">        Deque&lt;ProducerBatch&gt; partitionDequeue = getOrCreateDeque(bigBatch.topicPartition);</span>
+<span class="nc bnc" id="L357" title="All 2 branches missed.">        while (!dq.isEmpty()) {</span>
+<span class="nc" id="L358">            ProducerBatch batch = dq.pollLast();</span>
+<span class="nc" id="L359">            incomplete.add(batch);</span>
+            // We treat the newly split batches as if they are not even tried.
+<span class="nc" id="L361">            synchronized (partitionDequeue) {</span>
+<span class="nc bnc" id="L362" title="All 2 branches missed.">                if (transactionManager != null) {</span>
+                    // We should track the newly created batches since they already have assigned sequences.
+<span class="nc" id="L364">                    transactionManager.addInFlightBatch(batch);</span>
+<span class="nc" id="L365">                    insertInSequenceOrder(partitionDequeue, batch);</span>
+                } else {
+<span class="nc" id="L367">                    partitionDequeue.addFirst(batch);</span>
+                }
+<span class="nc" id="L369">            }</span>
+<span class="nc" id="L370">        }</span>
+<span class="nc" id="L371">        return numSplitBatches;</span>
+    }
+
+    // We will have to do extra work to ensure the queue is in order when requests are being retried and there are
+    // multiple requests in flight to that partition. If the first in flight request fails to append, then all the
+    // subsequent in flight requests will also fail because the sequence numbers will not be accepted.
+    //
+    // Further, once batches are being retried, we are reduced to a single in flight request for that partition. So when
+    // the subsequent batches come back in sequence order, they will have to be placed further back in the queue.
+    //
+    // Note that this assumes that all the batches in the queue which have an assigned sequence also have the current
+    // producer id. We will not attempt to reorder messages if the producer id has changed, we will throw an
+    // IllegalStateException instead.
+    private void insertInSequenceOrder(Deque&lt;ProducerBatch&gt; deque, ProducerBatch batch) {
+        // When we are requeing and have enabled idempotence, the reenqueued batch must always have a sequence.
+<span class="nc bnc" id="L386" title="All 2 branches missed.">        if (batch.baseSequence() == RecordBatch.NO_SEQUENCE)</span>
+<span class="nc" id="L387">            throw new IllegalStateException(&quot;Trying to re-enqueue a batch which doesn't have a sequence even &quot; +</span>
+                &quot;though idempotency is enabled.&quot;);
+
+<span class="nc bnc" id="L390" title="All 2 branches missed.">        if (transactionManager.nextBatchBySequence(batch.topicPartition) == null)</span>
+<span class="nc" id="L391">            throw new IllegalStateException(&quot;We are re-enqueueing a batch which is not tracked as part of the in flight &quot; +</span>
+<span class="nc" id="L392">                &quot;requests. batch.topicPartition: &quot; + batch.topicPartition + &quot;; batch.baseSequence: &quot; + batch.baseSequence());</span>
+
+<span class="nc" id="L394">        ProducerBatch firstBatchInQueue = deque.peekFirst();</span>
+<span class="nc bnc" id="L395" title="All 6 branches missed.">        if (firstBatchInQueue != null &amp;&amp; firstBatchInQueue.hasSequence() &amp;&amp; firstBatchInQueue.baseSequence() &lt; batch.baseSequence()) {</span>
+            // The incoming batch can't be inserted at the front of the queue without violating the sequence ordering.
+            // This means that the incoming batch should be placed somewhere further back.
+            // We need to find the right place for the incoming batch and insert it there.
+            // We will only enter this branch if we have multiple inflights sent to different brokers and we need to retry
+            // the inflight batches.
+            //
+            // Since we reenqueue exactly one batch a time and ensure that the queue is ordered by sequence always, it
+            // is a simple linear scan of a subset of the in flight batches to find the right place in the queue each time.
+<span class="nc" id="L404">            List&lt;ProducerBatch&gt; orderedBatches = new ArrayList&lt;&gt;();</span>
+<span class="nc bnc" id="L405" title="All 6 branches missed.">            while (deque.peekFirst() != null &amp;&amp; deque.peekFirst().hasSequence() &amp;&amp; deque.peekFirst().baseSequence() &lt; batch.baseSequence())</span>
+<span class="nc" id="L406">                orderedBatches.add(deque.pollFirst());</span>
+
+<span class="nc" id="L408">            log.debug(&quot;Reordered incoming batch with sequence {} for partition {}. It was placed in the queue at &quot; +</span>
+<span class="nc" id="L409">                &quot;position {}&quot;, batch.baseSequence(), batch.topicPartition, orderedBatches.size());</span>
+            // Either we have reached a point where there are batches without a sequence (ie. never been drained
+            // and are hence in order by default), or the batch at the front of the queue has a sequence greater
+            // than the incoming batch. This is the right place to add the incoming batch.
+<span class="nc" id="L413">            deque.addFirst(batch);</span>
+
+            // Now we have to re insert the previously queued batches in the right order.
+<span class="nc bnc" id="L416" title="All 2 branches missed.">            for (int i = orderedBatches.size() - 1; i &gt;= 0; --i) {</span>
+<span class="nc" id="L417">                deque.addFirst(orderedBatches.get(i));</span>
+            }
+
+            // At this point, the incoming batch has been queued in the correct place according to its sequence.
+<span class="nc" id="L421">        } else {</span>
+<span class="nc" id="L422">            deque.addFirst(batch);</span>
+        }
+<span class="nc" id="L424">    }</span>
+
+    /**
+     * Get a list of nodes whose partitions are ready to be sent, and the earliest time at which any non-sendable
+     * partition will be ready; Also return the flag for whether there are any unknown leaders for the accumulated
+     * partition batches.
+     * &lt;p&gt;
+     * A destination node is ready to send data if:
+     * &lt;ol&gt;
+     * &lt;li&gt;There is at least one partition that is not backing off its send
+     * &lt;li&gt;&lt;b&gt;and&lt;/b&gt; those partitions are not muted (to prevent reordering if
+     *   {@value org.apache.kafka.clients.producer.ProducerConfig#MAX_IN_FLIGHT_REQUESTS_PER_CONNECTION}
+     *   is set to one)&lt;/li&gt;
+     * &lt;li&gt;&lt;b&gt;and &lt;i&gt;any&lt;/i&gt;&lt;/b&gt; of the following are true&lt;/li&gt;
+     * &lt;ul&gt;
+     *     &lt;li&gt;The record set is full&lt;/li&gt;
+     *     &lt;li&gt;The record set has sat in the accumulator for at least lingerMs milliseconds&lt;/li&gt;
+     *     &lt;li&gt;The accumulator is out of memory and threads are blocking waiting for data (in this case all partitions
+     *     are immediately considered ready).&lt;/li&gt;
+     *     &lt;li&gt;The accumulator has been closed&lt;/li&gt;
+     * &lt;/ul&gt;
+     * &lt;/ol&gt;
+     */
+    public ReadyCheckResult ready(Cluster cluster, long nowMs) {
+<span class="fc" id="L448">        Set&lt;Node&gt; readyNodes = new HashSet&lt;&gt;();</span>
+<span class="fc" id="L449">        long nextReadyCheckDelayMs = Long.MAX_VALUE;</span>
+<span class="fc" id="L450">        Set&lt;String&gt; unknownLeaderTopics = new HashSet&lt;&gt;();</span>
+
+<span class="pc bpc" id="L452" title="1 of 2 branches missed.">        boolean exhausted = this.free.queued() &gt; 0;</span>
+<span class="pc bpc" id="L453" title="1 of 2 branches missed.">        for (Map.Entry&lt;TopicPartition, Deque&lt;ProducerBatch&gt;&gt; entry : this.batches.entrySet()) {</span>
+<span class="nc" id="L454">            Deque&lt;ProducerBatch&gt; deque = entry.getValue();</span>
+<span class="nc" id="L455">            synchronized (deque) {</span>
+                // When producing to a large number of partitions, this path is hot and deques are often empty.
+                // We check whether a batch exists first to avoid the more expensive checks whenever possible.
+<span class="nc" id="L458">                ProducerBatch batch = deque.peekFirst();</span>
+<span class="nc bnc" id="L459" title="All 2 branches missed.">                if (batch != null) {</span>
+<span class="nc" id="L460">                    TopicPartition part = entry.getKey();</span>
+<span class="nc" id="L461">                    Node leader = cluster.leaderFor(part);</span>
+<span class="nc bnc" id="L462" title="All 2 branches missed.">                    if (leader == null) {</span>
+                        // This is a partition for which leader is not known, but messages are available to send.
+                        // Note that entries are currently not removed from batches when deque is empty.
+<span class="nc" id="L465">                        unknownLeaderTopics.add(part.topic());</span>
+<span class="nc bnc" id="L466" title="All 4 branches missed.">                    } else if (!readyNodes.contains(leader) &amp;&amp; !isMuted(part)) {</span>
+<span class="nc" id="L467">                        long waitedTimeMs = batch.waitedTimeMs(nowMs);</span>
+<span class="nc bnc" id="L468" title="All 4 branches missed.">                        boolean backingOff = batch.attempts() &gt; 0 &amp;&amp; waitedTimeMs &lt; retryBackoffMs;</span>
+<span class="nc bnc" id="L469" title="All 2 branches missed.">                        long timeToWaitMs = backingOff ? retryBackoffMs : lingerMs;</span>
+<span class="nc bnc" id="L470" title="All 4 branches missed.">                        boolean full = deque.size() &gt; 1 || batch.isFull();</span>
+<span class="nc bnc" id="L471" title="All 2 branches missed.">                        boolean expired = waitedTimeMs &gt;= timeToWaitMs;</span>
+<span class="nc bnc" id="L472" title="All 4 branches missed.">                        boolean transactionCompleting = transactionManager != null &amp;&amp; transactionManager.isCompleting();</span>
+<span class="nc bnc" id="L473" title="All 8 branches missed.">                        boolean sendable = full</span>
+                            || expired
+                            || exhausted
+                            || closed
+<span class="nc bnc" id="L477" title="All 4 branches missed.">                            || flushInProgress()</span>
+                            || transactionCompleting;
+<span class="nc bnc" id="L479" title="All 4 branches missed.">                        if (sendable &amp;&amp; !backingOff) {</span>
+<span class="nc" id="L480">                            readyNodes.add(leader);</span>
+                        } else {
+<span class="nc" id="L482">                            long timeLeftMs = Math.max(timeToWaitMs - waitedTimeMs, 0);</span>
+                            // Note that this results in a conservative estimate since an un-sendable partition may have
+                            // a leader that will later be found to have sendable data. However, this is good enough
+                            // since we'll just wake up and then sleep again for the remaining time.
+<span class="nc" id="L486">                            nextReadyCheckDelayMs = Math.min(timeLeftMs, nextReadyCheckDelayMs);</span>
+                        }
+                    }
+                }
+<span class="nc" id="L490">            }</span>
+<span class="nc" id="L491">        }</span>
+<span class="fc" id="L492">        return new ReadyCheckResult(readyNodes, nextReadyCheckDelayMs, unknownLeaderTopics);</span>
+    }
+
+    /**
+     * Check whether there are any batches which haven't been drained
+     */
+    public boolean hasUndrained() {
+<span class="pc bpc" id="L499" title="1 of 2 branches missed.">        for (Map.Entry&lt;TopicPartition, Deque&lt;ProducerBatch&gt;&gt; entry : this.batches.entrySet()) {</span>
+<span class="nc" id="L500">            Deque&lt;ProducerBatch&gt; deque = entry.getValue();</span>
+<span class="nc" id="L501">            synchronized (deque) {</span>
+<span class="nc bnc" id="L502" title="All 2 branches missed.">                if (!deque.isEmpty())</span>
+<span class="nc" id="L503">                    return true;</span>
+<span class="nc" id="L504">            }</span>
+<span class="nc" id="L505">        }</span>
+<span class="fc" id="L506">        return false;</span>
+    }
+
+    private boolean shouldStopDrainBatchesForPartition(ProducerBatch first, TopicPartition tp) {
+<span class="nc" id="L510">        ProducerIdAndEpoch producerIdAndEpoch = null;</span>
+<span class="nc bnc" id="L511" title="All 2 branches missed.">        if (transactionManager != null) {</span>
+<span class="nc bnc" id="L512" title="All 2 branches missed.">            if (!transactionManager.isSendToPartitionAllowed(tp))</span>
+<span class="nc" id="L513">                return true;</span>
+
+<span class="nc" id="L515">            producerIdAndEpoch = transactionManager.producerIdAndEpoch();</span>
+<span class="nc bnc" id="L516" title="All 2 branches missed.">            if (!producerIdAndEpoch.isValid())</span>
+                // we cannot send the batch until we have refreshed the producer id
+<span class="nc" id="L518">                return true;</span>
+
+<span class="nc bnc" id="L520" title="All 2 branches missed.">            if (!first.hasSequence()) {</span>
+<span class="nc bnc" id="L521" title="All 4 branches missed.">                if (transactionManager.hasInflightBatches(tp) &amp;&amp; transactionManager.hasStaleProducerIdAndEpoch(tp)) {</span>
+                    // Don't drain any new batches while the partition has in-flight batches with a different epoch
+                    // and/or producer ID. Otherwise, a batch with a new epoch and sequence number
+                    // 0 could be written before earlier batches complete, which would cause out of sequence errors
+<span class="nc" id="L525">                    return true;</span>
+                }
+
+<span class="nc bnc" id="L528" title="All 2 branches missed.">                if (transactionManager.hasUnresolvedSequence(first.topicPartition))</span>
+                    // Don't drain any new batches while the state of previous sequence numbers
+                    // is unknown. The previous batches would be unknown if they were aborted
+                    // on the client after being sent to the broker at least once.
+<span class="nc" id="L532">                    return true;</span>
+            }
+
+<span class="nc" id="L535">            int firstInFlightSequence = transactionManager.firstInFlightSequence(first.topicPartition);</span>
+<span class="nc bnc" id="L536" title="All 4 branches missed.">            if (firstInFlightSequence != RecordBatch.NO_SEQUENCE &amp;&amp; first.hasSequence()</span>
+<span class="nc bnc" id="L537" title="All 2 branches missed.">                &amp;&amp; first.baseSequence() != firstInFlightSequence)</span>
+                // If the queued batch already has an assigned sequence, then it is being retried.
+                // In this case, we wait until the next immediate batch is ready and drain that.
+                // We only move on when the next in line batch is complete (either successfully or due to
+                // a fatal broker error). This effectively reduces our in flight request count to 1.
+<span class="nc" id="L542">                return true;</span>
+        }
+<span class="nc" id="L544">        return false;</span>
+    }
+
+    private List&lt;ProducerBatch&gt; drainBatchesForOneNode(Cluster cluster, Node node, int maxSize, long now) {
+<span class="nc" id="L548">        int size = 0;</span>
+<span class="nc" id="L549">        List&lt;PartitionInfo&gt; parts = cluster.partitionsForNode(node.id());</span>
+<span class="nc" id="L550">        List&lt;ProducerBatch&gt; ready = new ArrayList&lt;&gt;();</span>
+        /* to make starvation less likely this loop doesn't start at 0 */
+<span class="nc" id="L552">        int start = drainIndex = drainIndex % parts.size();</span>
+        do {
+<span class="nc" id="L554">            PartitionInfo part = parts.get(drainIndex);</span>
+<span class="nc" id="L555">            TopicPartition tp = new TopicPartition(part.topic(), part.partition());</span>
+<span class="nc" id="L556">            this.drainIndex = (this.drainIndex + 1) % parts.size();</span>
+
+            // Only proceed if the partition has no in-flight batches.
+<span class="nc bnc" id="L559" title="All 2 branches missed.">            if (isMuted(tp))</span>
+<span class="nc" id="L560">                continue;</span>
+
+<span class="nc" id="L562">            Deque&lt;ProducerBatch&gt; deque = getDeque(tp);</span>
+<span class="nc bnc" id="L563" title="All 2 branches missed.">            if (deque == null)</span>
+<span class="nc" id="L564">                continue;</span>
+
+<span class="nc" id="L566">            synchronized (deque) {</span>
+                // invariant: !isMuted(tp,now) &amp;&amp; deque != null
+<span class="nc" id="L568">                ProducerBatch first = deque.peekFirst();</span>
+<span class="nc bnc" id="L569" title="All 2 branches missed.">                if (first == null)</span>
+<span class="nc" id="L570">                    continue;</span>
+
+                // first != null
+<span class="nc bnc" id="L573" title="All 4 branches missed.">                boolean backoff = first.attempts() &gt; 0 &amp;&amp; first.waitedTimeMs(now) &lt; retryBackoffMs;</span>
+                // Only drain the batch if it is not during backoff period.
+<span class="nc bnc" id="L575" title="All 2 branches missed.">                if (backoff)</span>
+<span class="nc" id="L576">                    continue;</span>
+
+<span class="nc bnc" id="L578" title="All 4 branches missed.">                if (size + first.estimatedSizeInBytes() &gt; maxSize &amp;&amp; !ready.isEmpty()) {</span>
+                    // there is a rare case that a single batch size is larger than the request size due to
+                    // compression; in this case we will still eventually send this batch in a single request
+<span class="nc" id="L581">                    break;</span>
+                } else {
+<span class="nc bnc" id="L583" title="All 2 branches missed.">                    if (shouldStopDrainBatchesForPartition(first, tp))</span>
+<span class="nc" id="L584">                        break;</span>
+
+<span class="nc bnc" id="L586" title="All 4 branches missed.">                    boolean isTransactional = transactionManager != null &amp;&amp; transactionManager.isTransactional();</span>
+                    ProducerIdAndEpoch producerIdAndEpoch =
+<span class="nc bnc" id="L588" title="All 2 branches missed.">                        transactionManager != null ? transactionManager.producerIdAndEpoch() : null;</span>
+<span class="nc" id="L589">                    ProducerBatch batch = deque.pollFirst();</span>
+<span class="nc bnc" id="L590" title="All 4 branches missed.">                    if (producerIdAndEpoch != null &amp;&amp; !batch.hasSequence()) {</span>
+                        // If the producer id/epoch of the partition do not match the latest one
+                        // of the producer, we update it and reset the sequence. This should be
+                        // only done when all its in-flight batches have completed. This is guarantee
+                        // in `shouldStopDrainBatchesForPartition`.
+<span class="nc" id="L595">                        transactionManager.maybeUpdateProducerIdAndEpoch(batch.topicPartition);</span>
+
+                        // If the batch already has an assigned sequence, then we should not change the producer id and
+                        // sequence number, since this may introduce duplicates. In particular, the previous attempt
+                        // may actually have been accepted, and if we change the producer id and sequence here, this
+                        // attempt will also be accepted, causing a duplicate.
+                        //
+                        // Additionally, we update the next sequence number bound for the partition, and also have
+                        // the transaction manager track the batch so as to ensure that sequence ordering is maintained
+                        // even if we receive out of order responses.
+<span class="nc" id="L605">                        batch.setProducerState(producerIdAndEpoch, transactionManager.sequenceNumber(batch.topicPartition), isTransactional);</span>
+<span class="nc" id="L606">                        transactionManager.incrementSequenceNumber(batch.topicPartition, batch.recordCount);</span>
+<span class="nc" id="L607">                        log.debug(&quot;Assigned producerId {} and producerEpoch {} to batch with base sequence &quot; +</span>
+<span class="nc" id="L608">                                &quot;{} being sent to partition {}&quot;, producerIdAndEpoch.producerId,</span>
+<span class="nc" id="L609">                            producerIdAndEpoch.epoch, batch.baseSequence(), tp);</span>
+
+<span class="nc" id="L611">                        transactionManager.addInFlightBatch(batch);</span>
+                    }
+<span class="nc" id="L613">                    batch.close();</span>
+<span class="nc" id="L614">                    size += batch.records().sizeInBytes();</span>
+<span class="nc" id="L615">                    ready.add(batch);</span>
+
+<span class="nc" id="L617">                    batch.drained(now);</span>
+                }
+<span class="nc" id="L619">            }</span>
+<span class="nc bnc" id="L620" title="All 2 branches missed.">        } while (start != drainIndex);</span>
+<span class="nc" id="L621">        return ready;</span>
+    }
+
+    /**
+     * Drain all the data for the given nodes and collate them into a list of batches that will fit within the specified
+     * size on a per-node basis. This method attempts to avoid choosing the same topic-node over and over.
+     *
+     * @param cluster The current cluster metadata
+     * @param nodes The list of node to drain
+     * @param maxSize The maximum number of bytes to drain
+     * @param now The current unix time in milliseconds
+     * @return A list of {@link ProducerBatch} for each node specified with total size less than the requested maxSize.
+     */
+    public Map&lt;Integer, List&lt;ProducerBatch&gt;&gt; drain(Cluster cluster, Set&lt;Node&gt; nodes, int maxSize, long now) {
+<span class="pc bpc" id="L635" title="1 of 2 branches missed.">        if (nodes.isEmpty())</span>
+<span class="fc" id="L636">            return Collections.emptyMap();</span>
+
+<span class="nc" id="L638">        Map&lt;Integer, List&lt;ProducerBatch&gt;&gt; batches = new HashMap&lt;&gt;();</span>
+<span class="nc bnc" id="L639" title="All 2 branches missed.">        for (Node node : nodes) {</span>
+<span class="nc" id="L640">            List&lt;ProducerBatch&gt; ready = drainBatchesForOneNode(cluster, node, maxSize, now);</span>
+<span class="nc" id="L641">            batches.put(node.id(), ready);</span>
+<span class="nc" id="L642">        }</span>
+<span class="nc" id="L643">        return batches;</span>
+    }
+
+    /**
+     * The earliest absolute time a batch will expire (in milliseconds)
+     */
+    public long nextExpiryTimeMs() {
+<span class="fc" id="L650">        return this.nextBatchExpiryTimeMs;</span>
+    }
+
+    private Deque&lt;ProducerBatch&gt; getDeque(TopicPartition tp) {
+<span class="nc" id="L654">        return batches.get(tp);</span>
+    }
+
+    /**
+     * Get the deque for the given topic-partition, creating it if necessary.
+     */
+    private Deque&lt;ProducerBatch&gt; getOrCreateDeque(TopicPartition tp) {
+<span class="nc" id="L661">        Deque&lt;ProducerBatch&gt; d = this.batches.get(tp);</span>
+<span class="nc bnc" id="L662" title="All 2 branches missed.">        if (d != null)</span>
+<span class="nc" id="L663">            return d;</span>
+<span class="nc" id="L664">        d = new ArrayDeque&lt;&gt;();</span>
+<span class="nc" id="L665">        Deque&lt;ProducerBatch&gt; previous = this.batches.putIfAbsent(tp, d);</span>
+<span class="nc bnc" id="L666" title="All 2 branches missed.">        if (previous == null)</span>
+<span class="nc" id="L667">            return d;</span>
+        else
+<span class="nc" id="L669">            return previous;</span>
+    }
+
+    /**
+     * Deallocate the record batch
+     */
+    public void deallocate(ProducerBatch batch) {
+<span class="nc" id="L676">        incomplete.remove(batch);</span>
+        // Only deallocate the batch if it is not a split batch because split batch are allocated outside the
+        // buffer pool.
+<span class="nc bnc" id="L679" title="All 2 branches missed.">        if (!batch.isSplitBatch())</span>
+<span class="nc" id="L680">            free.deallocate(batch.buffer(), batch.initialCapacity());</span>
+<span class="nc" id="L681">    }</span>
+
+    /**
+     * Package private for unit test. Get the buffer pool remaining size in bytes.
+     */
+    long bufferPoolAvailableMemory() {
+<span class="nc" id="L687">        return free.availableMemory();</span>
+    }
+
+    /**
+     * Are there any threads currently waiting on a flush?
+     *
+     * package private for test
+     */
+    boolean flushInProgress() {
+<span class="nc bnc" id="L696" title="All 2 branches missed.">        return flushesInProgress.get() &gt; 0;</span>
+    }
+
+    /**
+     * This method should be used only for testing.
+     */
+    IncompleteBatches incompleteBatches() {
+<span class="nc" id="L703">        return incomplete;</span>
+    }
+
+    /* Visible for testing */
+    Map&lt;TopicPartition, Deque&lt;ProducerBatch&gt;&gt; batches() {
+<span class="nc" id="L708">        return Collections.unmodifiableMap(batches);</span>
+    }
+
+    /**
+     * Initiate the flushing of data from the accumulator...this makes all requests immediately ready
+     */
+    public void beginFlush() {
+<span class="nc" id="L715">        this.flushesInProgress.getAndIncrement();</span>
+<span class="nc" id="L716">    }</span>
+
+    /**
+     * Are there any threads currently appending messages?
+     */
+    private boolean appendsInProgress() {
+<span class="nc bnc" id="L722" title="All 2 branches missed.">        return appendsInProgress.get() &gt; 0;</span>
+    }
+
+    /**
+     * Mark all partitions as ready to send and block until the send is complete or time expires
+     */
+    public void awaitFlushCompletion(long timeoutMs) throws InterruptedException {
+<span class="nc" id="L729">        final long expireMs = System.currentTimeMillis() + timeoutMs;</span>
+        try {
+            while (true) {
+<span class="nc" id="L732">                boolean shouldRetry = awaitFlushAndDetectRetriableForSplitBatch(expireMs, timeoutMs);</span>
+<span class="nc bnc" id="L733" title="All 2 branches missed.">                if (!shouldRetry) {</span>
+<span class="nc" id="L734">                    break;</span>
+                }
+<span class="nc" id="L736">            }</span>
+        } finally {
+<span class="nc" id="L738">            this.flushesInProgress.decrementAndGet();</span>
+        }
+<span class="nc" id="L740">    }</span>
+
+    /**
+     * A method intentionally refactored out to make the awaitFlushCompletion easier to rebase
+     * @param expireMs
+     * @param timeoutMs
+     * @return true if should be retried
+     * @throws InterruptedException
+     */
+    private boolean awaitFlushAndDetectRetriableForSplitBatch(long expireMs, long timeoutMs) throws InterruptedException {
+        // Intentionally add a ineffective block to push in the indent so that future rebase is easier
+        {
+            // Obtain a copy of all of the incomplete ProduceRequestResult(s) at the time of the flush.
+            // We must be careful not to hold a reference to the ProduceBatch(s) so that garbage
+            // collection can occur on the contents.
+            // The sender will remove ProducerBatch(s) from the original incomplete collection.
+<span class="nc bnc" id="L756" title="All 2 branches missed.">            for (ProduceRequestResult result : this.incomplete.requestResults()) {</span>
+<span class="nc" id="L757">                long waitTimeMs = expireMs - System.currentTimeMillis();</span>
+<span class="nc bnc" id="L758" title="All 4 branches missed.">                if (waitTimeMs &lt; 0 || !result.await(waitTimeMs, TimeUnit.MILLISECONDS)) {</span>
+<span class="nc" id="L759">                    throw new TimeoutException(&quot;Failed to flush accumulated records within&quot; + timeoutMs + &quot;milliseconds.&quot;);</span>
+                }
+                // If the produceFuture failed with RecordBatchTooLargeException, it means that the
+                // batch was split into smaller batches and re-enqueued into the RecordAccumulator by Sender thread.
+                // This if condition will make sure to retry and send all the split batches.
+                // Note that, More records get sent to the broker than necessary because the retry mechanism
+                // will also include all the newly added records via kafkaProducer.send() api.
+                //
+                // ### See org.apache.kafka.clients.producer.internals#split ####
+                // In the 3.0 split batch case implementation, the error is set as
+                // `produceFuture.set(ProduceResponse.INVALID_OFFSET, NO_TIMESTAMP, index -&gt; new RecordBatchTooLargeException());`,
+                // which means an arbitrary index can locate it.
+<span class="nc bnc" id="L771" title="All 2 branches missed.">                if (result.error(-1 /* arbitrary index number */) instanceof RecordBatchTooLargeException) {</span>
+<span class="nc" id="L772">                    return true;</span>
+                }
+<span class="nc" id="L774">            }</span>
+        }
+<span class="nc" id="L776">        return false;</span>
+    }
+
+    /**
+     * Check whether there are any pending batches (whether sent or unsent).
+     */
+    public boolean hasIncomplete() {
+<span class="pc bpc" id="L783" title="1 of 2 branches missed.">        return !this.incomplete.isEmpty();</span>
+    }
+
+    /**
+     * This function is only called when sender is closed forcefully. It will fail all the
+     * incomplete batches and return.
+     */
+    public void abortIncompleteBatches() {
+        // We need to keep aborting the incomplete batch until no thread is trying to append to
+        // 1. Avoid losing batches.
+        // 2. Free up memory in case appending threads are blocked on buffer full.
+        // This is a tight loop but should be able to get through very quickly.
+        do {
+<span class="nc" id="L796">            abortBatches();</span>
+<span class="nc bnc" id="L797" title="All 2 branches missed.">        } while (appendsInProgress());</span>
+        // After this point, no thread will append any messages because they will see the close
+        // flag set. We need to do the last abort after no thread was appending in case there was a new
+        // batch appended by the last appending thread.
+<span class="nc" id="L801">        abortBatches();</span>
+<span class="nc" id="L802">        this.batches.clear();</span>
+<span class="nc" id="L803">    }</span>
+
+    /**
+     * Go through incomplete batches and abort them.
+     */
+    private void abortBatches() {
+<span class="nc" id="L809">        abortBatches(new KafkaException(&quot;Producer is closed forcefully.&quot;));</span>
+<span class="nc" id="L810">    }</span>
+
+    /**
+     * Abort all incomplete batches (whether they have been sent or not)
+     */
+    void abortBatches(final RuntimeException reason) {
+<span class="nc bnc" id="L816" title="All 2 branches missed.">        for (ProducerBatch batch : incomplete.copyAll()) {</span>
+<span class="nc" id="L817">            Deque&lt;ProducerBatch&gt; dq = getDeque(batch.topicPartition);</span>
+<span class="nc" id="L818">            synchronized (dq) {</span>
+<span class="nc" id="L819">                batch.abortRecordAppends();</span>
+<span class="nc" id="L820">                dq.remove(batch);</span>
+<span class="nc" id="L821">            }</span>
+<span class="nc" id="L822">            batch.abort(reason);</span>
+<span class="nc" id="L823">            deallocate(batch);</span>
+<span class="nc" id="L824">        }</span>
+<span class="nc" id="L825">    }</span>
+
+    /**
+     * Abort any batches which have not been drained
+     */
+    void abortUndrainedBatches(RuntimeException reason) {
+<span class="nc bnc" id="L831" title="All 2 branches missed.">        for (ProducerBatch batch : incomplete.copyAll()) {</span>
+<span class="nc" id="L832">            Deque&lt;ProducerBatch&gt; dq = getDeque(batch.topicPartition);</span>
+<span class="nc" id="L833">            boolean aborted = false;</span>
+<span class="nc" id="L834">            synchronized (dq) {</span>
+<span class="nc bnc" id="L835" title="All 8 branches missed.">                if ((transactionManager != null &amp;&amp; !batch.hasSequence()) || (transactionManager == null &amp;&amp; !batch.isClosed())) {</span>
+<span class="nc" id="L836">                    aborted = true;</span>
+<span class="nc" id="L837">                    batch.abortRecordAppends();</span>
+<span class="nc" id="L838">                    dq.remove(batch);</span>
+                }
+<span class="nc" id="L840">            }</span>
+<span class="nc bnc" id="L841" title="All 2 branches missed.">            if (aborted) {</span>
+<span class="nc" id="L842">                batch.abort(reason);</span>
+<span class="nc" id="L843">                deallocate(batch);</span>
+            }
+<span class="nc" id="L845">        }</span>
+<span class="nc" id="L846">    }</span>
+
+    public void mutePartition(TopicPartition tp) {
+<span class="nc" id="L849">        muted.add(tp);</span>
+<span class="nc" id="L850">    }</span>
+
+    public void unmutePartition(TopicPartition tp) {
+<span class="nc" id="L853">        muted.remove(tp);</span>
+<span class="nc" id="L854">    }</span>
+
+    /**
+     * Close this accumulator and force all the record buffers to be drained
+     */
+    public void close() {
+<span class="fc" id="L860">        this.closed = true;</span>
+<span class="fc" id="L861">        this.free.close();</span>
+<span class="fc" id="L862">    }</span>
+
+    /*
+     * Metadata about a record just appended to the record accumulator
+     */
+    public final static class RecordAppendResult {
+        public final FutureRecordMetadata future;
+        public final boolean batchIsFull;
+        public final boolean newBatchCreated;
+        public final boolean abortForNewBatch;
+
+<span class="nc" id="L873">        public RecordAppendResult(FutureRecordMetadata future, boolean batchIsFull, boolean newBatchCreated, boolean abortForNewBatch) {</span>
+<span class="nc" id="L874">            this.future = future;</span>
+<span class="nc" id="L875">            this.batchIsFull = batchIsFull;</span>
+<span class="nc" id="L876">            this.newBatchCreated = newBatchCreated;</span>
+<span class="nc" id="L877">            this.abortForNewBatch = abortForNewBatch;</span>
+<span class="nc" id="L878">        }</span>
+    }
+
+    /*
+     * The set of nodes that have at least one complete record batch in the accumulator
+     */
+    public final static class ReadyCheckResult {
+        public final Set&lt;Node&gt; readyNodes;
+        public final long nextReadyCheckDelayMs;
+        public final Set&lt;String&gt; unknownLeaderTopics;
+
+<span class="fc" id="L889">        public ReadyCheckResult(Set&lt;Node&gt; readyNodes, long nextReadyCheckDelayMs, Set&lt;String&gt; unknownLeaderTopics) {</span>
+<span class="fc" id="L890">            this.readyNodes = readyNodes;</span>
+<span class="fc" id="L891">            this.nextReadyCheckDelayMs = nextReadyCheckDelayMs;</span>
+<span class="fc" id="L892">            this.unknownLeaderTopics = unknownLeaderTopics;</span>
+<span class="fc" id="L893">        }</span>
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

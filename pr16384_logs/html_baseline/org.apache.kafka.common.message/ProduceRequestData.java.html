@@ -1,0 +1,1009 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>ProduceRequestData.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common.message</a> &gt; <span class="el_source">ProduceRequestData.java</span></div><h1>ProduceRequestData.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+// THIS CODE IS AUTOMATICALLY GENERATED.  DO NOT EDIT.
+
+package org.apache.kafka.common.message;
+
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Objects;
+import org.apache.kafka.common.errors.UnsupportedVersionException;
+import org.apache.kafka.common.protocol.ApiMessage;
+import org.apache.kafka.common.protocol.Message;
+import org.apache.kafka.common.protocol.MessageSizeAccumulator;
+import org.apache.kafka.common.protocol.MessageUtil;
+import org.apache.kafka.common.protocol.ObjectSerializationCache;
+import org.apache.kafka.common.protocol.Readable;
+import org.apache.kafka.common.protocol.Writable;
+import org.apache.kafka.common.protocol.types.ArrayOf;
+import org.apache.kafka.common.protocol.types.CompactArrayOf;
+import org.apache.kafka.common.protocol.types.Field;
+import org.apache.kafka.common.protocol.types.RawTaggedField;
+import org.apache.kafka.common.protocol.types.RawTaggedFieldWriter;
+import org.apache.kafka.common.protocol.types.Schema;
+import org.apache.kafka.common.protocol.types.Type;
+import org.apache.kafka.common.record.BaseRecords;
+import org.apache.kafka.common.record.MemoryRecords;
+import org.apache.kafka.common.utils.ByteUtils;
+import org.apache.kafka.common.utils.ImplicitLinkedHashCollection;
+import org.apache.kafka.common.utils.ImplicitLinkedHashMultiCollection;
+
+import static org.apache.kafka.common.protocol.types.Field.TaggedFieldsSection;
+
+
+public class ProduceRequestData implements ApiMessage {
+    String transactionalId;
+    short acks;
+    int timeoutMs;
+    TopicProduceDataCollection topicData;
+    private List&lt;RawTaggedField&gt; _unknownTaggedFields;
+    
+<span class="fc" id="L58">    public static final Schema SCHEMA_0 =</span>
+        new Schema(
+            new Field(&quot;acks&quot;, Type.INT16, &quot;The number of acknowledgments the producer requires the leader to have received before considering a request complete. Allowed values: 0 for no acknowledgments, 1 for only the leader and -1 for the full ISR.&quot;),
+            new Field(&quot;timeout_ms&quot;, Type.INT32, &quot;The timeout to await a response in milliseconds.&quot;),
+            new Field(&quot;topic_data&quot;, new ArrayOf(TopicProduceData.SCHEMA_0), &quot;Each topic to produce to.&quot;)
+        );
+    
+<span class="fc" id="L65">    public static final Schema SCHEMA_1 = SCHEMA_0;</span>
+    
+<span class="fc" id="L67">    public static final Schema SCHEMA_2 = SCHEMA_1;</span>
+    
+<span class="fc" id="L69">    public static final Schema SCHEMA_3 =</span>
+        new Schema(
+            new Field(&quot;transactional_id&quot;, Type.NULLABLE_STRING, &quot;The transactional ID, or null if the producer is not transactional.&quot;),
+            new Field(&quot;acks&quot;, Type.INT16, &quot;The number of acknowledgments the producer requires the leader to have received before considering a request complete. Allowed values: 0 for no acknowledgments, 1 for only the leader and -1 for the full ISR.&quot;),
+            new Field(&quot;timeout_ms&quot;, Type.INT32, &quot;The timeout to await a response in milliseconds.&quot;),
+            new Field(&quot;topic_data&quot;, new ArrayOf(TopicProduceData.SCHEMA_0), &quot;Each topic to produce to.&quot;)
+        );
+    
+<span class="fc" id="L77">    public static final Schema SCHEMA_4 = SCHEMA_3;</span>
+    
+<span class="fc" id="L79">    public static final Schema SCHEMA_5 = SCHEMA_4;</span>
+    
+<span class="fc" id="L81">    public static final Schema SCHEMA_6 = SCHEMA_5;</span>
+    
+<span class="fc" id="L83">    public static final Schema SCHEMA_7 = SCHEMA_6;</span>
+    
+<span class="fc" id="L85">    public static final Schema SCHEMA_8 = SCHEMA_7;</span>
+    
+<span class="fc" id="L87">    public static final Schema SCHEMA_9 =</span>
+        new Schema(
+            new Field(&quot;transactional_id&quot;, Type.COMPACT_NULLABLE_STRING, &quot;The transactional ID, or null if the producer is not transactional.&quot;),
+            new Field(&quot;acks&quot;, Type.INT16, &quot;The number of acknowledgments the producer requires the leader to have received before considering a request complete. Allowed values: 0 for no acknowledgments, 1 for only the leader and -1 for the full ISR.&quot;),
+            new Field(&quot;timeout_ms&quot;, Type.INT32, &quot;The timeout to await a response in milliseconds.&quot;),
+            new Field(&quot;topic_data&quot;, new CompactArrayOf(TopicProduceData.SCHEMA_9), &quot;Each topic to produce to.&quot;),
+<span class="fc" id="L93">            TaggedFieldsSection.of(</span>
+            )
+        );
+    
+<span class="fc" id="L97">    public static final Schema[] SCHEMAS = new Schema[] {</span>
+        SCHEMA_0,
+        SCHEMA_1,
+        SCHEMA_2,
+        SCHEMA_3,
+        SCHEMA_4,
+        SCHEMA_5,
+        SCHEMA_6,
+        SCHEMA_7,
+        SCHEMA_8,
+        SCHEMA_9
+    };
+    
+    public static final short LOWEST_SUPPORTED_VERSION = 0;
+    public static final short HIGHEST_SUPPORTED_VERSION = 9;
+    
+<span class="nc" id="L113">    public ProduceRequestData(Readable _readable, short _version) {</span>
+<span class="nc" id="L114">        read(_readable, _version);</span>
+<span class="nc" id="L115">    }</span>
+    
+<span class="nc" id="L117">    public ProduceRequestData() {</span>
+<span class="nc" id="L118">        this.transactionalId = null;</span>
+<span class="nc" id="L119">        this.acks = (short) 0;</span>
+<span class="nc" id="L120">        this.timeoutMs = 0;</span>
+<span class="nc" id="L121">        this.topicData = new TopicProduceDataCollection(0);</span>
+<span class="nc" id="L122">    }</span>
+    
+    @Override
+    public short apiKey() {
+<span class="nc" id="L126">        return 0;</span>
+    }
+    
+    @Override
+    public short lowestSupportedVersion() {
+<span class="nc" id="L131">        return 0;</span>
+    }
+    
+    @Override
+    public short highestSupportedVersion() {
+<span class="nc" id="L136">        return 9;</span>
+    }
+    
+    @Override
+    public void read(Readable _readable, short _version) {
+<span class="nc bnc" id="L141" title="All 2 branches missed.">        if (_version &gt;= 3) {</span>
+            int length;
+<span class="nc bnc" id="L143" title="All 2 branches missed.">            if (_version &gt;= 9) {</span>
+<span class="nc" id="L144">                length = _readable.readUnsignedVarint() - 1;</span>
+            } else {
+<span class="nc" id="L146">                length = _readable.readShort();</span>
+            }
+<span class="nc bnc" id="L148" title="All 2 branches missed.">            if (length &lt; 0) {</span>
+<span class="nc" id="L149">                this.transactionalId = null;</span>
+<span class="nc bnc" id="L150" title="All 2 branches missed.">            } else if (length &gt; 0x7fff) {</span>
+<span class="nc" id="L151">                throw new RuntimeException(&quot;string field transactionalId had invalid length &quot; + length);</span>
+            } else {
+<span class="nc" id="L153">                this.transactionalId = _readable.readString(length);</span>
+            }
+<span class="nc" id="L155">        } else {</span>
+<span class="nc" id="L156">            this.transactionalId = null;</span>
+        }
+<span class="nc" id="L158">        this.acks = _readable.readShort();</span>
+<span class="nc" id="L159">        this.timeoutMs = _readable.readInt();</span>
+        {
+<span class="nc bnc" id="L161" title="All 2 branches missed.">            if (_version &gt;= 9) {</span>
+                int arrayLength;
+<span class="nc" id="L163">                arrayLength = _readable.readUnsignedVarint() - 1;</span>
+<span class="nc bnc" id="L164" title="All 2 branches missed.">                if (arrayLength &lt; 0) {</span>
+<span class="nc" id="L165">                    throw new RuntimeException(&quot;non-nullable field topicData was serialized as null&quot;);</span>
+                } else {
+<span class="nc" id="L167">                    TopicProduceDataCollection newCollection = new TopicProduceDataCollection(arrayLength);</span>
+<span class="nc bnc" id="L168" title="All 2 branches missed.">                    for (int i = 0; i &lt; arrayLength; i++) {</span>
+<span class="nc" id="L169">                        newCollection.add(new TopicProduceData(_readable, _version));</span>
+                    }
+<span class="nc" id="L171">                    this.topicData = newCollection;</span>
+                }
+<span class="nc" id="L173">            } else {</span>
+                int arrayLength;
+<span class="nc" id="L175">                arrayLength = _readable.readInt();</span>
+<span class="nc bnc" id="L176" title="All 2 branches missed.">                if (arrayLength &lt; 0) {</span>
+<span class="nc" id="L177">                    throw new RuntimeException(&quot;non-nullable field topicData was serialized as null&quot;);</span>
+                } else {
+<span class="nc" id="L179">                    TopicProduceDataCollection newCollection = new TopicProduceDataCollection(arrayLength);</span>
+<span class="nc bnc" id="L180" title="All 2 branches missed.">                    for (int i = 0; i &lt; arrayLength; i++) {</span>
+<span class="nc" id="L181">                        newCollection.add(new TopicProduceData(_readable, _version));</span>
+                    }
+<span class="nc" id="L183">                    this.topicData = newCollection;</span>
+                }
+            }
+        }
+<span class="nc" id="L187">        this._unknownTaggedFields = null;</span>
+<span class="nc bnc" id="L188" title="All 2 branches missed.">        if (_version &gt;= 9) {</span>
+<span class="nc" id="L189">            int _numTaggedFields = _readable.readUnsignedVarint();</span>
+<span class="nc bnc" id="L190" title="All 2 branches missed.">            for (int _i = 0; _i &lt; _numTaggedFields; _i++) {</span>
+<span class="nc" id="L191">                int _tag = _readable.readUnsignedVarint();</span>
+<span class="nc" id="L192">                int _size = _readable.readUnsignedVarint();</span>
+<span class="nc" id="L193">                switch (_tag) {</span>
+                    default:
+<span class="nc" id="L195">                        this._unknownTaggedFields = _readable.readUnknownTaggedField(this._unknownTaggedFields, _tag, _size);</span>
+                        break;
+                }
+            }
+        }
+<span class="nc" id="L200">    }</span>
+    
+    @Override
+    public void write(Writable _writable, ObjectSerializationCache _cache, short _version) {
+<span class="nc" id="L204">        doWrite(_writable, _cache, _version);</span>
+<span class="nc" id="L205">    }</span>
+    
+    public void doWrite(Writable _writable, ObjectSerializationCache _cache, short _version) {
+<span class="nc" id="L208">        int _numTaggedFields = 0;</span>
+<span class="nc bnc" id="L209" title="All 2 branches missed.">        if (_version &gt;= 3) {</span>
+<span class="nc bnc" id="L210" title="All 2 branches missed.">            if (transactionalId == null) {</span>
+<span class="nc bnc" id="L211" title="All 2 branches missed.">                if (_version &gt;= 9) {</span>
+<span class="nc" id="L212">                    _writable.writeUnsignedVarint(0);</span>
+                } else {
+<span class="nc" id="L214">                    _writable.writeShort((short) -1);</span>
+                }
+            } else {
+<span class="nc" id="L217">                byte[] _stringBytes = _cache.getSerializedValue(transactionalId);</span>
+<span class="nc bnc" id="L218" title="All 2 branches missed.">                if (_version &gt;= 9) {</span>
+<span class="nc" id="L219">                    _writable.writeUnsignedVarint(_stringBytes.length + 1);</span>
+                } else {
+<span class="nc" id="L221">                    _writable.writeShort((short) _stringBytes.length);</span>
+                }
+<span class="nc" id="L223">                _writable.writeByteArray(_stringBytes);</span>
+<span class="nc" id="L224">            }</span>
+        } else {
+<span class="nc bnc" id="L226" title="All 2 branches missed.">            if (this.transactionalId != null) {</span>
+<span class="nc" id="L227">                throw new UnsupportedVersionException(&quot;Attempted to write a non-default transactionalId at version &quot; + _version);</span>
+            }
+        }
+<span class="nc" id="L230">        _writable.writeShort(acks);</span>
+<span class="nc" id="L231">        _writable.writeInt(timeoutMs);</span>
+<span class="nc bnc" id="L232" title="All 2 branches missed.">        if (_version &gt;= 9) {</span>
+<span class="nc" id="L233">            _writable.writeUnsignedVarint(topicData.size() + 1);</span>
+<span class="nc bnc" id="L234" title="All 2 branches missed.">            for (TopicProduceData topicDataElement : topicData) {</span>
+<span class="nc" id="L235">                topicDataElement.write(_writable, _cache, _version);</span>
+<span class="nc" id="L236">            }</span>
+        } else {
+<span class="nc" id="L238">            _writable.writeInt(topicData.size());</span>
+<span class="nc bnc" id="L239" title="All 2 branches missed.">            for (TopicProduceData topicDataElement : topicData) {</span>
+<span class="nc" id="L240">                topicDataElement.write(_writable, _cache, _version);</span>
+<span class="nc" id="L241">            }</span>
+        }
+<span class="nc" id="L243">        RawTaggedFieldWriter _rawWriter = RawTaggedFieldWriter.forFields(_unknownTaggedFields);</span>
+<span class="nc" id="L244">        _numTaggedFields += _rawWriter.numFields();</span>
+<span class="nc bnc" id="L245" title="All 2 branches missed.">        if (_version &gt;= 9) {</span>
+<span class="nc" id="L246">            _writable.writeUnsignedVarint(_numTaggedFields);</span>
+<span class="nc" id="L247">            _rawWriter.writeRawTags(_writable, Integer.MAX_VALUE);</span>
+        } else {
+<span class="nc bnc" id="L249" title="All 2 branches missed.">            if (_numTaggedFields &gt; 0) {</span>
+<span class="nc" id="L250">                throw new UnsupportedVersionException(&quot;Tagged fields were set, but version &quot; + _version + &quot; of this message does not support them.&quot;);</span>
+            }
+        }
+<span class="nc" id="L253">    }</span>
+    
+    @Override
+    public void addSize(MessageSizeAccumulator _size, ObjectSerializationCache _cache, short _version) {
+<span class="nc" id="L257">        int _numTaggedFields = 0;</span>
+<span class="nc bnc" id="L258" title="All 2 branches missed.">        if (_version &gt;= 3) {</span>
+<span class="nc bnc" id="L259" title="All 2 branches missed.">            if (transactionalId == null) {</span>
+<span class="nc bnc" id="L260" title="All 2 branches missed.">                if (_version &gt;= 9) {</span>
+<span class="nc" id="L261">                    _size.addBytes(1);</span>
+                } else {
+<span class="nc" id="L263">                    _size.addBytes(2);</span>
+                }
+            } else {
+<span class="nc" id="L266">                byte[] _stringBytes = transactionalId.getBytes(StandardCharsets.UTF_8);</span>
+<span class="nc bnc" id="L267" title="All 2 branches missed.">                if (_stringBytes.length &gt; 0x7fff) {</span>
+<span class="nc" id="L268">                    throw new RuntimeException(&quot;'transactionalId' field is too long to be serialized&quot;);</span>
+                }
+<span class="nc" id="L270">                _cache.cacheSerializedValue(transactionalId, _stringBytes);</span>
+<span class="nc bnc" id="L271" title="All 2 branches missed.">                if (_version &gt;= 9) {</span>
+<span class="nc" id="L272">                    _size.addBytes(_stringBytes.length + ByteUtils.sizeOfUnsignedVarint(_stringBytes.length + 1));</span>
+                } else {
+<span class="nc" id="L274">                    _size.addBytes(_stringBytes.length + 2);</span>
+                }
+            }
+        }
+<span class="nc" id="L278">        _size.addBytes(2);</span>
+<span class="nc" id="L279">        _size.addBytes(4);</span>
+        {
+<span class="nc bnc" id="L281" title="All 2 branches missed.">            if (_version &gt;= 9) {</span>
+<span class="nc" id="L282">                _size.addBytes(ByteUtils.sizeOfUnsignedVarint(topicData.size() + 1));</span>
+            } else {
+<span class="nc" id="L284">                _size.addBytes(4);</span>
+            }
+<span class="nc bnc" id="L286" title="All 2 branches missed.">            for (TopicProduceData topicDataElement : topicData) {</span>
+<span class="nc" id="L287">                topicDataElement.addSize(_size, _cache, _version);</span>
+<span class="nc" id="L288">            }</span>
+        }
+<span class="nc bnc" id="L290" title="All 2 branches missed.">        if (_unknownTaggedFields != null) {</span>
+<span class="nc" id="L291">            _numTaggedFields += _unknownTaggedFields.size();</span>
+<span class="nc bnc" id="L292" title="All 2 branches missed.">            for (RawTaggedField _field : _unknownTaggedFields) {</span>
+<span class="nc" id="L293">                _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_field.tag()));</span>
+<span class="nc" id="L294">                _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_field.size()));</span>
+<span class="nc" id="L295">                _size.addBytes(_field.size());</span>
+<span class="nc" id="L296">            }</span>
+        }
+<span class="nc bnc" id="L298" title="All 2 branches missed.">        if (_version &gt;= 9) {</span>
+<span class="nc" id="L299">            _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_numTaggedFields));</span>
+        } else {
+<span class="nc bnc" id="L301" title="All 2 branches missed.">            if (_numTaggedFields &gt; 0) {</span>
+<span class="nc" id="L302">                throw new UnsupportedVersionException(&quot;Tagged fields were set, but version &quot; + _version + &quot; of this message does not support them.&quot;);</span>
+            }
+        }
+<span class="nc" id="L305">    }</span>
+    
+    @Override
+    public boolean equals(Object obj) {
+<span class="nc bnc" id="L309" title="All 2 branches missed.">        if (!(obj instanceof ProduceRequestData)) return false;</span>
+<span class="nc" id="L310">        ProduceRequestData other = (ProduceRequestData) obj;</span>
+<span class="nc bnc" id="L311" title="All 2 branches missed.">        if (this.transactionalId == null) {</span>
+<span class="nc bnc" id="L312" title="All 2 branches missed.">            if (other.transactionalId != null) return false;</span>
+        } else {
+<span class="nc bnc" id="L314" title="All 2 branches missed.">            if (!this.transactionalId.equals(other.transactionalId)) return false;</span>
+        }
+<span class="nc bnc" id="L316" title="All 2 branches missed.">        if (acks != other.acks) return false;</span>
+<span class="nc bnc" id="L317" title="All 2 branches missed.">        if (timeoutMs != other.timeoutMs) return false;</span>
+<span class="nc bnc" id="L318" title="All 2 branches missed.">        if (this.topicData == null) {</span>
+<span class="nc bnc" id="L319" title="All 2 branches missed.">            if (other.topicData != null) return false;</span>
+        } else {
+<span class="nc bnc" id="L321" title="All 2 branches missed.">            if (!this.topicData.equals(other.topicData)) return false;</span>
+        }
+<span class="nc" id="L323">        return MessageUtil.compareRawTaggedFields(_unknownTaggedFields, other._unknownTaggedFields);</span>
+    }
+    
+    @Override
+    public int hashCode() {
+<span class="nc" id="L328">        int hashCode = 0;</span>
+<span class="nc bnc" id="L329" title="All 2 branches missed.">        hashCode = 31 * hashCode + (transactionalId == null ? 0 : transactionalId.hashCode());</span>
+<span class="nc" id="L330">        hashCode = 31 * hashCode + acks;</span>
+<span class="nc" id="L331">        hashCode = 31 * hashCode + timeoutMs;</span>
+<span class="nc bnc" id="L332" title="All 2 branches missed.">        hashCode = 31 * hashCode + (topicData == null ? 0 : topicData.hashCode());</span>
+<span class="nc" id="L333">        return hashCode;</span>
+    }
+    
+    @Override
+    public ProduceRequestData duplicate() {
+<span class="nc" id="L338">        ProduceRequestData _duplicate = new ProduceRequestData();</span>
+<span class="nc bnc" id="L339" title="All 2 branches missed.">        if (transactionalId == null) {</span>
+<span class="nc" id="L340">            _duplicate.transactionalId = null;</span>
+        } else {
+<span class="nc" id="L342">            _duplicate.transactionalId = transactionalId;</span>
+        }
+<span class="nc" id="L344">        _duplicate.acks = acks;</span>
+<span class="nc" id="L345">        _duplicate.timeoutMs = timeoutMs;</span>
+<span class="nc" id="L346">        TopicProduceDataCollection newTopicData = new TopicProduceDataCollection(topicData.size());</span>
+<span class="nc bnc" id="L347" title="All 2 branches missed.">        for (TopicProduceData _element : topicData) {</span>
+<span class="nc" id="L348">            newTopicData.add(_element.duplicate());</span>
+<span class="nc" id="L349">        }</span>
+<span class="nc" id="L350">        _duplicate.topicData = newTopicData;</span>
+<span class="nc" id="L351">        return _duplicate;</span>
+    }
+    
+    @Override
+    public String toString() {
+<span class="nc" id="L356">        return &quot;ProduceRequestData(&quot;</span>
+<span class="nc bnc" id="L357" title="All 2 branches missed.">            + &quot;transactionalId=&quot; + ((transactionalId == null) ? &quot;null&quot; : &quot;'&quot; + transactionalId.toString() + &quot;'&quot;)</span>
+            + &quot;, acks=&quot; + acks
+            + &quot;, timeoutMs=&quot; + timeoutMs
+<span class="nc" id="L360">            + &quot;, topicData=&quot; + MessageUtil.deepToString(topicData.iterator())</span>
+            + &quot;)&quot;;
+    }
+    
+    public String transactionalId() {
+<span class="nc" id="L365">        return this.transactionalId;</span>
+    }
+    
+    public short acks() {
+<span class="nc" id="L369">        return this.acks;</span>
+    }
+    
+    public int timeoutMs() {
+<span class="nc" id="L373">        return this.timeoutMs;</span>
+    }
+    
+    public TopicProduceDataCollection topicData() {
+<span class="nc" id="L377">        return this.topicData;</span>
+    }
+    
+    @Override
+    public List&lt;RawTaggedField&gt; unknownTaggedFields() {
+<span class="nc bnc" id="L382" title="All 2 branches missed.">        if (_unknownTaggedFields == null) {</span>
+<span class="nc" id="L383">            _unknownTaggedFields = new ArrayList&lt;&gt;(0);</span>
+        }
+<span class="nc" id="L385">        return _unknownTaggedFields;</span>
+    }
+    
+    public ProduceRequestData setTransactionalId(String v) {
+<span class="nc" id="L389">        this.transactionalId = v;</span>
+<span class="nc" id="L390">        return this;</span>
+    }
+    
+    public ProduceRequestData setAcks(short v) {
+<span class="nc" id="L394">        this.acks = v;</span>
+<span class="nc" id="L395">        return this;</span>
+    }
+    
+    public ProduceRequestData setTimeoutMs(int v) {
+<span class="nc" id="L399">        this.timeoutMs = v;</span>
+<span class="nc" id="L400">        return this;</span>
+    }
+    
+    public ProduceRequestData setTopicData(TopicProduceDataCollection v) {
+<span class="nc" id="L404">        this.topicData = v;</span>
+<span class="nc" id="L405">        return this;</span>
+    }
+    
+    public static class TopicProduceData implements Message, ImplicitLinkedHashMultiCollection.Element {
+        String name;
+        List&lt;PartitionProduceData&gt; partitionData;
+        private List&lt;RawTaggedField&gt; _unknownTaggedFields;
+        private int next;
+        private int prev;
+        
+<span class="fc" id="L415">        public static final Schema SCHEMA_0 =</span>
+            new Schema(
+                new Field(&quot;name&quot;, Type.STRING, &quot;The topic name.&quot;),
+                new Field(&quot;partition_data&quot;, new ArrayOf(PartitionProduceData.SCHEMA_0), &quot;Each partition to produce to.&quot;)
+            );
+        
+<span class="fc" id="L421">        public static final Schema SCHEMA_1 = SCHEMA_0;</span>
+        
+<span class="fc" id="L423">        public static final Schema SCHEMA_2 = SCHEMA_1;</span>
+        
+<span class="fc" id="L425">        public static final Schema SCHEMA_3 = SCHEMA_2;</span>
+        
+<span class="fc" id="L427">        public static final Schema SCHEMA_4 = SCHEMA_3;</span>
+        
+<span class="fc" id="L429">        public static final Schema SCHEMA_5 = SCHEMA_4;</span>
+        
+<span class="fc" id="L431">        public static final Schema SCHEMA_6 = SCHEMA_5;</span>
+        
+<span class="fc" id="L433">        public static final Schema SCHEMA_7 = SCHEMA_6;</span>
+        
+<span class="fc" id="L435">        public static final Schema SCHEMA_8 = SCHEMA_7;</span>
+        
+<span class="fc" id="L437">        public static final Schema SCHEMA_9 =</span>
+            new Schema(
+                new Field(&quot;name&quot;, Type.COMPACT_STRING, &quot;The topic name.&quot;),
+                new Field(&quot;partition_data&quot;, new CompactArrayOf(PartitionProduceData.SCHEMA_9), &quot;Each partition to produce to.&quot;),
+<span class="fc" id="L441">                TaggedFieldsSection.of(</span>
+                )
+            );
+        
+<span class="fc" id="L445">        public static final Schema[] SCHEMAS = new Schema[] {</span>
+            SCHEMA_0,
+            SCHEMA_1,
+            SCHEMA_2,
+            SCHEMA_3,
+            SCHEMA_4,
+            SCHEMA_5,
+            SCHEMA_6,
+            SCHEMA_7,
+            SCHEMA_8,
+            SCHEMA_9
+        };
+        
+        public static final short LOWEST_SUPPORTED_VERSION = 0;
+        public static final short HIGHEST_SUPPORTED_VERSION = 9;
+        
+<span class="nc" id="L461">        public TopicProduceData(Readable _readable, short _version) {</span>
+<span class="nc" id="L462">            read(_readable, _version);</span>
+<span class="nc" id="L463">            this.prev = ImplicitLinkedHashCollection.INVALID_INDEX;</span>
+<span class="nc" id="L464">            this.next = ImplicitLinkedHashCollection.INVALID_INDEX;</span>
+<span class="nc" id="L465">        }</span>
+        
+<span class="nc" id="L467">        public TopicProduceData() {</span>
+<span class="nc" id="L468">            this.name = &quot;&quot;;</span>
+<span class="nc" id="L469">            this.partitionData = new ArrayList&lt;PartitionProduceData&gt;(0);</span>
+<span class="nc" id="L470">            this.prev = ImplicitLinkedHashCollection.INVALID_INDEX;</span>
+<span class="nc" id="L471">            this.next = ImplicitLinkedHashCollection.INVALID_INDEX;</span>
+<span class="nc" id="L472">        }</span>
+        
+        
+        @Override
+        public short lowestSupportedVersion() {
+<span class="nc" id="L477">            return 0;</span>
+        }
+        
+        @Override
+        public short highestSupportedVersion() {
+<span class="nc" id="L482">            return 9;</span>
+        }
+        
+        @Override
+        public void read(Readable _readable, short _version) {
+<span class="nc bnc" id="L487" title="All 2 branches missed.">            if (_version &gt; 9) {</span>
+<span class="nc" id="L488">                throw new UnsupportedVersionException(&quot;Can't read version &quot; + _version + &quot; of TopicProduceData&quot;);</span>
+            }
+            {
+                int length;
+<span class="nc bnc" id="L492" title="All 2 branches missed.">                if (_version &gt;= 9) {</span>
+<span class="nc" id="L493">                    length = _readable.readUnsignedVarint() - 1;</span>
+                } else {
+<span class="nc" id="L495">                    length = _readable.readShort();</span>
+                }
+<span class="nc bnc" id="L497" title="All 2 branches missed.">                if (length &lt; 0) {</span>
+<span class="nc" id="L498">                    throw new RuntimeException(&quot;non-nullable field name was serialized as null&quot;);</span>
+<span class="nc bnc" id="L499" title="All 2 branches missed.">                } else if (length &gt; 0x7fff) {</span>
+<span class="nc" id="L500">                    throw new RuntimeException(&quot;string field name had invalid length &quot; + length);</span>
+                } else {
+<span class="nc" id="L502">                    this.name = _readable.readString(length);</span>
+                }
+            }
+            {
+<span class="nc bnc" id="L506" title="All 2 branches missed.">                if (_version &gt;= 9) {</span>
+                    int arrayLength;
+<span class="nc" id="L508">                    arrayLength = _readable.readUnsignedVarint() - 1;</span>
+<span class="nc bnc" id="L509" title="All 2 branches missed.">                    if (arrayLength &lt; 0) {</span>
+<span class="nc" id="L510">                        throw new RuntimeException(&quot;non-nullable field partitionData was serialized as null&quot;);</span>
+                    } else {
+<span class="nc" id="L512">                        ArrayList&lt;PartitionProduceData&gt; newCollection = new ArrayList&lt;&gt;(arrayLength);</span>
+<span class="nc bnc" id="L513" title="All 2 branches missed.">                        for (int i = 0; i &lt; arrayLength; i++) {</span>
+<span class="nc" id="L514">                            newCollection.add(new PartitionProduceData(_readable, _version));</span>
+                        }
+<span class="nc" id="L516">                        this.partitionData = newCollection;</span>
+                    }
+<span class="nc" id="L518">                } else {</span>
+                    int arrayLength;
+<span class="nc" id="L520">                    arrayLength = _readable.readInt();</span>
+<span class="nc bnc" id="L521" title="All 2 branches missed.">                    if (arrayLength &lt; 0) {</span>
+<span class="nc" id="L522">                        throw new RuntimeException(&quot;non-nullable field partitionData was serialized as null&quot;);</span>
+                    } else {
+<span class="nc" id="L524">                        ArrayList&lt;PartitionProduceData&gt; newCollection = new ArrayList&lt;&gt;(arrayLength);</span>
+<span class="nc bnc" id="L525" title="All 2 branches missed.">                        for (int i = 0; i &lt; arrayLength; i++) {</span>
+<span class="nc" id="L526">                            newCollection.add(new PartitionProduceData(_readable, _version));</span>
+                        }
+<span class="nc" id="L528">                        this.partitionData = newCollection;</span>
+                    }
+                }
+            }
+<span class="nc" id="L532">            this._unknownTaggedFields = null;</span>
+<span class="nc bnc" id="L533" title="All 2 branches missed.">            if (_version &gt;= 9) {</span>
+<span class="nc" id="L534">                int _numTaggedFields = _readable.readUnsignedVarint();</span>
+<span class="nc bnc" id="L535" title="All 2 branches missed.">                for (int _i = 0; _i &lt; _numTaggedFields; _i++) {</span>
+<span class="nc" id="L536">                    int _tag = _readable.readUnsignedVarint();</span>
+<span class="nc" id="L537">                    int _size = _readable.readUnsignedVarint();</span>
+<span class="nc" id="L538">                    switch (_tag) {</span>
+                        default:
+<span class="nc" id="L540">                            this._unknownTaggedFields = _readable.readUnknownTaggedField(this._unknownTaggedFields, _tag, _size);</span>
+                            break;
+                    }
+                }
+            }
+<span class="nc" id="L545">        }</span>
+        
+        @Override
+        public void write(Writable _writable, ObjectSerializationCache _cache, short _version) {
+<span class="nc" id="L549">            doWrite(_writable, _cache, _version);</span>
+<span class="nc" id="L550">        }</span>
+        
+        public void doWrite(Writable _writable, ObjectSerializationCache _cache, short _version) {
+<span class="nc" id="L553">            int _numTaggedFields = 0;</span>
+            {
+<span class="nc" id="L555">                byte[] _stringBytes = _cache.getSerializedValue(name);</span>
+<span class="nc bnc" id="L556" title="All 2 branches missed.">                if (_version &gt;= 9) {</span>
+<span class="nc" id="L557">                    _writable.writeUnsignedVarint(_stringBytes.length + 1);</span>
+                } else {
+<span class="nc" id="L559">                    _writable.writeShort((short) _stringBytes.length);</span>
+                }
+<span class="nc" id="L561">                _writable.writeByteArray(_stringBytes);</span>
+            }
+<span class="nc bnc" id="L563" title="All 2 branches missed.">            if (_version &gt;= 9) {</span>
+<span class="nc" id="L564">                _writable.writeUnsignedVarint(partitionData.size() + 1);</span>
+<span class="nc bnc" id="L565" title="All 2 branches missed.">                for (PartitionProduceData partitionDataElement : partitionData) {</span>
+<span class="nc" id="L566">                    partitionDataElement.write(_writable, _cache, _version);</span>
+<span class="nc" id="L567">                }</span>
+            } else {
+<span class="nc" id="L569">                _writable.writeInt(partitionData.size());</span>
+<span class="nc bnc" id="L570" title="All 2 branches missed.">                for (PartitionProduceData partitionDataElement : partitionData) {</span>
+<span class="nc" id="L571">                    partitionDataElement.write(_writable, _cache, _version);</span>
+<span class="nc" id="L572">                }</span>
+            }
+<span class="nc" id="L574">            RawTaggedFieldWriter _rawWriter = RawTaggedFieldWriter.forFields(_unknownTaggedFields);</span>
+<span class="nc" id="L575">            _numTaggedFields += _rawWriter.numFields();</span>
+<span class="nc bnc" id="L576" title="All 2 branches missed.">            if (_version &gt;= 9) {</span>
+<span class="nc" id="L577">                _writable.writeUnsignedVarint(_numTaggedFields);</span>
+<span class="nc" id="L578">                _rawWriter.writeRawTags(_writable, Integer.MAX_VALUE);</span>
+            } else {
+<span class="nc bnc" id="L580" title="All 2 branches missed.">                if (_numTaggedFields &gt; 0) {</span>
+<span class="nc" id="L581">                    throw new UnsupportedVersionException(&quot;Tagged fields were set, but version &quot; + _version + &quot; of this message does not support them.&quot;);</span>
+                }
+            }
+<span class="nc" id="L584">        }</span>
+        
+        @Override
+        public void addSize(MessageSizeAccumulator _size, ObjectSerializationCache _cache, short _version) {
+<span class="nc" id="L588">            int _numTaggedFields = 0;</span>
+<span class="nc bnc" id="L589" title="All 2 branches missed.">            if (_version &gt; 9) {</span>
+<span class="nc" id="L590">                throw new UnsupportedVersionException(&quot;Can't size version &quot; + _version + &quot; of TopicProduceData&quot;);</span>
+            }
+            {
+<span class="nc" id="L593">                byte[] _stringBytes = name.getBytes(StandardCharsets.UTF_8);</span>
+<span class="nc bnc" id="L594" title="All 2 branches missed.">                if (_stringBytes.length &gt; 0x7fff) {</span>
+<span class="nc" id="L595">                    throw new RuntimeException(&quot;'name' field is too long to be serialized&quot;);</span>
+                }
+<span class="nc" id="L597">                _cache.cacheSerializedValue(name, _stringBytes);</span>
+<span class="nc bnc" id="L598" title="All 2 branches missed.">                if (_version &gt;= 9) {</span>
+<span class="nc" id="L599">                    _size.addBytes(_stringBytes.length + ByteUtils.sizeOfUnsignedVarint(_stringBytes.length + 1));</span>
+                } else {
+<span class="nc" id="L601">                    _size.addBytes(_stringBytes.length + 2);</span>
+                }
+            }
+            {
+<span class="nc bnc" id="L605" title="All 2 branches missed.">                if (_version &gt;= 9) {</span>
+<span class="nc" id="L606">                    _size.addBytes(ByteUtils.sizeOfUnsignedVarint(partitionData.size() + 1));</span>
+                } else {
+<span class="nc" id="L608">                    _size.addBytes(4);</span>
+                }
+<span class="nc bnc" id="L610" title="All 2 branches missed.">                for (PartitionProduceData partitionDataElement : partitionData) {</span>
+<span class="nc" id="L611">                    partitionDataElement.addSize(_size, _cache, _version);</span>
+<span class="nc" id="L612">                }</span>
+            }
+<span class="nc bnc" id="L614" title="All 2 branches missed.">            if (_unknownTaggedFields != null) {</span>
+<span class="nc" id="L615">                _numTaggedFields += _unknownTaggedFields.size();</span>
+<span class="nc bnc" id="L616" title="All 2 branches missed.">                for (RawTaggedField _field : _unknownTaggedFields) {</span>
+<span class="nc" id="L617">                    _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_field.tag()));</span>
+<span class="nc" id="L618">                    _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_field.size()));</span>
+<span class="nc" id="L619">                    _size.addBytes(_field.size());</span>
+<span class="nc" id="L620">                }</span>
+            }
+<span class="nc bnc" id="L622" title="All 2 branches missed.">            if (_version &gt;= 9) {</span>
+<span class="nc" id="L623">                _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_numTaggedFields));</span>
+            } else {
+<span class="nc bnc" id="L625" title="All 2 branches missed.">                if (_numTaggedFields &gt; 0) {</span>
+<span class="nc" id="L626">                    throw new UnsupportedVersionException(&quot;Tagged fields were set, but version &quot; + _version + &quot; of this message does not support them.&quot;);</span>
+                }
+            }
+<span class="nc" id="L629">        }</span>
+        
+        @Override
+        public boolean elementKeysAreEqual(Object obj) {
+<span class="nc bnc" id="L633" title="All 2 branches missed.">            if (!(obj instanceof TopicProduceData)) return false;</span>
+<span class="nc" id="L634">            TopicProduceData other = (TopicProduceData) obj;</span>
+<span class="nc bnc" id="L635" title="All 2 branches missed.">            if (this.name == null) {</span>
+<span class="nc bnc" id="L636" title="All 2 branches missed.">                if (other.name != null) return false;</span>
+            } else {
+<span class="nc bnc" id="L638" title="All 2 branches missed.">                if (!this.name.equals(other.name)) return false;</span>
+            }
+<span class="nc" id="L640">            return true;</span>
+        }
+        
+        @Override
+        public boolean equals(Object obj) {
+<span class="nc bnc" id="L645" title="All 2 branches missed.">            if (!(obj instanceof TopicProduceData)) return false;</span>
+<span class="nc" id="L646">            TopicProduceData other = (TopicProduceData) obj;</span>
+<span class="nc bnc" id="L647" title="All 2 branches missed.">            if (this.name == null) {</span>
+<span class="nc bnc" id="L648" title="All 2 branches missed.">                if (other.name != null) return false;</span>
+            } else {
+<span class="nc bnc" id="L650" title="All 2 branches missed.">                if (!this.name.equals(other.name)) return false;</span>
+            }
+<span class="nc bnc" id="L652" title="All 2 branches missed.">            if (this.partitionData == null) {</span>
+<span class="nc bnc" id="L653" title="All 2 branches missed.">                if (other.partitionData != null) return false;</span>
+            } else {
+<span class="nc bnc" id="L655" title="All 2 branches missed.">                if (!this.partitionData.equals(other.partitionData)) return false;</span>
+            }
+<span class="nc" id="L657">            return MessageUtil.compareRawTaggedFields(_unknownTaggedFields, other._unknownTaggedFields);</span>
+        }
+        
+        @Override
+        public int hashCode() {
+<span class="nc" id="L662">            int hashCode = 0;</span>
+<span class="nc bnc" id="L663" title="All 2 branches missed.">            hashCode = 31 * hashCode + (name == null ? 0 : name.hashCode());</span>
+<span class="nc" id="L664">            return hashCode;</span>
+        }
+        
+        @Override
+        public TopicProduceData duplicate() {
+<span class="nc" id="L669">            TopicProduceData _duplicate = new TopicProduceData();</span>
+<span class="nc" id="L670">            _duplicate.name = name;</span>
+<span class="nc" id="L671">            ArrayList&lt;PartitionProduceData&gt; newPartitionData = new ArrayList&lt;PartitionProduceData&gt;(partitionData.size());</span>
+<span class="nc bnc" id="L672" title="All 2 branches missed.">            for (PartitionProduceData _element : partitionData) {</span>
+<span class="nc" id="L673">                newPartitionData.add(_element.duplicate());</span>
+<span class="nc" id="L674">            }</span>
+<span class="nc" id="L675">            _duplicate.partitionData = newPartitionData;</span>
+<span class="nc" id="L676">            return _duplicate;</span>
+        }
+        
+        @Override
+        public String toString() {
+<span class="nc" id="L681">            return &quot;TopicProduceData(&quot;</span>
+<span class="nc bnc" id="L682" title="All 2 branches missed.">                + &quot;name=&quot; + ((name == null) ? &quot;null&quot; : &quot;'&quot; + name.toString() + &quot;'&quot;)</span>
+<span class="nc" id="L683">                + &quot;, partitionData=&quot; + MessageUtil.deepToString(partitionData.iterator())</span>
+                + &quot;)&quot;;
+        }
+        
+        public String name() {
+<span class="nc" id="L688">            return this.name;</span>
+        }
+        
+        public List&lt;PartitionProduceData&gt; partitionData() {
+<span class="nc" id="L692">            return this.partitionData;</span>
+        }
+        
+        @Override
+        public int next() {
+<span class="nc" id="L697">            return this.next;</span>
+        }
+        
+        @Override
+        public int prev() {
+<span class="nc" id="L702">            return this.prev;</span>
+        }
+        
+        @Override
+        public List&lt;RawTaggedField&gt; unknownTaggedFields() {
+<span class="nc bnc" id="L707" title="All 2 branches missed.">            if (_unknownTaggedFields == null) {</span>
+<span class="nc" id="L708">                _unknownTaggedFields = new ArrayList&lt;&gt;(0);</span>
+            }
+<span class="nc" id="L710">            return _unknownTaggedFields;</span>
+        }
+        
+        public TopicProduceData setName(String v) {
+<span class="nc" id="L714">            this.name = v;</span>
+<span class="nc" id="L715">            return this;</span>
+        }
+        
+        public TopicProduceData setPartitionData(List&lt;PartitionProduceData&gt; v) {
+<span class="nc" id="L719">            this.partitionData = v;</span>
+<span class="nc" id="L720">            return this;</span>
+        }
+        
+        @Override
+        public void setNext(int v) {
+<span class="nc" id="L725">            this.next = v;</span>
+<span class="nc" id="L726">        }</span>
+        
+        @Override
+        public void setPrev(int v) {
+<span class="nc" id="L730">            this.prev = v;</span>
+<span class="nc" id="L731">        }</span>
+    }
+    
+    public static class PartitionProduceData implements Message {
+        int index;
+        BaseRecords records;
+        private List&lt;RawTaggedField&gt; _unknownTaggedFields;
+        
+<span class="fc" id="L739">        public static final Schema SCHEMA_0 =</span>
+            new Schema(
+                new Field(&quot;index&quot;, Type.INT32, &quot;The partition index.&quot;),
+                new Field(&quot;records&quot;, Type.RECORDS, &quot;The record data to be produced.&quot;)
+            );
+        
+<span class="fc" id="L745">        public static final Schema SCHEMA_1 = SCHEMA_0;</span>
+        
+<span class="fc" id="L747">        public static final Schema SCHEMA_2 = SCHEMA_1;</span>
+        
+<span class="fc" id="L749">        public static final Schema SCHEMA_3 = SCHEMA_2;</span>
+        
+<span class="fc" id="L751">        public static final Schema SCHEMA_4 = SCHEMA_3;</span>
+        
+<span class="fc" id="L753">        public static final Schema SCHEMA_5 = SCHEMA_4;</span>
+        
+<span class="fc" id="L755">        public static final Schema SCHEMA_6 = SCHEMA_5;</span>
+        
+<span class="fc" id="L757">        public static final Schema SCHEMA_7 = SCHEMA_6;</span>
+        
+<span class="fc" id="L759">        public static final Schema SCHEMA_8 = SCHEMA_7;</span>
+        
+<span class="fc" id="L761">        public static final Schema SCHEMA_9 =</span>
+            new Schema(
+                new Field(&quot;index&quot;, Type.INT32, &quot;The partition index.&quot;),
+                new Field(&quot;records&quot;, Type.COMPACT_RECORDS, &quot;The record data to be produced.&quot;),
+<span class="fc" id="L765">                TaggedFieldsSection.of(</span>
+                )
+            );
+        
+<span class="fc" id="L769">        public static final Schema[] SCHEMAS = new Schema[] {</span>
+            SCHEMA_0,
+            SCHEMA_1,
+            SCHEMA_2,
+            SCHEMA_3,
+            SCHEMA_4,
+            SCHEMA_5,
+            SCHEMA_6,
+            SCHEMA_7,
+            SCHEMA_8,
+            SCHEMA_9
+        };
+        
+        public static final short LOWEST_SUPPORTED_VERSION = 0;
+        public static final short HIGHEST_SUPPORTED_VERSION = 9;
+        
+<span class="nc" id="L785">        public PartitionProduceData(Readable _readable, short _version) {</span>
+<span class="nc" id="L786">            read(_readable, _version);</span>
+<span class="nc" id="L787">        }</span>
+        
+<span class="nc" id="L789">        public PartitionProduceData() {</span>
+<span class="nc" id="L790">            this.index = 0;</span>
+<span class="nc" id="L791">            this.records = null;</span>
+<span class="nc" id="L792">        }</span>
+        
+        
+        @Override
+        public short lowestSupportedVersion() {
+<span class="nc" id="L797">            return 0;</span>
+        }
+        
+        @Override
+        public short highestSupportedVersion() {
+<span class="nc" id="L802">            return 9;</span>
+        }
+        
+        @Override
+        public void read(Readable _readable, short _version) {
+<span class="nc bnc" id="L807" title="All 2 branches missed.">            if (_version &gt; 9) {</span>
+<span class="nc" id="L808">                throw new UnsupportedVersionException(&quot;Can't read version &quot; + _version + &quot; of PartitionProduceData&quot;);</span>
+            }
+<span class="nc" id="L810">            this.index = _readable.readInt();</span>
+            {
+                int length;
+<span class="nc bnc" id="L813" title="All 2 branches missed.">                if (_version &gt;= 9) {</span>
+<span class="nc" id="L814">                    length = _readable.readUnsignedVarint() - 1;</span>
+                } else {
+<span class="nc" id="L816">                    length = _readable.readInt();</span>
+                }
+<span class="nc bnc" id="L818" title="All 2 branches missed.">                if (length &lt; 0) {</span>
+<span class="nc" id="L819">                    this.records = null;</span>
+                } else {
+<span class="nc" id="L821">                    this.records = _readable.readRecords(length);</span>
+                }
+            }
+<span class="nc" id="L824">            this._unknownTaggedFields = null;</span>
+<span class="nc bnc" id="L825" title="All 2 branches missed.">            if (_version &gt;= 9) {</span>
+<span class="nc" id="L826">                int _numTaggedFields = _readable.readUnsignedVarint();</span>
+<span class="nc bnc" id="L827" title="All 2 branches missed.">                for (int _i = 0; _i &lt; _numTaggedFields; _i++) {</span>
+<span class="nc" id="L828">                    int _tag = _readable.readUnsignedVarint();</span>
+<span class="nc" id="L829">                    int _size = _readable.readUnsignedVarint();</span>
+<span class="nc" id="L830">                    switch (_tag) {</span>
+                        default:
+<span class="nc" id="L832">                            this._unknownTaggedFields = _readable.readUnknownTaggedField(this._unknownTaggedFields, _tag, _size);</span>
+                            break;
+                    }
+                }
+            }
+<span class="nc" id="L837">        }</span>
+        
+        @Override
+        public void write(Writable _writable, ObjectSerializationCache _cache, short _version) {
+<span class="nc" id="L841">            doWrite(_writable, _cache, _version);</span>
+<span class="nc" id="L842">        }</span>
+        
+        public void doWrite(Writable _writable, ObjectSerializationCache _cache, short _version) {
+<span class="nc" id="L845">            int _numTaggedFields = 0;</span>
+<span class="nc" id="L846">            _writable.writeInt(index);</span>
+<span class="nc bnc" id="L847" title="All 2 branches missed.">            if (records == null) {</span>
+<span class="nc bnc" id="L848" title="All 2 branches missed.">                if (_version &gt;= 9) {</span>
+<span class="nc" id="L849">                    _writable.writeUnsignedVarint(0);</span>
+                } else {
+<span class="nc" id="L851">                    _writable.writeInt(-1);</span>
+                }
+            } else {
+<span class="nc bnc" id="L854" title="All 2 branches missed.">                if (_version &gt;= 9) {</span>
+<span class="nc" id="L855">                    _writable.writeUnsignedVarint(records.sizeInBytes() + 1);</span>
+                } else {
+<span class="nc" id="L857">                    _writable.writeInt(records.sizeInBytes());</span>
+                }
+<span class="nc" id="L859">                _writable.writeRecords(records);</span>
+            }
+<span class="nc" id="L861">            RawTaggedFieldWriter _rawWriter = RawTaggedFieldWriter.forFields(_unknownTaggedFields);</span>
+<span class="nc" id="L862">            _numTaggedFields += _rawWriter.numFields();</span>
+<span class="nc bnc" id="L863" title="All 2 branches missed.">            if (_version &gt;= 9) {</span>
+<span class="nc" id="L864">                _writable.writeUnsignedVarint(_numTaggedFields);</span>
+<span class="nc" id="L865">                _rawWriter.writeRawTags(_writable, Integer.MAX_VALUE);</span>
+            } else {
+<span class="nc bnc" id="L867" title="All 2 branches missed.">                if (_numTaggedFields &gt; 0) {</span>
+<span class="nc" id="L868">                    throw new UnsupportedVersionException(&quot;Tagged fields were set, but version &quot; + _version + &quot; of this message does not support them.&quot;);</span>
+                }
+            }
+<span class="nc" id="L871">        }</span>
+        
+        @Override
+        public void addSize(MessageSizeAccumulator _size, ObjectSerializationCache _cache, short _version) {
+<span class="nc" id="L875">            int _numTaggedFields = 0;</span>
+<span class="nc bnc" id="L876" title="All 2 branches missed.">            if (_version &gt; 9) {</span>
+<span class="nc" id="L877">                throw new UnsupportedVersionException(&quot;Can't size version &quot; + _version + &quot; of PartitionProduceData&quot;);</span>
+            }
+<span class="nc" id="L879">            _size.addBytes(4);</span>
+<span class="nc bnc" id="L880" title="All 2 branches missed.">            if (records == null) {</span>
+<span class="nc bnc" id="L881" title="All 2 branches missed.">                if (_version &gt;= 9) {</span>
+<span class="nc" id="L882">                    _size.addBytes(1);</span>
+                } else {
+<span class="nc" id="L884">                    _size.addBytes(4);</span>
+                }
+            } else {
+<span class="nc" id="L887">                _size.addZeroCopyBytes(records.sizeInBytes());</span>
+<span class="nc bnc" id="L888" title="All 2 branches missed.">                if (_version &gt;= 9) {</span>
+<span class="nc" id="L889">                    _size.addBytes(ByteUtils.sizeOfUnsignedVarint(records.sizeInBytes() + 1));</span>
+                } else {
+<span class="nc" id="L891">                    _size.addBytes(4);</span>
+                }
+            }
+<span class="nc bnc" id="L894" title="All 2 branches missed.">            if (_unknownTaggedFields != null) {</span>
+<span class="nc" id="L895">                _numTaggedFields += _unknownTaggedFields.size();</span>
+<span class="nc bnc" id="L896" title="All 2 branches missed.">                for (RawTaggedField _field : _unknownTaggedFields) {</span>
+<span class="nc" id="L897">                    _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_field.tag()));</span>
+<span class="nc" id="L898">                    _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_field.size()));</span>
+<span class="nc" id="L899">                    _size.addBytes(_field.size());</span>
+<span class="nc" id="L900">                }</span>
+            }
+<span class="nc bnc" id="L902" title="All 2 branches missed.">            if (_version &gt;= 9) {</span>
+<span class="nc" id="L903">                _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_numTaggedFields));</span>
+            } else {
+<span class="nc bnc" id="L905" title="All 2 branches missed.">                if (_numTaggedFields &gt; 0) {</span>
+<span class="nc" id="L906">                    throw new UnsupportedVersionException(&quot;Tagged fields were set, but version &quot; + _version + &quot; of this message does not support them.&quot;);</span>
+                }
+            }
+<span class="nc" id="L909">        }</span>
+        
+        @Override
+        public boolean equals(Object obj) {
+<span class="nc bnc" id="L913" title="All 2 branches missed.">            if (!(obj instanceof PartitionProduceData)) return false;</span>
+<span class="nc" id="L914">            PartitionProduceData other = (PartitionProduceData) obj;</span>
+<span class="nc bnc" id="L915" title="All 2 branches missed.">            if (index != other.index) return false;</span>
+<span class="nc bnc" id="L916" title="All 2 branches missed.">            if (!Objects.equals(this.records, other.records)) return false;</span>
+<span class="nc" id="L917">            return MessageUtil.compareRawTaggedFields(_unknownTaggedFields, other._unknownTaggedFields);</span>
+        }
+        
+        @Override
+        public int hashCode() {
+<span class="nc" id="L922">            int hashCode = 0;</span>
+<span class="nc" id="L923">            hashCode = 31 * hashCode + index;</span>
+<span class="nc" id="L924">            hashCode = 31 * hashCode + Objects.hashCode(records);</span>
+<span class="nc" id="L925">            return hashCode;</span>
+        }
+        
+        @Override
+        public PartitionProduceData duplicate() {
+<span class="nc" id="L930">            PartitionProduceData _duplicate = new PartitionProduceData();</span>
+<span class="nc" id="L931">            _duplicate.index = index;</span>
+<span class="nc bnc" id="L932" title="All 2 branches missed.">            if (records == null) {</span>
+<span class="nc" id="L933">                _duplicate.records = null;</span>
+            } else {
+<span class="nc" id="L935">                _duplicate.records = MemoryRecords.readableRecords(((MemoryRecords) records).buffer().duplicate());</span>
+            }
+<span class="nc" id="L937">            return _duplicate;</span>
+        }
+        
+        @Override
+        public String toString() {
+<span class="nc" id="L942">            return &quot;PartitionProduceData(&quot;</span>
+                + &quot;index=&quot; + index
+                + &quot;, records=&quot; + records
+                + &quot;)&quot;;
+        }
+        
+        public int index() {
+<span class="nc" id="L949">            return this.index;</span>
+        }
+        
+        public BaseRecords records() {
+<span class="nc" id="L953">            return this.records;</span>
+        }
+        
+        @Override
+        public List&lt;RawTaggedField&gt; unknownTaggedFields() {
+<span class="nc bnc" id="L958" title="All 2 branches missed.">            if (_unknownTaggedFields == null) {</span>
+<span class="nc" id="L959">                _unknownTaggedFields = new ArrayList&lt;&gt;(0);</span>
+            }
+<span class="nc" id="L961">            return _unknownTaggedFields;</span>
+        }
+        
+        public PartitionProduceData setIndex(int v) {
+<span class="nc" id="L965">            this.index = v;</span>
+<span class="nc" id="L966">            return this;</span>
+        }
+        
+        public PartitionProduceData setRecords(BaseRecords v) {
+<span class="nc" id="L970">            this.records = v;</span>
+<span class="nc" id="L971">            return this;</span>
+        }
+    }
+    
+    public static class TopicProduceDataCollection extends ImplicitLinkedHashMultiCollection&lt;TopicProduceData&gt; {
+        public TopicProduceDataCollection() {
+<span class="nc" id="L977">            super();</span>
+<span class="nc" id="L978">        }</span>
+        
+        public TopicProduceDataCollection(int expectedNumElements) {
+<span class="nc" id="L981">            super(expectedNumElements);</span>
+<span class="nc" id="L982">        }</span>
+        
+        public TopicProduceDataCollection(Iterator&lt;TopicProduceData&gt; iterator) {
+<span class="nc" id="L985">            super(iterator);</span>
+<span class="nc" id="L986">        }</span>
+        
+        public TopicProduceData find(String name) {
+<span class="nc" id="L989">            TopicProduceData _key = new TopicProduceData();</span>
+<span class="nc" id="L990">            _key.setName(name);</span>
+<span class="nc" id="L991">            return find(_key);</span>
+        }
+        
+        public List&lt;TopicProduceData&gt; findAll(String name) {
+<span class="nc" id="L995">            TopicProduceData _key = new TopicProduceData();</span>
+<span class="nc" id="L996">            _key.setName(name);</span>
+<span class="nc" id="L997">            return findAll(_key);</span>
+        }
+        
+        public TopicProduceDataCollection duplicate() {
+<span class="nc" id="L1001">            TopicProduceDataCollection _duplicate = new TopicProduceDataCollection(size());</span>
+<span class="nc bnc" id="L1002" title="All 2 branches missed.">            for (TopicProduceData _element : this) {</span>
+<span class="nc" id="L1003">                _duplicate.add(_element.duplicate());</span>
+<span class="nc" id="L1004">            }</span>
+<span class="nc" id="L1005">            return _duplicate;</span>
+        }
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

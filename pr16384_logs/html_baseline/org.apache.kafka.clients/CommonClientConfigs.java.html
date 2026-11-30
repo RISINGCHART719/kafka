@@ -1,0 +1,230 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>CommonClientConfigs.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.clients</a> &gt; <span class="el_source">CommonClientConfigs.java</span></div><h1>CommonClientConfigs.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.clients;
+
+import org.apache.kafka.common.config.AbstractConfig;
+import org.apache.kafka.common.security.auth.SecurityProtocol;
+import org.apache.kafka.common.utils.Utils;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.util.HashMap;
+import java.util.Map;
+
+/**
+ * Configurations shared by Kafka client applications: producer, consumer, connect, etc.
+ */
+<span class="nc" id="L31">public class CommonClientConfigs {</span>
+<span class="nc" id="L32">    private static final Logger log = LoggerFactory.getLogger(CommonClientConfigs.class);</span>
+
+    /*
+     * NOTE: DO NOT CHANGE EITHER CONFIG NAMES AS THESE ARE PART OF THE PUBLIC API AND CHANGE WILL BREAK USER CODE.
+     */
+
+    public static final String BOOTSTRAP_SERVERS_CONFIG = &quot;bootstrap.servers&quot;;
+    public static final String BOOTSTRAP_SERVERS_DOC = &quot;A list of host/port pairs to use for establishing the initial connection to the Kafka cluster. The client will make use of all servers irrespective of which servers are specified here for bootstrapping&amp;mdash;this list only impacts the initial hosts used to discover the full set of servers. This list should be in the form &quot;
+                                                       + &quot;&lt;code&gt;host1:port1,host2:port2,...&lt;/code&gt;. Since these servers are just used for the initial connection to &quot;
+                                                       + &quot;discover the full cluster membership (which may change dynamically), this list need not contain the full set of &quot;
+                                                       + &quot;servers (you may want more than one, though, in case a server is down).&quot;;
+
+    public static final String CLIENT_DNS_LOOKUP_CONFIG = &quot;client.dns.lookup&quot;;
+    public static final String CLIENT_DNS_LOOKUP_DOC = &quot;Controls how the client uses DNS lookups. &quot;
+                                                       + &quot;If set to &lt;code&gt;use_all_dns_ips&lt;/code&gt;, connect to each returned IP &quot;
+                                                       + &quot;address in sequence until a successful connection is established. &quot;
+                                                       + &quot;After a disconnection, the next IP is used. Once all IPs have been &quot;
+                                                       + &quot;used once, the client resolves the IP(s) from the hostname again &quot;
+                                                       + &quot;(both the JVM and the OS cache DNS name lookups, however). &quot;
+                                                       + &quot;If set to &lt;code&gt;resolve_canonical_bootstrap_servers_only&lt;/code&gt;, &quot;
+                                                       + &quot;resolve each bootstrap address into a list of canonical names. After &quot;
+                                                       + &quot;the bootstrap phase, this behaves the same as &lt;code&gt;use_all_dns_ips&lt;/code&gt;.&quot;;
+
+    public static final String METADATA_MAX_AGE_CONFIG = &quot;metadata.max.age.ms&quot;;
+    public static final String METADATA_MAX_AGE_DOC = &quot;The period of time in milliseconds after which we force a refresh of metadata even if we haven't seen any partition leadership changes to proactively discover any new brokers or partitions.&quot;;
+
+
+    public static final String METADATA_TOPIC_EXPIRY_MS_CONFIG = &quot;metadata.topic.expiry.ms&quot;;
+    public static final String METADATA_TOPIC_EXPIRY_MS_DOC = &quot;The period of time in milliseconds before we expire topic from metadata cache&quot;;
+
+    public static final String SEND_BUFFER_CONFIG = &quot;send.buffer.bytes&quot;;
+    public static final String SEND_BUFFER_DOC = &quot;The size of the TCP send buffer (SO_SNDBUF) to use when sending data. If the value is -1, the OS default will be used.&quot;;
+    public static final int SEND_BUFFER_LOWER_BOUND = -1;
+
+    public static final String RECEIVE_BUFFER_CONFIG = &quot;receive.buffer.bytes&quot;;
+    public static final String RECEIVE_BUFFER_DOC = &quot;The size of the TCP receive buffer (SO_RCVBUF) to use when reading data. If the value is -1, the OS default will be used.&quot;;
+    public static final int RECEIVE_BUFFER_LOWER_BOUND = -1;
+
+    public static final String CLIENT_ID_CONFIG = &quot;client.id&quot;;
+    public static final String CLIENT_ID_DOC = &quot;An id string to pass to the server when making requests. The purpose of this is to be able to track the source of requests beyond just ip/port by allowing a logical application name to be included in server-side request logging.&quot;;
+
+    public static final String LI_CLIENT_SOFTWARE_NAME_AND_COMMIT_CONFIG = &quot;li.client.software.name.and.commit&quot;;
+    public static final String LI_CLIENT_SOFTWARE_NAME_AND_COMMIT_DOC = &quot;A name string to indicate client software name and corresponding commit hash. The purpose of this is to be able to track/analyze clients beyond just client id&quot;;
+
+    public static final String CLIENT_RACK_CONFIG = &quot;client.rack&quot;;
+    public static final String CLIENT_RACK_DOC = &quot;A rack identifier for this client. This can be any string value which indicates where this client is physically located. It corresponds with the broker config 'broker.rack'&quot;;
+
+    public static final String RECONNECT_BACKOFF_MS_CONFIG = &quot;reconnect.backoff.ms&quot;;
+    public static final String RECONNECT_BACKOFF_MS_DOC = &quot;The base amount of time to wait before attempting to reconnect to a given host. This avoids repeatedly connecting to a host in a tight loop. This backoff applies to all connection attempts by the client to a broker.&quot;;
+
+    public static final String RECONNECT_BACKOFF_MAX_MS_CONFIG = &quot;reconnect.backoff.max.ms&quot;;
+    public static final String RECONNECT_BACKOFF_MAX_MS_DOC = &quot;The maximum amount of time in milliseconds to wait when reconnecting to a broker that has repeatedly failed to connect. If provided, the backoff per host will increase exponentially for each consecutive connection failure, up to this maximum. After calculating the backoff increase, 20% random jitter is added to avoid connection storms.&quot;;
+
+    public static final String RETRIES_CONFIG = &quot;retries&quot;;
+    public static final String RETRIES_DOC = &quot;Setting a value greater than zero will cause the client to resend any request that fails with a potentially transient error.&quot; +
+        &quot; It is recommended to set the value to either zero or `MAX_VALUE` and use corresponding timeout parameters to control how long a client should retry a request.&quot;;
+
+    public static final String RETRY_BACKOFF_MS_CONFIG = &quot;retry.backoff.ms&quot;;
+    public static final String RETRY_BACKOFF_MS_DOC = &quot;The amount of time to wait before attempting to retry a failed request to a given topic partition. This avoids repeatedly sending requests in a tight loop under some failure scenarios.&quot;;
+
+    public static final String METRICS_SAMPLE_WINDOW_MS_CONFIG = &quot;metrics.sample.window.ms&quot;;
+    public static final String METRICS_SAMPLE_WINDOW_MS_DOC = &quot;The window of time a metrics sample is computed over.&quot;;
+
+    public static final String METRICS_NUM_SAMPLES_CONFIG = &quot;metrics.num.samples&quot;;
+    public static final String METRICS_NUM_SAMPLES_DOC = &quot;The number of samples maintained to compute metrics.&quot;;
+
+    public static final String METRICS_RECORDING_LEVEL_CONFIG = &quot;metrics.recording.level&quot;;
+    public static final String METRICS_RECORDING_LEVEL_DOC = &quot;The highest recording level for metrics.&quot;;
+
+    public static final String METRICS_REPLACE_ON_DUPLICATE_CONFIG = &quot;metrics.replace.on.duplicate&quot;;
+    public static final String METRICS_REPLACE_ON_DUPLICATE_DOC = &quot;If set to true, then multiple sensors registering the same metric will not throw, but will instead log an error. This makes sensor registration errors non fatal.&quot;;
+
+
+    public static final String METRIC_REPORTER_CLASSES_CONFIG = &quot;metric.reporters&quot;;
+    public static final String METRIC_REPORTER_CLASSES_DOC = &quot;A list of classes to use as metrics reporters. Implementing the &lt;code&gt;org.apache.kafka.common.metrics.MetricsReporter&lt;/code&gt; interface allows plugging in classes that will be notified of new metric creation. The JmxReporter is always included to register JMX statistics.&quot;;
+
+    public static final String METRICS_CONTEXT_PREFIX = &quot;metrics.context.&quot;;
+
+    public static final String SECURITY_PROTOCOL_CONFIG = &quot;security.protocol&quot;;
+<span class="nc" id="L111">    public static final String SECURITY_PROTOCOL_DOC = &quot;Protocol used to communicate with brokers. Valid values are: &quot; +</span>
+<span class="nc" id="L112">        Utils.join(SecurityProtocol.names(), &quot;, &quot;) + &quot;.&quot;;</span>
+    public static final String DEFAULT_SECURITY_PROTOCOL = &quot;PLAINTEXT&quot;;
+
+    public static final String SOCKET_CONNECTION_SETUP_TIMEOUT_MS_CONFIG = &quot;socket.connection.setup.timeout.ms&quot;;
+    public static final String SOCKET_CONNECTION_SETUP_TIMEOUT_MS_DOC = &quot;The amount of time the client will wait for the socket connection to be established. If the connection is not built before the timeout elapses, clients will close the socket channel.&quot;;
+<span class="nc" id="L117">    public static final Long DEFAULT_SOCKET_CONNECTION_SETUP_TIMEOUT_MS = 10 * 1000L;</span>
+
+    public static final String SOCKET_CONNECTION_SETUP_TIMEOUT_MAX_MS_CONFIG = &quot;socket.connection.setup.timeout.max.ms&quot;;
+    public static final String SOCKET_CONNECTION_SETUP_TIMEOUT_MAX_MS_DOC = &quot;The maximum amount of time the client will wait for the socket connection to be established. The connection setup timeout will increase exponentially for each consecutive connection failure up to this maximum. To avoid connection storms, a randomization factor of 0.2 will be applied to the timeout resulting in a random range between 20% below and 20% above the computed value.&quot;;
+<span class="nc" id="L121">    public static final Long DEFAULT_SOCKET_CONNECTION_SETUP_TIMEOUT_MAX_MS = 30 * 1000L;</span>
+
+    public static final String CONNECTIONS_MAX_IDLE_MS_CONFIG = &quot;connections.max.idle.ms&quot;;
+    public static final String CONNECTIONS_MAX_IDLE_MS_DOC = &quot;Close idle connections after the number of milliseconds specified by this config.&quot;;
+
+    public static final String REQUEST_TIMEOUT_MS_CONFIG = &quot;request.timeout.ms&quot;;
+    public static final String REQUEST_TIMEOUT_MS_DOC = &quot;The configuration controls the maximum amount of time the client will wait &quot;
+                                                         + &quot;for the response of a request. If the response is not received before the timeout &quot;
+                                                         + &quot;elapses the client will resend the request if necessary or fail the request if &quot;
+                                                         + &quot;retries are exhausted.&quot;;
+
+    public static final String DEFAULT_LIST_KEY_SERDE_INNER_CLASS = &quot;default.list.key.serde.inner&quot;;
+    public static final String DEFAULT_LIST_KEY_SERDE_INNER_CLASS_DOC = &quot;Default inner class of list serde for key that implements the &lt;code&gt;org.apache.kafka.common.serialization.Serde&lt;/code&gt; interface. &quot;
+            + &quot;This configuration will be read if and only if &lt;code&gt;default.key.serde&lt;/code&gt; configuration is set to &lt;code&gt;org.apache.kafka.common.serialization.Serdes.ListSerde&lt;/code&gt;&quot;;
+
+    public static final String DEFAULT_LIST_VALUE_SERDE_INNER_CLASS = &quot;default.list.value.serde.inner&quot;;
+    public static final String DEFAULT_LIST_VALUE_SERDE_INNER_CLASS_DOC = &quot;Default inner class of list serde for value that implements the &lt;code&gt;org.apache.kafka.common.serialization.Serde&lt;/code&gt; interface. &quot;
+            + &quot;This configuration will be read if and only if &lt;code&gt;default.value.serde&lt;/code&gt; configuration is set to &lt;code&gt;org.apache.kafka.common.serialization.Serdes.ListSerde&lt;/code&gt;&quot;;
+
+    public static final String DEFAULT_LIST_KEY_SERDE_TYPE_CLASS = &quot;default.list.key.serde.type&quot;;
+    public static final String DEFAULT_LIST_KEY_SERDE_TYPE_CLASS_DOC = &quot;Default class for key that implements the &lt;code&gt;java.util.List&lt;/code&gt; interface. &quot;
+            + &quot;This configuration will be read if and only if &lt;code&gt;default.key.serde&lt;/code&gt; configuration is set to &lt;code&gt;org.apache.kafka.common.serialization.Serdes.ListSerde&lt;/code&gt; &quot;
+            + &quot;Note when list serde class is used, one needs to set the inner serde class that implements the &lt;code&gt;org.apache.kafka.common.serialization.Serde&lt;/code&gt; interface via '&quot;
+            + DEFAULT_LIST_KEY_SERDE_INNER_CLASS + &quot;'&quot;;
+
+    public static final String DEFAULT_LIST_VALUE_SERDE_TYPE_CLASS = &quot;default.list.value.serde.type&quot;;
+    public static final String DEFAULT_LIST_VALUE_SERDE_TYPE_CLASS_DOC = &quot;Default class for value that implements the &lt;code&gt;java.util.List&lt;/code&gt; interface. &quot;
+            + &quot;This configuration will be read if and only if &lt;code&gt;default.value.serde&lt;/code&gt; configuration is set to &lt;code&gt;org.apache.kafka.common.serialization.Serdes.ListSerde&lt;/code&gt; &quot;
+            + &quot;Note when list serde class is used, one needs to set the inner serde class that implements the &lt;code&gt;org.apache.kafka.common.serialization.Serde&lt;/code&gt; interface via '&quot;
+            + DEFAULT_LIST_VALUE_SERDE_INNER_CLASS + &quot;'&quot;;
+
+    public static final String GROUP_ID_CONFIG = &quot;group.id&quot;;
+    public static final String GROUP_ID_DOC = &quot;A unique string that identifies the consumer group this consumer belongs to. This property is required if the consumer uses either the group management functionality by using &lt;code&gt;subscribe(topic)&lt;/code&gt; or the Kafka-based offset management strategy.&quot;;
+
+    public static final String GROUP_INSTANCE_ID_CONFIG = &quot;group.instance.id&quot;;
+    public static final String GROUP_INSTANCE_ID_DOC = &quot;A unique identifier of the consumer instance provided by the end user. &quot;
+                                                       + &quot;Only non-empty strings are permitted. If set, the consumer is treated as a static member, &quot;
+                                                       + &quot;which means that only one instance with this ID is allowed in the consumer group at any time. &quot;
+                                                       + &quot;This can be used in combination with a larger session timeout to avoid group rebalances caused by transient unavailability &quot;
+                                                       + &quot;(e.g. process restarts). If not set, the consumer will join the group as a dynamic member, which is the traditional behavior.&quot;;
+
+    public static final String MAX_POLL_INTERVAL_MS_CONFIG = &quot;max.poll.interval.ms&quot;;
+    public static final String MAX_POLL_INTERVAL_MS_DOC = &quot;The maximum delay between invocations of poll() when using &quot;
+                                                          + &quot;consumer group management. This places an upper bound on the amount of time that the consumer can be idle &quot;
+                                                          + &quot;before fetching more records. If poll() is not called before expiration of this timeout, then the consumer &quot;
+                                                          + &quot;is considered failed and the group will rebalance in order to reassign the partitions to another member. &quot;
+                                                          + &quot;For consumers using a non-null &lt;code&gt;group.instance.id&lt;/code&gt; which reach this timeout, partitions will not be immediately reassigned. &quot;
+                                                          + &quot;Instead, the consumer will stop sending heartbeats and partitions will be reassigned &quot;
+                                                          + &quot;after expiration of &lt;code&gt;session.timeout.ms&lt;/code&gt;. This mirrors the behavior of a static consumer which has shutdown.&quot;;
+
+    public static final String REBALANCE_TIMEOUT_MS_CONFIG = &quot;rebalance.timeout.ms&quot;;
+    public static final String REBALANCE_TIMEOUT_MS_DOC = &quot;The maximum allowed time for each worker to join the group &quot;
+                                                          + &quot;once a rebalance has begun. This is basically a limit on the amount of time needed for all tasks to &quot;
+                                                          + &quot;flush any pending data and commit offsets. If the timeout is exceeded, then the worker will be removed &quot;
+                                                          + &quot;from the group, which will cause offset commit failures.&quot;;
+
+    public static final String SESSION_TIMEOUT_MS_CONFIG = &quot;session.timeout.ms&quot;;
+    public static final String SESSION_TIMEOUT_MS_DOC = &quot;The timeout used to detect client failures when using &quot;
+                                                        + &quot;Kafka's group management facility. The client sends periodic heartbeats to indicate its liveness &quot;
+                                                        + &quot;to the broker. If no heartbeats are received by the broker before the expiration of this session timeout, &quot;
+                                                        + &quot;then the broker will remove this client from the group and initiate a rebalance. Note that the value &quot;
+                                                        + &quot;must be in the allowable range as configured in the broker configuration by &lt;code&gt;group.min.session.timeout.ms&lt;/code&gt; &quot;
+                                                        + &quot;and &lt;code&gt;group.max.session.timeout.ms&lt;/code&gt;.&quot;;
+
+    public static final String HEARTBEAT_INTERVAL_MS_CONFIG = &quot;heartbeat.interval.ms&quot;;
+    public static final String HEARTBEAT_INTERVAL_MS_DOC = &quot;The expected time between heartbeats to the consumer &quot;
+                                                           + &quot;coordinator when using Kafka's group management facilities. Heartbeats are used to ensure that the &quot;
+                                                           + &quot;consumer's session stays active and to facilitate rebalancing when new consumers join or leave the group. &quot;
+                                                           + &quot;The value must be set lower than &lt;code&gt;session.timeout.ms&lt;/code&gt;, but typically should be set no higher &quot;
+                                                           + &quot;than 1/3 of that value. It can be adjusted even lower to control the expected time for normal rebalances.&quot;;
+
+    public static final String DEFAULT_API_TIMEOUT_MS_CONFIG = &quot;default.api.timeout.ms&quot;;
+    public static final String DEFAULT_API_TIMEOUT_MS_DOC = &quot;Specifies the timeout (in milliseconds) for client APIs. &quot; +
+            &quot;This configuration is used as the default timeout for all client operations that do not specify a &lt;code&gt;timeout&lt;/code&gt; parameter.&quot;;
+
+    public static final String LEAST_LOADED_NODE_ALGORITHM_CONFIG = &quot;linkedin.least.loaded.node.algorithm&quot;;
+    public static final String LEAST_LOADED_NODE_ALGORITHM_DOC = &quot;when clients look for the least loaded (from the client point of view) node to route requests to &quot;
+                                                                 + &quot;(usually metadata requests) - which algorithm to use. values are in class org.apache.kafka.clients &quot;
+                                                                 + &quot;and are currently VANILLA (picks node with least expected latency) and AT_LEAST_THREE (random out &quot;
+                                                                 + &quot;of 3 lowest-expected-latency nodes)&quot;;
+<span class="nc" id="L201">    public static final String DEFAULT_LEAST_LOADED_NODE_ALGORITHM = LeastLoadedNodeAlgorithm.VANILLA.name();</span>
+
+    public static final String LI_CLIENT_CLUSTER_METADATA_EXPIRE_TIME_MS_CONFIG = &quot;li.client.cluster.metadata.expire.time.ms&quot;;
+    public static final String LI_CLIENT_CLUSTER_METADATA_EXPIRE_TIME_MS_DOC = &quot;The configuration controls the max time the client cluster metadata can remain idle/unchanged before &quot;
+        + &quot;trying to resolve the bootstrap servers from given url again; different from the other metadata.max.age.ms config, &quot;
+        + &quot;which will try to refresh metadata by choosing from existing resolved node set, this config will force resolving &quot;
+        + &quot;the bootstrap url again to get new node set and use the new node set to send update metadata request&quot;;
+
+    /**
+     * Postprocess the configuration so that exponential backoff is disabled when reconnect backoff
+     * is explicitly configured but the maximum reconnect backoff is not explicitly configured.
+     *
+     * @param config                    The config object.
+     * @param parsedValues              The parsedValues as provided to postProcessParsedConfig.
+     *
+     * @return                          The new values which have been set as described in postProcessParsedConfig.
+     */
+    public static Map&lt;String, Object&gt; postProcessReconnectBackoffConfigs(AbstractConfig config,
+                                                    Map&lt;String, Object&gt; parsedValues) {
+<span class="nc" id="L220">        HashMap&lt;String, Object&gt; rval = new HashMap&lt;&gt;();</span>
+<span class="nc bnc" id="L221" title="All 2 branches missed.">        if ((!config.originals().containsKey(RECONNECT_BACKOFF_MAX_MS_CONFIG)) &amp;&amp;</span>
+<span class="nc bnc" id="L222" title="All 2 branches missed.">                config.originals().containsKey(RECONNECT_BACKOFF_MS_CONFIG)) {</span>
+<span class="nc" id="L223">            log.debug(&quot;Disabling exponential reconnect backoff because {} is set, but {} is not.&quot;,</span>
+                    RECONNECT_BACKOFF_MS_CONFIG, RECONNECT_BACKOFF_MAX_MS_CONFIG);
+<span class="nc" id="L225">            rval.put(RECONNECT_BACKOFF_MAX_MS_CONFIG, parsedValues.get(RECONNECT_BACKOFF_MS_CONFIG));</span>
+        }
+<span class="nc" id="L227">        return rval;</span>
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

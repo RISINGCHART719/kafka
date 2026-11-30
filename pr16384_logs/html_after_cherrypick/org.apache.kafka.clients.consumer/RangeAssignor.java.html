@@ -1,0 +1,119 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>RangeAssignor.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.clients.consumer</a> &gt; <span class="el_source">RangeAssignor.java</span></div><h1>RangeAssignor.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.clients.consumer;
+
+import org.apache.kafka.clients.consumer.internals.AbstractPartitionAssignor;
+import org.apache.kafka.common.TopicPartition;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * &lt;p&gt;The range assignor works on a per-topic basis. For each topic, we lay out the available partitions in numeric order
+ * and the consumers in lexicographic order. We then divide the number of partitions by the total number of
+ * consumers to determine the number of partitions to assign to each consumer. If it does not evenly
+ * divide, then the first few consumers will have one extra partition.
+ *
+ * &lt;p&gt;For example, suppose there are two consumers &lt;code&gt;C0&lt;/code&gt; and &lt;code&gt;C1&lt;/code&gt;, two topics &lt;code&gt;t0&lt;/code&gt; and
+ * &lt;code&gt;t1&lt;/code&gt;, and each topic has 3 partitions, resulting in partitions &lt;code&gt;t0p0&lt;/code&gt;, &lt;code&gt;t0p1&lt;/code&gt;,
+ * &lt;code&gt;t0p2&lt;/code&gt;, &lt;code&gt;t1p0&lt;/code&gt;, &lt;code&gt;t1p1&lt;/code&gt;, and &lt;code&gt;t1p2&lt;/code&gt;.
+ *
+ * &lt;p&gt;The assignment will be:
+ * &lt;ul&gt;
+ * &lt;li&gt;&lt;code&gt;C0: [t0p0, t0p1, t1p0, t1p1]&lt;/code&gt;&lt;/li&gt;
+ * &lt;li&gt;&lt;code&gt;C1: [t0p2, t1p2]&lt;/code&gt;&lt;/li&gt;
+ * &lt;/ul&gt;
+ *
+ * Since the introduction of static membership, we could leverage &lt;code&gt;group.instance.id&lt;/code&gt; to make the assignment behavior more sticky.
+ * For the above example, after one rolling bounce, group coordinator will attempt to assign new &lt;code&gt;member.id&lt;/code&gt; towards consumers,
+ * for example &lt;code&gt;C0&lt;/code&gt; -&amp;gt; &lt;code&gt;C3&lt;/code&gt; &lt;code&gt;C1&lt;/code&gt; -&amp;gt; &lt;code&gt;C2&lt;/code&gt;.
+ *
+ * &lt;p&gt;The assignment could be completely shuffled to:
+ * &lt;ul&gt;
+ * &lt;li&gt;&lt;code&gt;C3 (was C0): [t0p2, t1p2] (before was [t0p0, t0p1, t1p0, t1p1])&lt;/code&gt;
+ * &lt;li&gt;&lt;code&gt;C2 (was C1): [t0p0, t0p1, t1p0, t1p1] (before was [t0p2, t1p2])&lt;/code&gt;
+ * &lt;/ul&gt;
+ *
+ * The assignment change was caused by the change of &lt;code&gt;member.id&lt;/code&gt; relative order, and
+ * can be avoided by setting the group.instance.id.
+ * Consumers will have individual instance ids &lt;code&gt;I1&lt;/code&gt;, &lt;code&gt;I2&lt;/code&gt;. As long as
+ * 1. Number of members remain the same across generation
+ * 2. Static members' identities persist across generation
+ * 3. Subscription pattern doesn't change for any member
+ *
+ * &lt;p&gt;The assignment will always be:
+ * &lt;ul&gt;
+ * &lt;li&gt;&lt;code&gt;I0: [t0p0, t0p1, t1p0, t1p1]&lt;/code&gt;
+ * &lt;li&gt;&lt;code&gt;I1: [t0p2, t1p2]&lt;/code&gt;
+ * &lt;/ul&gt;
+ */
+<span class="fc" id="L67">public class RangeAssignor extends AbstractPartitionAssignor {</span>
+    public static final String RANGE_ASSIGNOR_NAME = &quot;range&quot;;
+
+    @Override
+    public String name() {
+<span class="nc" id="L72">        return RANGE_ASSIGNOR_NAME;</span>
+    }
+
+    private Map&lt;String, List&lt;MemberInfo&gt;&gt; consumersPerTopic(Map&lt;String, Subscription&gt; consumerMetadata) {
+<span class="nc" id="L76">        Map&lt;String, List&lt;MemberInfo&gt;&gt; topicToConsumers = new HashMap&lt;&gt;();</span>
+<span class="nc bnc" id="L77" title="All 2 branches missed.">        for (Map.Entry&lt;String, Subscription&gt; subscriptionEntry : consumerMetadata.entrySet()) {</span>
+<span class="nc" id="L78">            String consumerId = subscriptionEntry.getKey();</span>
+<span class="nc" id="L79">            MemberInfo memberInfo = new MemberInfo(consumerId, subscriptionEntry.getValue().groupInstanceId());</span>
+<span class="nc bnc" id="L80" title="All 2 branches missed.">            for (String topic : subscriptionEntry.getValue().topics()) {</span>
+<span class="nc" id="L81">                put(topicToConsumers, topic, memberInfo);</span>
+<span class="nc" id="L82">            }</span>
+<span class="nc" id="L83">        }</span>
+<span class="nc" id="L84">        return topicToConsumers;</span>
+    }
+
+    @Override
+    public Map&lt;String, List&lt;TopicPartition&gt;&gt; assign(Map&lt;String, Integer&gt; partitionsPerTopic,
+                                                    Map&lt;String, Subscription&gt; subscriptions) {
+<span class="nc" id="L90">        Map&lt;String, List&lt;MemberInfo&gt;&gt; consumersPerTopic = consumersPerTopic(subscriptions);</span>
+
+<span class="nc" id="L92">        Map&lt;String, List&lt;TopicPartition&gt;&gt; assignment = new HashMap&lt;&gt;();</span>
+<span class="nc bnc" id="L93" title="All 2 branches missed.">        for (String memberId : subscriptions.keySet())</span>
+<span class="nc" id="L94">            assignment.put(memberId, new ArrayList&lt;&gt;());</span>
+
+<span class="nc bnc" id="L96" title="All 2 branches missed.">        for (Map.Entry&lt;String, List&lt;MemberInfo&gt;&gt; topicEntry : consumersPerTopic.entrySet()) {</span>
+<span class="nc" id="L97">            String topic = topicEntry.getKey();</span>
+<span class="nc" id="L98">            List&lt;MemberInfo&gt; consumersForTopic = topicEntry.getValue();</span>
+
+<span class="nc" id="L100">            Integer numPartitionsForTopic = partitionsPerTopic.get(topic);</span>
+<span class="nc bnc" id="L101" title="All 2 branches missed.">            if (numPartitionsForTopic == null)</span>
+<span class="nc" id="L102">                continue;</span>
+
+<span class="nc" id="L104">            Collections.sort(consumersForTopic);</span>
+
+<span class="nc" id="L106">            int numPartitionsPerConsumer = numPartitionsForTopic / consumersForTopic.size();</span>
+<span class="nc" id="L107">            int consumersWithExtraPartition = numPartitionsForTopic % consumersForTopic.size();</span>
+
+<span class="nc" id="L109">            List&lt;TopicPartition&gt; partitions = AbstractPartitionAssignor.partitions(topic, numPartitionsForTopic);</span>
+<span class="nc bnc" id="L110" title="All 2 branches missed.">            for (int i = 0, n = consumersForTopic.size(); i &lt; n; i++) {</span>
+<span class="nc" id="L111">                int start = numPartitionsPerConsumer * i + Math.min(i, consumersWithExtraPartition);</span>
+<span class="nc bnc" id="L112" title="All 2 branches missed.">                int length = numPartitionsPerConsumer + (i + 1 &gt; consumersWithExtraPartition ? 0 : 1);</span>
+<span class="nc" id="L113">                assignment.get(consumersForTopic.get(i).memberId).addAll(partitions.subList(start, start + length));</span>
+            }
+<span class="nc" id="L115">        }</span>
+<span class="nc" id="L116">        return assignment;</span>
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

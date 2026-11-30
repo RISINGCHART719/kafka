@@ -1,0 +1,186 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>InFlightRequests.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.clients</a> &gt; <span class="el_source">InFlightRequests.java</span></div><h1>InFlightRequests.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.clients;
+
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Deque;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
+
+/**
+ * The set of requests which have been sent or are being sent but haven't yet received a response
+ */
+final class InFlightRequests {
+
+    private final int maxInFlightRequestsPerConnection;
+<span class="fc" id="L34">    private final Map&lt;String, Deque&lt;NetworkClient.InFlightRequest&gt;&gt; requests = new HashMap&lt;&gt;();</span>
+    /** Thread safe total number of in flight requests. */
+<span class="fc" id="L36">    private final AtomicInteger inFlightRequestCount = new AtomicInteger(0);</span>
+
+<span class="fc" id="L38">    public InFlightRequests(int maxInFlightRequestsPerConnection) {</span>
+<span class="fc" id="L39">        this.maxInFlightRequestsPerConnection = maxInFlightRequestsPerConnection;</span>
+<span class="fc" id="L40">    }</span>
+
+    /**
+     * Add the given request to the queue for the connection it was directed to
+     */
+    public void add(NetworkClient.InFlightRequest request) {
+<span class="nc" id="L46">        String destination = request.destination;</span>
+<span class="nc" id="L47">        Deque&lt;NetworkClient.InFlightRequest&gt; reqs = this.requests.get(destination);</span>
+<span class="nc bnc" id="L48" title="All 2 branches missed.">        if (reqs == null) {</span>
+<span class="nc" id="L49">            reqs = new ArrayDeque&lt;&gt;();</span>
+<span class="nc" id="L50">            this.requests.put(destination, reqs);</span>
+        }
+<span class="nc" id="L52">        reqs.addFirst(request);</span>
+<span class="nc" id="L53">        inFlightRequestCount.incrementAndGet();</span>
+<span class="nc" id="L54">    }</span>
+
+    /**
+     * Get the request queue for the given node
+     */
+    private Deque&lt;NetworkClient.InFlightRequest&gt; requestQueue(String node) {
+<span class="nc" id="L60">        Deque&lt;NetworkClient.InFlightRequest&gt; reqs = requests.get(node);</span>
+<span class="nc bnc" id="L61" title="All 4 branches missed.">        if (reqs == null || reqs.isEmpty())</span>
+<span class="nc" id="L62">            throw new IllegalStateException(&quot;There are no in-flight requests for node &quot; + node);</span>
+<span class="nc" id="L63">        return reqs;</span>
+    }
+
+    /**
+     * Get the oldest request (the one that will be completed next) for the given node
+     */
+    public NetworkClient.InFlightRequest completeNext(String node) {
+<span class="nc" id="L70">        NetworkClient.InFlightRequest inFlightRequest = requestQueue(node).pollLast();</span>
+<span class="nc" id="L71">        inFlightRequestCount.decrementAndGet();</span>
+<span class="nc" id="L72">        return inFlightRequest;</span>
+    }
+
+    /**
+     * Get the last request we sent to the given node (but don't remove it from the queue)
+     * @param node The node id
+     */
+    public NetworkClient.InFlightRequest lastSent(String node) {
+<span class="nc" id="L80">        return requestQueue(node).peekFirst();</span>
+    }
+
+    /**
+     * Complete the last request that was sent to a particular node.
+     * @param node The node the request was sent to
+     * @return The request
+     */
+    public NetworkClient.InFlightRequest completeLastSent(String node) {
+<span class="nc" id="L89">        NetworkClient.InFlightRequest inFlightRequest = requestQueue(node).pollFirst();</span>
+<span class="nc" id="L90">        inFlightRequestCount.decrementAndGet();</span>
+<span class="nc" id="L91">        return inFlightRequest;</span>
+    }
+
+    /**
+     * Can we send more requests to this node?
+     *
+     * @param node Node in question
+     * @return true iff we have no requests still being sent to the given node
+     */
+    public boolean canSendMore(String node) {
+<span class="nc" id="L101">        Deque&lt;NetworkClient.InFlightRequest&gt; queue = requests.get(node);</span>
+<span class="nc bnc" id="L102" title="All 4 branches missed.">        return queue == null || queue.isEmpty() ||</span>
+<span class="nc bnc" id="L103" title="All 4 branches missed.">               (queue.peekFirst().send.completed() &amp;&amp; queue.size() &lt; this.maxInFlightRequestsPerConnection);</span>
+    }
+
+    /**
+     * Return the number of in-flight requests directed at the given node
+     * @param node The node
+     * @return The request count.
+     */
+    public int count(String node) {
+<span class="nc" id="L112">        Deque&lt;NetworkClient.InFlightRequest&gt; queue = requests.get(node);</span>
+<span class="nc bnc" id="L113" title="All 2 branches missed.">        return queue == null ? 0 : queue.size();</span>
+    }
+
+    /**
+     * Return true if there is no in-flight request directed at the given node and false otherwise
+     */
+    public boolean isEmpty(String node) {
+<span class="nc" id="L120">        Deque&lt;NetworkClient.InFlightRequest&gt; queue = requests.get(node);</span>
+<span class="nc bnc" id="L121" title="All 4 branches missed.">        return queue == null || queue.isEmpty();</span>
+    }
+
+    /**
+     * Count all in-flight requests for all nodes. This method is thread safe, but may lag the actual count.
+     */
+    public int count() {
+<span class="fc" id="L128">        return inFlightRequestCount.get();</span>
+    }
+
+    /**
+     * Return true if there is no in-flight request and false otherwise
+     */
+    public boolean isEmpty() {
+<span class="nc bnc" id="L135" title="All 2 branches missed.">        for (Deque&lt;NetworkClient.InFlightRequest&gt; deque : this.requests.values()) {</span>
+<span class="nc bnc" id="L136" title="All 2 branches missed.">            if (!deque.isEmpty())</span>
+<span class="nc" id="L137">                return false;</span>
+<span class="nc" id="L138">        }</span>
+<span class="nc" id="L139">        return true;</span>
+    }
+
+    /**
+     * Clear out all the in-flight requests for the given node and return them
+     *
+     * @param node The node
+     * @return All the in-flight requests for that node that have been removed
+     */
+    public Iterable&lt;NetworkClient.InFlightRequest&gt; clearAll(String node) {
+<span class="fc" id="L149">        Deque&lt;NetworkClient.InFlightRequest&gt; reqs = requests.get(node);</span>
+<span class="pc bpc" id="L150" title="1 of 2 branches missed.">        if (reqs == null) {</span>
+<span class="fc" id="L151">            return Collections.emptyList();</span>
+        } else {
+<span class="nc" id="L153">            final Deque&lt;NetworkClient.InFlightRequest&gt; clearedRequests = requests.remove(node);</span>
+<span class="nc" id="L154">            inFlightRequestCount.getAndAdd(-clearedRequests.size());</span>
+<span class="nc" id="L155">            return () -&gt; clearedRequests.descendingIterator();</span>
+        }
+    }
+
+    private Boolean hasExpiredRequest(long now, Deque&lt;NetworkClient.InFlightRequest&gt; deque) {
+<span class="nc bnc" id="L160" title="All 2 branches missed.">        for (NetworkClient.InFlightRequest request : deque) {</span>
+<span class="nc" id="L161">            long timeSinceSend = Math.max(0, now - request.sendTimeMs);</span>
+<span class="nc bnc" id="L162" title="All 2 branches missed.">            if (timeSinceSend &gt; request.requestTimeoutMs)</span>
+<span class="nc" id="L163">                return true;</span>
+<span class="nc" id="L164">        }</span>
+<span class="nc" id="L165">        return false;</span>
+    }
+
+    /**
+     * Returns a list of nodes with pending in-flight request, that need to be timed out
+     *
+     * @param now current time in milliseconds
+     * @return list of nodes
+     */
+    public List&lt;String&gt; nodesWithTimedOutRequests(long now) {
+<span class="fc" id="L175">        List&lt;String&gt; nodeIds = new ArrayList&lt;&gt;();</span>
+<span class="pc bpc" id="L176" title="1 of 2 branches missed.">        for (Map.Entry&lt;String, Deque&lt;NetworkClient.InFlightRequest&gt;&gt; requestEntry : requests.entrySet()) {</span>
+<span class="nc" id="L177">            String nodeId = requestEntry.getKey();</span>
+<span class="nc" id="L178">            Deque&lt;NetworkClient.InFlightRequest&gt; deque = requestEntry.getValue();</span>
+<span class="nc bnc" id="L179" title="All 2 branches missed.">            if (hasExpiredRequest(now, deque))</span>
+<span class="nc" id="L180">                nodeIds.add(nodeId);</span>
+<span class="nc" id="L181">        }</span>
+<span class="fc" id="L182">        return nodeIds;</span>
+    }
+
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

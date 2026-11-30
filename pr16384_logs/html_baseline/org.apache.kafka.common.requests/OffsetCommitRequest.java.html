@@ -1,0 +1,125 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>OffsetCommitRequest.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common.requests</a> &gt; <span class="el_source">OffsetCommitRequest.java</span></div><h1>OffsetCommitRequest.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.common.requests;
+
+import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.errors.UnsupportedVersionException;
+import org.apache.kafka.common.message.OffsetCommitRequestData;
+import org.apache.kafka.common.message.OffsetCommitRequestData.OffsetCommitRequestTopic;
+import org.apache.kafka.common.message.OffsetCommitResponseData;
+import org.apache.kafka.common.message.OffsetCommitResponseData.OffsetCommitResponsePartition;
+import org.apache.kafka.common.message.OffsetCommitResponseData.OffsetCommitResponseTopic;
+import org.apache.kafka.common.protocol.ApiKeys;
+import org.apache.kafka.common.protocol.ByteBufferAccessor;
+import org.apache.kafka.common.protocol.Errors;
+
+import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+public class OffsetCommitRequest extends AbstractRequest {
+    // default values for the current version
+    public static final int DEFAULT_GENERATION_ID = -1;
+    public static final String DEFAULT_MEMBER_ID = &quot;&quot;;
+    public static final long DEFAULT_RETENTION_TIME = -1L;
+
+    // default values for old versions, will be removed after these versions are no longer supported
+    public static final long DEFAULT_TIMESTAMP = -1L;            // for V0, V1
+
+    private final OffsetCommitRequestData data;
+
+    public static class Builder extends AbstractRequest.Builder&lt;OffsetCommitRequest&gt; {
+
+        private final OffsetCommitRequestData data;
+
+        public Builder(OffsetCommitRequestData data) {
+<span class="nc" id="L52">            super(ApiKeys.OFFSET_COMMIT);</span>
+<span class="nc" id="L53">            this.data = data;</span>
+<span class="nc" id="L54">        }</span>
+
+        @Override
+        public OffsetCommitRequest build(short version) {
+<span class="nc bnc" id="L58" title="All 4 branches missed.">            if (data.groupInstanceId() != null &amp;&amp; version &lt; 7) {</span>
+<span class="nc" id="L59">                throw new UnsupportedVersionException(&quot;The broker offset commit protocol version &quot; +</span>
+                        version + &quot; does not support usage of config group.instance.id.&quot;);
+            }
+<span class="nc" id="L62">            return new OffsetCommitRequest(data, version);</span>
+        }
+
+        @Override
+        public String toString() {
+<span class="nc" id="L67">            return data.toString();</span>
+        }
+    }
+
+    public OffsetCommitRequest(OffsetCommitRequestData data, short version) {
+<span class="nc" id="L72">        super(ApiKeys.OFFSET_COMMIT, version);</span>
+<span class="nc" id="L73">        this.data = data;</span>
+<span class="nc" id="L74">    }</span>
+
+    @Override
+    public OffsetCommitRequestData data() {
+<span class="nc" id="L78">        return data;</span>
+    }
+
+    public Map&lt;TopicPartition, Long&gt; offsets() {
+<span class="nc" id="L82">        Map&lt;TopicPartition, Long&gt; offsets = new HashMap&lt;&gt;();</span>
+<span class="nc bnc" id="L83" title="All 2 branches missed.">        for (OffsetCommitRequestTopic topic : data.topics()) {</span>
+<span class="nc bnc" id="L84" title="All 2 branches missed.">            for (OffsetCommitRequestData.OffsetCommitRequestPartition partition : topic.partitions()) {</span>
+<span class="nc" id="L85">                offsets.put(new TopicPartition(topic.name(), partition.partitionIndex()),</span>
+<span class="nc" id="L86">                        partition.committedOffset());</span>
+<span class="nc" id="L87">            }</span>
+<span class="nc" id="L88">        }</span>
+<span class="nc" id="L89">        return offsets;</span>
+    }
+
+    public static List&lt;OffsetCommitResponseTopic&gt; getErrorResponseTopics(
+            List&lt;OffsetCommitRequestTopic&gt; requestTopics,
+            Errors e) {
+<span class="nc" id="L95">        List&lt;OffsetCommitResponseTopic&gt; responseTopicData = new ArrayList&lt;&gt;();</span>
+<span class="nc bnc" id="L96" title="All 2 branches missed.">        for (OffsetCommitRequestTopic entry : requestTopics) {</span>
+<span class="nc" id="L97">            List&lt;OffsetCommitResponsePartition&gt; responsePartitions =</span>
+                    new ArrayList&lt;&gt;();
+<span class="nc bnc" id="L99" title="All 2 branches missed.">            for (OffsetCommitRequestData.OffsetCommitRequestPartition requestPartition : entry.partitions()) {</span>
+<span class="nc" id="L100">                responsePartitions.add(new OffsetCommitResponsePartition()</span>
+<span class="nc" id="L101">                                           .setPartitionIndex(requestPartition.partitionIndex())</span>
+<span class="nc" id="L102">                                           .setErrorCode(e.code()));</span>
+<span class="nc" id="L103">            }</span>
+<span class="nc" id="L104">            responseTopicData.add(new OffsetCommitResponseTopic()</span>
+<span class="nc" id="L105">                    .setName(entry.name())</span>
+<span class="nc" id="L106">                    .setPartitions(responsePartitions)</span>
+            );
+<span class="nc" id="L108">        }</span>
+<span class="nc" id="L109">        return responseTopicData;</span>
+    }
+
+    @Override
+    public OffsetCommitResponse getErrorResponse(int throttleTimeMs, Throwable e) {
+        List&lt;OffsetCommitResponseTopic&gt;
+<span class="nc" id="L115">                responseTopicData = getErrorResponseTopics(data.topics(), Errors.forException(e));</span>
+<span class="nc" id="L116">        return new OffsetCommitResponse(new OffsetCommitResponseData()</span>
+<span class="nc" id="L117">                .setTopics(responseTopicData)</span>
+<span class="nc" id="L118">                .setThrottleTimeMs(throttleTimeMs));</span>
+    }
+
+    public static OffsetCommitRequest parse(ByteBuffer buffer, short version) {
+<span class="nc" id="L122">        return new OffsetCommitRequest(new OffsetCommitRequestData(new ByteBufferAccessor(buffer), version), version);</span>
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

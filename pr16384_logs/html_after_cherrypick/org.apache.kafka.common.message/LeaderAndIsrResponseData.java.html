@@ -1,0 +1,872 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>LeaderAndIsrResponseData.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common.message</a> &gt; <span class="el_source">LeaderAndIsrResponseData.java</span></div><h1>LeaderAndIsrResponseData.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+// THIS CODE IS AUTOMATICALLY GENERATED.  DO NOT EDIT.
+
+package org.apache.kafka.common.message;
+
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Iterator;
+import java.util.List;
+import org.apache.kafka.common.Uuid;
+import org.apache.kafka.common.errors.UnsupportedVersionException;
+import org.apache.kafka.common.protocol.ApiMessage;
+import org.apache.kafka.common.protocol.Message;
+import org.apache.kafka.common.protocol.MessageSizeAccumulator;
+import org.apache.kafka.common.protocol.MessageUtil;
+import org.apache.kafka.common.protocol.ObjectSerializationCache;
+import org.apache.kafka.common.protocol.Readable;
+import org.apache.kafka.common.protocol.Writable;
+import org.apache.kafka.common.protocol.types.ArrayOf;
+import org.apache.kafka.common.protocol.types.CompactArrayOf;
+import org.apache.kafka.common.protocol.types.Field;
+import org.apache.kafka.common.protocol.types.RawTaggedField;
+import org.apache.kafka.common.protocol.types.RawTaggedFieldWriter;
+import org.apache.kafka.common.protocol.types.Schema;
+import org.apache.kafka.common.protocol.types.Type;
+import org.apache.kafka.common.utils.ByteUtils;
+import org.apache.kafka.common.utils.ImplicitLinkedHashCollection;
+import org.apache.kafka.common.utils.ImplicitLinkedHashMultiCollection;
+
+import static org.apache.kafka.common.protocol.types.Field.TaggedFieldsSection;
+
+
+public class LeaderAndIsrResponseData implements ApiMessage {
+    short errorCode;
+    List&lt;LeaderAndIsrPartitionError&gt; partitionErrors;
+    LeaderAndIsrTopicErrorCollection topics;
+    private List&lt;RawTaggedField&gt; _unknownTaggedFields;
+    
+<span class="fc" id="L55">    public static final Schema SCHEMA_0 =</span>
+        new Schema(
+            new Field(&quot;error_code&quot;, Type.INT16, &quot;The error code, or 0 if there was no error.&quot;),
+            new Field(&quot;partition_errors&quot;, new ArrayOf(LeaderAndIsrPartitionError.SCHEMA_0), &quot;Each partition in v0 to v4 message.&quot;)
+        );
+    
+<span class="fc" id="L61">    public static final Schema SCHEMA_1 = SCHEMA_0;</span>
+    
+<span class="fc" id="L63">    public static final Schema SCHEMA_2 = SCHEMA_1;</span>
+    
+<span class="fc" id="L65">    public static final Schema SCHEMA_3 = SCHEMA_2;</span>
+    
+<span class="fc" id="L67">    public static final Schema SCHEMA_4 = SCHEMA_3;</span>
+    
+<span class="fc" id="L69">    public static final Schema SCHEMA_5 =</span>
+        new Schema(
+            new Field(&quot;error_code&quot;, Type.INT16, &quot;The error code, or 0 if there was no error.&quot;),
+            new Field(&quot;partition_errors&quot;, new CompactArrayOf(LeaderAndIsrPartitionError.SCHEMA_5), &quot;Each partition in v0 to v4 message.&quot;),
+<span class="fc" id="L73">            TaggedFieldsSection.of(</span>
+            )
+        );
+    
+<span class="fc" id="L77">    public static final Schema SCHEMA_6 =</span>
+        new Schema(
+            new Field(&quot;error_code&quot;, Type.INT16, &quot;The error code, or 0 if there was no error.&quot;),
+            new Field(&quot;topics&quot;, new CompactArrayOf(LeaderAndIsrTopicError.SCHEMA_6), &quot;Each topic&quot;),
+<span class="fc" id="L81">            TaggedFieldsSection.of(</span>
+            )
+        );
+    
+<span class="fc" id="L85">    public static final Schema[] SCHEMAS = new Schema[] {</span>
+        SCHEMA_0,
+        SCHEMA_1,
+        SCHEMA_2,
+        SCHEMA_3,
+        SCHEMA_4,
+        SCHEMA_5,
+        SCHEMA_6
+    };
+    
+    public static final short LOWEST_SUPPORTED_VERSION = 0;
+    public static final short HIGHEST_SUPPORTED_VERSION = 6;
+    
+<span class="nc" id="L98">    public LeaderAndIsrResponseData(Readable _readable, short _version) {</span>
+<span class="nc" id="L99">        read(_readable, _version);</span>
+<span class="nc" id="L100">    }</span>
+    
+<span class="nc" id="L102">    public LeaderAndIsrResponseData() {</span>
+<span class="nc" id="L103">        this.errorCode = (short) 0;</span>
+<span class="nc" id="L104">        this.partitionErrors = new ArrayList&lt;LeaderAndIsrPartitionError&gt;(0);</span>
+<span class="nc" id="L105">        this.topics = new LeaderAndIsrTopicErrorCollection(0);</span>
+<span class="nc" id="L106">    }</span>
+    
+    @Override
+    public short apiKey() {
+<span class="nc" id="L110">        return 4;</span>
+    }
+    
+    @Override
+    public short lowestSupportedVersion() {
+<span class="nc" id="L115">        return 0;</span>
+    }
+    
+    @Override
+    public short highestSupportedVersion() {
+<span class="nc" id="L120">        return 6;</span>
+    }
+    
+    @Override
+    public void read(Readable _readable, short _version) {
+<span class="nc" id="L125">        this.errorCode = _readable.readShort();</span>
+<span class="nc bnc" id="L126" title="All 2 branches missed.">        if (_version &lt;= 5) {</span>
+<span class="nc bnc" id="L127" title="All 2 branches missed.">            if (_version &gt;= 5) {</span>
+                int arrayLength;
+<span class="nc" id="L129">                arrayLength = _readable.readUnsignedVarint() - 1;</span>
+<span class="nc bnc" id="L130" title="All 2 branches missed.">                if (arrayLength &lt; 0) {</span>
+<span class="nc" id="L131">                    throw new RuntimeException(&quot;non-nullable field partitionErrors was serialized as null&quot;);</span>
+                } else {
+<span class="nc" id="L133">                    ArrayList&lt;LeaderAndIsrPartitionError&gt; newCollection = new ArrayList&lt;&gt;(arrayLength);</span>
+<span class="nc bnc" id="L134" title="All 2 branches missed.">                    for (int i = 0; i &lt; arrayLength; i++) {</span>
+<span class="nc" id="L135">                        newCollection.add(new LeaderAndIsrPartitionError(_readable, _version));</span>
+                    }
+<span class="nc" id="L137">                    this.partitionErrors = newCollection;</span>
+                }
+<span class="nc" id="L139">            } else {</span>
+                int arrayLength;
+<span class="nc" id="L141">                arrayLength = _readable.readInt();</span>
+<span class="nc bnc" id="L142" title="All 2 branches missed.">                if (arrayLength &lt; 0) {</span>
+<span class="nc" id="L143">                    throw new RuntimeException(&quot;non-nullable field partitionErrors was serialized as null&quot;);</span>
+                } else {
+<span class="nc" id="L145">                    ArrayList&lt;LeaderAndIsrPartitionError&gt; newCollection = new ArrayList&lt;&gt;(arrayLength);</span>
+<span class="nc bnc" id="L146" title="All 2 branches missed.">                    for (int i = 0; i &lt; arrayLength; i++) {</span>
+<span class="nc" id="L147">                        newCollection.add(new LeaderAndIsrPartitionError(_readable, _version));</span>
+                    }
+<span class="nc" id="L149">                    this.partitionErrors = newCollection;</span>
+                }
+<span class="nc" id="L151">            }</span>
+        } else {
+<span class="nc" id="L153">            this.partitionErrors = new ArrayList&lt;LeaderAndIsrPartitionError&gt;(0);</span>
+        }
+<span class="nc bnc" id="L155" title="All 2 branches missed.">        if (_version &gt;= 6) {</span>
+            int arrayLength;
+<span class="nc" id="L157">            arrayLength = _readable.readUnsignedVarint() - 1;</span>
+<span class="nc bnc" id="L158" title="All 2 branches missed.">            if (arrayLength &lt; 0) {</span>
+<span class="nc" id="L159">                throw new RuntimeException(&quot;non-nullable field topics was serialized as null&quot;);</span>
+            } else {
+<span class="nc" id="L161">                LeaderAndIsrTopicErrorCollection newCollection = new LeaderAndIsrTopicErrorCollection(arrayLength);</span>
+<span class="nc bnc" id="L162" title="All 2 branches missed.">                for (int i = 0; i &lt; arrayLength; i++) {</span>
+<span class="nc" id="L163">                    newCollection.add(new LeaderAndIsrTopicError(_readable, _version));</span>
+                }
+<span class="nc" id="L165">                this.topics = newCollection;</span>
+            }
+<span class="nc" id="L167">        } else {</span>
+<span class="nc" id="L168">            this.topics = new LeaderAndIsrTopicErrorCollection(0);</span>
+        }
+<span class="nc" id="L170">        this._unknownTaggedFields = null;</span>
+<span class="nc bnc" id="L171" title="All 2 branches missed.">        if (_version &gt;= 5) {</span>
+<span class="nc" id="L172">            int _numTaggedFields = _readable.readUnsignedVarint();</span>
+<span class="nc bnc" id="L173" title="All 2 branches missed.">            for (int _i = 0; _i &lt; _numTaggedFields; _i++) {</span>
+<span class="nc" id="L174">                int _tag = _readable.readUnsignedVarint();</span>
+<span class="nc" id="L175">                int _size = _readable.readUnsignedVarint();</span>
+<span class="nc" id="L176">                switch (_tag) {</span>
+                    default:
+<span class="nc" id="L178">                        this._unknownTaggedFields = _readable.readUnknownTaggedField(this._unknownTaggedFields, _tag, _size);</span>
+                        break;
+                }
+            }
+        }
+<span class="nc" id="L183">    }</span>
+    
+    @Override
+    public void write(Writable _writable, ObjectSerializationCache _cache, short _version) {
+<span class="nc" id="L187">        doWrite(_writable, _cache, _version);</span>
+<span class="nc" id="L188">    }</span>
+    
+    public void doWrite(Writable _writable, ObjectSerializationCache _cache, short _version) {
+<span class="nc" id="L191">        int _numTaggedFields = 0;</span>
+<span class="nc" id="L192">        _writable.writeShort(errorCode);</span>
+<span class="nc bnc" id="L193" title="All 2 branches missed.">        if (_version &lt;= 5) {</span>
+<span class="nc bnc" id="L194" title="All 2 branches missed.">            if (_version &gt;= 5) {</span>
+<span class="nc" id="L195">                _writable.writeUnsignedVarint(partitionErrors.size() + 1);</span>
+<span class="nc bnc" id="L196" title="All 2 branches missed.">                for (LeaderAndIsrPartitionError partitionErrorsElement : partitionErrors) {</span>
+<span class="nc" id="L197">                    partitionErrorsElement.write(_writable, _cache, _version);</span>
+<span class="nc" id="L198">                }</span>
+            } else {
+<span class="nc" id="L200">                _writable.writeInt(partitionErrors.size());</span>
+<span class="nc bnc" id="L201" title="All 2 branches missed.">                for (LeaderAndIsrPartitionError partitionErrorsElement : partitionErrors) {</span>
+<span class="nc" id="L202">                    partitionErrorsElement.write(_writable, _cache, _version);</span>
+<span class="nc" id="L203">                }</span>
+            }
+        } else {
+<span class="nc bnc" id="L206" title="All 2 branches missed.">            if (!this.partitionErrors.isEmpty()) {</span>
+<span class="nc" id="L207">                throw new UnsupportedVersionException(&quot;Attempted to write a non-default partitionErrors at version &quot; + _version);</span>
+            }
+        }
+<span class="nc bnc" id="L210" title="All 2 branches missed.">        if (_version &gt;= 6) {</span>
+<span class="nc" id="L211">            _writable.writeUnsignedVarint(topics.size() + 1);</span>
+<span class="nc bnc" id="L212" title="All 2 branches missed.">            for (LeaderAndIsrTopicError topicsElement : topics) {</span>
+<span class="nc" id="L213">                topicsElement.write(_writable, _cache, _version);</span>
+<span class="nc" id="L214">            }</span>
+        } else {
+<span class="nc bnc" id="L216" title="All 2 branches missed.">            if (!this.topics.isEmpty()) {</span>
+<span class="nc" id="L217">                throw new UnsupportedVersionException(&quot;Attempted to write a non-default topics at version &quot; + _version);</span>
+            }
+        }
+<span class="nc" id="L220">        RawTaggedFieldWriter _rawWriter = RawTaggedFieldWriter.forFields(_unknownTaggedFields);</span>
+<span class="nc" id="L221">        _numTaggedFields += _rawWriter.numFields();</span>
+<span class="nc bnc" id="L222" title="All 2 branches missed.">        if (_version &gt;= 5) {</span>
+<span class="nc" id="L223">            _writable.writeUnsignedVarint(_numTaggedFields);</span>
+<span class="nc" id="L224">            _rawWriter.writeRawTags(_writable, Integer.MAX_VALUE);</span>
+        } else {
+<span class="nc bnc" id="L226" title="All 2 branches missed.">            if (_numTaggedFields &gt; 0) {</span>
+<span class="nc" id="L227">                throw new UnsupportedVersionException(&quot;Tagged fields were set, but version &quot; + _version + &quot; of this message does not support them.&quot;);</span>
+            }
+        }
+<span class="nc" id="L230">    }</span>
+    
+    @Override
+    public void addSize(MessageSizeAccumulator _size, ObjectSerializationCache _cache, short _version) {
+<span class="nc" id="L234">        int _numTaggedFields = 0;</span>
+<span class="nc" id="L235">        _size.addBytes(2);</span>
+<span class="nc bnc" id="L236" title="All 2 branches missed.">        if (_version &lt;= 5) {</span>
+            {
+<span class="nc bnc" id="L238" title="All 2 branches missed.">                if (_version &gt;= 5) {</span>
+<span class="nc" id="L239">                    _size.addBytes(ByteUtils.sizeOfUnsignedVarint(partitionErrors.size() + 1));</span>
+                } else {
+<span class="nc" id="L241">                    _size.addBytes(4);</span>
+                }
+<span class="nc bnc" id="L243" title="All 2 branches missed.">                for (LeaderAndIsrPartitionError partitionErrorsElement : partitionErrors) {</span>
+<span class="nc" id="L244">                    partitionErrorsElement.addSize(_size, _cache, _version);</span>
+<span class="nc" id="L245">                }</span>
+            }
+        }
+<span class="nc bnc" id="L248" title="All 2 branches missed.">        if (_version &gt;= 6) {</span>
+            {
+<span class="nc" id="L250">                _size.addBytes(ByteUtils.sizeOfUnsignedVarint(topics.size() + 1));</span>
+<span class="nc bnc" id="L251" title="All 2 branches missed.">                for (LeaderAndIsrTopicError topicsElement : topics) {</span>
+<span class="nc" id="L252">                    topicsElement.addSize(_size, _cache, _version);</span>
+<span class="nc" id="L253">                }</span>
+            }
+        }
+<span class="nc bnc" id="L256" title="All 2 branches missed.">        if (_unknownTaggedFields != null) {</span>
+<span class="nc" id="L257">            _numTaggedFields += _unknownTaggedFields.size();</span>
+<span class="nc bnc" id="L258" title="All 2 branches missed.">            for (RawTaggedField _field : _unknownTaggedFields) {</span>
+<span class="nc" id="L259">                _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_field.tag()));</span>
+<span class="nc" id="L260">                _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_field.size()));</span>
+<span class="nc" id="L261">                _size.addBytes(_field.size());</span>
+<span class="nc" id="L262">            }</span>
+        }
+<span class="nc bnc" id="L264" title="All 2 branches missed.">        if (_version &gt;= 5) {</span>
+<span class="nc" id="L265">            _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_numTaggedFields));</span>
+        } else {
+<span class="nc bnc" id="L267" title="All 2 branches missed.">            if (_numTaggedFields &gt; 0) {</span>
+<span class="nc" id="L268">                throw new UnsupportedVersionException(&quot;Tagged fields were set, but version &quot; + _version + &quot; of this message does not support them.&quot;);</span>
+            }
+        }
+<span class="nc" id="L271">    }</span>
+    
+    @Override
+    public boolean equals(Object obj) {
+<span class="nc bnc" id="L275" title="All 2 branches missed.">        if (!(obj instanceof LeaderAndIsrResponseData)) return false;</span>
+<span class="nc" id="L276">        LeaderAndIsrResponseData other = (LeaderAndIsrResponseData) obj;</span>
+<span class="nc bnc" id="L277" title="All 2 branches missed.">        if (errorCode != other.errorCode) return false;</span>
+<span class="nc bnc" id="L278" title="All 2 branches missed.">        if (this.partitionErrors == null) {</span>
+<span class="nc bnc" id="L279" title="All 2 branches missed.">            if (other.partitionErrors != null) return false;</span>
+        } else {
+<span class="nc bnc" id="L281" title="All 2 branches missed.">            if (!this.partitionErrors.equals(other.partitionErrors)) return false;</span>
+        }
+<span class="nc bnc" id="L283" title="All 2 branches missed.">        if (this.topics == null) {</span>
+<span class="nc bnc" id="L284" title="All 2 branches missed.">            if (other.topics != null) return false;</span>
+        } else {
+<span class="nc bnc" id="L286" title="All 2 branches missed.">            if (!this.topics.equals(other.topics)) return false;</span>
+        }
+<span class="nc" id="L288">        return MessageUtil.compareRawTaggedFields(_unknownTaggedFields, other._unknownTaggedFields);</span>
+    }
+    
+    @Override
+    public int hashCode() {
+<span class="nc" id="L293">        int hashCode = 0;</span>
+<span class="nc" id="L294">        hashCode = 31 * hashCode + errorCode;</span>
+<span class="nc bnc" id="L295" title="All 2 branches missed.">        hashCode = 31 * hashCode + (partitionErrors == null ? 0 : partitionErrors.hashCode());</span>
+<span class="nc bnc" id="L296" title="All 2 branches missed.">        hashCode = 31 * hashCode + (topics == null ? 0 : topics.hashCode());</span>
+<span class="nc" id="L297">        return hashCode;</span>
+    }
+    
+    @Override
+    public LeaderAndIsrResponseData duplicate() {
+<span class="nc" id="L302">        LeaderAndIsrResponseData _duplicate = new LeaderAndIsrResponseData();</span>
+<span class="nc" id="L303">        _duplicate.errorCode = errorCode;</span>
+<span class="nc" id="L304">        ArrayList&lt;LeaderAndIsrPartitionError&gt; newPartitionErrors = new ArrayList&lt;LeaderAndIsrPartitionError&gt;(partitionErrors.size());</span>
+<span class="nc bnc" id="L305" title="All 2 branches missed.">        for (LeaderAndIsrPartitionError _element : partitionErrors) {</span>
+<span class="nc" id="L306">            newPartitionErrors.add(_element.duplicate());</span>
+<span class="nc" id="L307">        }</span>
+<span class="nc" id="L308">        _duplicate.partitionErrors = newPartitionErrors;</span>
+<span class="nc" id="L309">        LeaderAndIsrTopicErrorCollection newTopics = new LeaderAndIsrTopicErrorCollection(topics.size());</span>
+<span class="nc bnc" id="L310" title="All 2 branches missed.">        for (LeaderAndIsrTopicError _element : topics) {</span>
+<span class="nc" id="L311">            newTopics.add(_element.duplicate());</span>
+<span class="nc" id="L312">        }</span>
+<span class="nc" id="L313">        _duplicate.topics = newTopics;</span>
+<span class="nc" id="L314">        return _duplicate;</span>
+    }
+    
+    @Override
+    public String toString() {
+<span class="nc" id="L319">        return &quot;LeaderAndIsrResponseData(&quot;</span>
+            + &quot;errorCode=&quot; + errorCode
+<span class="nc" id="L321">            + &quot;, partitionErrors=&quot; + MessageUtil.deepToString(partitionErrors.iterator())</span>
+<span class="nc" id="L322">            + &quot;, topics=&quot; + MessageUtil.deepToString(topics.iterator())</span>
+            + &quot;)&quot;;
+    }
+    
+    public short errorCode() {
+<span class="nc" id="L327">        return this.errorCode;</span>
+    }
+    
+    public List&lt;LeaderAndIsrPartitionError&gt; partitionErrors() {
+<span class="nc" id="L331">        return this.partitionErrors;</span>
+    }
+    
+    public LeaderAndIsrTopicErrorCollection topics() {
+<span class="nc" id="L335">        return this.topics;</span>
+    }
+    
+    @Override
+    public List&lt;RawTaggedField&gt; unknownTaggedFields() {
+<span class="nc bnc" id="L340" title="All 2 branches missed.">        if (_unknownTaggedFields == null) {</span>
+<span class="nc" id="L341">            _unknownTaggedFields = new ArrayList&lt;&gt;(0);</span>
+        }
+<span class="nc" id="L343">        return _unknownTaggedFields;</span>
+    }
+    
+    public LeaderAndIsrResponseData setErrorCode(short v) {
+<span class="nc" id="L347">        this.errorCode = v;</span>
+<span class="nc" id="L348">        return this;</span>
+    }
+    
+    public LeaderAndIsrResponseData setPartitionErrors(List&lt;LeaderAndIsrPartitionError&gt; v) {
+<span class="nc" id="L352">        this.partitionErrors = v;</span>
+<span class="nc" id="L353">        return this;</span>
+    }
+    
+    public LeaderAndIsrResponseData setTopics(LeaderAndIsrTopicErrorCollection v) {
+<span class="nc" id="L357">        this.topics = v;</span>
+<span class="nc" id="L358">        return this;</span>
+    }
+    
+    public static class LeaderAndIsrTopicError implements Message, ImplicitLinkedHashMultiCollection.Element {
+        Uuid topicId;
+        List&lt;LeaderAndIsrPartitionError&gt; partitionErrors;
+        private List&lt;RawTaggedField&gt; _unknownTaggedFields;
+        private int next;
+        private int prev;
+        
+<span class="fc" id="L368">        public static final Schema SCHEMA_6 =</span>
+            new Schema(
+                new Field(&quot;topic_id&quot;, Type.UUID, &quot;The unique topic ID&quot;),
+                new Field(&quot;partition_errors&quot;, new CompactArrayOf(LeaderAndIsrPartitionError.SCHEMA_6), &quot;Each partition.&quot;),
+<span class="fc" id="L372">                TaggedFieldsSection.of(</span>
+                )
+            );
+        
+<span class="fc" id="L376">        public static final Schema[] SCHEMAS = new Schema[] {</span>
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            SCHEMA_6
+        };
+        
+        public static final short LOWEST_SUPPORTED_VERSION = 6;
+        public static final short HIGHEST_SUPPORTED_VERSION = 6;
+        
+<span class="nc" id="L389">        public LeaderAndIsrTopicError(Readable _readable, short _version) {</span>
+<span class="nc" id="L390">            read(_readable, _version);</span>
+<span class="nc" id="L391">            this.prev = ImplicitLinkedHashCollection.INVALID_INDEX;</span>
+<span class="nc" id="L392">            this.next = ImplicitLinkedHashCollection.INVALID_INDEX;</span>
+<span class="nc" id="L393">        }</span>
+        
+<span class="nc" id="L395">        public LeaderAndIsrTopicError() {</span>
+<span class="nc" id="L396">            this.topicId = Uuid.ZERO_UUID;</span>
+<span class="nc" id="L397">            this.partitionErrors = new ArrayList&lt;LeaderAndIsrPartitionError&gt;(0);</span>
+<span class="nc" id="L398">            this.prev = ImplicitLinkedHashCollection.INVALID_INDEX;</span>
+<span class="nc" id="L399">            this.next = ImplicitLinkedHashCollection.INVALID_INDEX;</span>
+<span class="nc" id="L400">        }</span>
+        
+        
+        @Override
+        public short lowestSupportedVersion() {
+<span class="nc" id="L405">            return 0;</span>
+        }
+        
+        @Override
+        public short highestSupportedVersion() {
+<span class="nc" id="L410">            return 6;</span>
+        }
+        
+        @Override
+        public void read(Readable _readable, short _version) {
+<span class="nc bnc" id="L415" title="All 2 branches missed.">            if (_version &gt; 6) {</span>
+<span class="nc" id="L416">                throw new UnsupportedVersionException(&quot;Can't read version &quot; + _version + &quot; of LeaderAndIsrTopicError&quot;);</span>
+            }
+<span class="nc" id="L418">            this.topicId = _readable.readUuid();</span>
+            {
+                int arrayLength;
+<span class="nc" id="L421">                arrayLength = _readable.readUnsignedVarint() - 1;</span>
+<span class="nc bnc" id="L422" title="All 2 branches missed.">                if (arrayLength &lt; 0) {</span>
+<span class="nc" id="L423">                    throw new RuntimeException(&quot;non-nullable field partitionErrors was serialized as null&quot;);</span>
+                } else {
+<span class="nc" id="L425">                    ArrayList&lt;LeaderAndIsrPartitionError&gt; newCollection = new ArrayList&lt;&gt;(arrayLength);</span>
+<span class="nc bnc" id="L426" title="All 2 branches missed.">                    for (int i = 0; i &lt; arrayLength; i++) {</span>
+<span class="nc" id="L427">                        newCollection.add(new LeaderAndIsrPartitionError(_readable, _version));</span>
+                    }
+<span class="nc" id="L429">                    this.partitionErrors = newCollection;</span>
+                }
+            }
+<span class="nc" id="L432">            this._unknownTaggedFields = null;</span>
+<span class="nc" id="L433">            int _numTaggedFields = _readable.readUnsignedVarint();</span>
+<span class="nc bnc" id="L434" title="All 2 branches missed.">            for (int _i = 0; _i &lt; _numTaggedFields; _i++) {</span>
+<span class="nc" id="L435">                int _tag = _readable.readUnsignedVarint();</span>
+<span class="nc" id="L436">                int _size = _readable.readUnsignedVarint();</span>
+<span class="nc" id="L437">                switch (_tag) {</span>
+                    default:
+<span class="nc" id="L439">                        this._unknownTaggedFields = _readable.readUnknownTaggedField(this._unknownTaggedFields, _tag, _size);</span>
+                        break;
+                }
+            }
+<span class="nc" id="L443">        }</span>
+        
+        @Override
+        public void write(Writable _writable, ObjectSerializationCache _cache, short _version) {
+<span class="nc" id="L447">            doWrite(_writable, _cache, _version);</span>
+<span class="nc" id="L448">        }</span>
+        
+        public void doWrite(Writable _writable, ObjectSerializationCache _cache, short _version) {
+<span class="nc bnc" id="L451" title="All 2 branches missed.">            if (_version &lt; 6) {</span>
+<span class="nc" id="L452">                throw new UnsupportedVersionException(&quot;Can't write version &quot; + _version + &quot; of LeaderAndIsrTopicError&quot;);</span>
+            }
+<span class="nc" id="L454">            int _numTaggedFields = 0;</span>
+<span class="nc" id="L455">            _writable.writeUuid(topicId);</span>
+<span class="nc" id="L456">            _writable.writeUnsignedVarint(partitionErrors.size() + 1);</span>
+<span class="nc bnc" id="L457" title="All 2 branches missed.">            for (LeaderAndIsrPartitionError partitionErrorsElement : partitionErrors) {</span>
+<span class="nc" id="L458">                partitionErrorsElement.write(_writable, _cache, _version);</span>
+<span class="nc" id="L459">            }</span>
+<span class="nc" id="L460">            RawTaggedFieldWriter _rawWriter = RawTaggedFieldWriter.forFields(_unknownTaggedFields);</span>
+<span class="nc" id="L461">            _numTaggedFields += _rawWriter.numFields();</span>
+<span class="nc" id="L462">            _writable.writeUnsignedVarint(_numTaggedFields);</span>
+<span class="nc" id="L463">            _rawWriter.writeRawTags(_writable, Integer.MAX_VALUE);</span>
+<span class="nc" id="L464">        }</span>
+        
+        @Override
+        public void addSize(MessageSizeAccumulator _size, ObjectSerializationCache _cache, short _version) {
+<span class="nc" id="L468">            int _numTaggedFields = 0;</span>
+<span class="nc bnc" id="L469" title="All 2 branches missed.">            if (_version &gt; 6) {</span>
+<span class="nc" id="L470">                throw new UnsupportedVersionException(&quot;Can't size version &quot; + _version + &quot; of LeaderAndIsrTopicError&quot;);</span>
+            }
+<span class="nc" id="L472">            _size.addBytes(16);</span>
+            {
+<span class="nc" id="L474">                _size.addBytes(ByteUtils.sizeOfUnsignedVarint(partitionErrors.size() + 1));</span>
+<span class="nc bnc" id="L475" title="All 2 branches missed.">                for (LeaderAndIsrPartitionError partitionErrorsElement : partitionErrors) {</span>
+<span class="nc" id="L476">                    partitionErrorsElement.addSize(_size, _cache, _version);</span>
+<span class="nc" id="L477">                }</span>
+            }
+<span class="nc bnc" id="L479" title="All 2 branches missed.">            if (_unknownTaggedFields != null) {</span>
+<span class="nc" id="L480">                _numTaggedFields += _unknownTaggedFields.size();</span>
+<span class="nc bnc" id="L481" title="All 2 branches missed.">                for (RawTaggedField _field : _unknownTaggedFields) {</span>
+<span class="nc" id="L482">                    _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_field.tag()));</span>
+<span class="nc" id="L483">                    _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_field.size()));</span>
+<span class="nc" id="L484">                    _size.addBytes(_field.size());</span>
+<span class="nc" id="L485">                }</span>
+            }
+<span class="nc" id="L487">            _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_numTaggedFields));</span>
+<span class="nc" id="L488">        }</span>
+        
+        @Override
+        public boolean elementKeysAreEqual(Object obj) {
+<span class="nc bnc" id="L492" title="All 2 branches missed.">            if (!(obj instanceof LeaderAndIsrTopicError)) return false;</span>
+<span class="nc" id="L493">            LeaderAndIsrTopicError other = (LeaderAndIsrTopicError) obj;</span>
+<span class="nc bnc" id="L494" title="All 2 branches missed.">            if (!this.topicId.equals(other.topicId)) return false;</span>
+<span class="nc" id="L495">            return true;</span>
+        }
+        
+        @Override
+        public boolean equals(Object obj) {
+<span class="nc bnc" id="L500" title="All 2 branches missed.">            if (!(obj instanceof LeaderAndIsrTopicError)) return false;</span>
+<span class="nc" id="L501">            LeaderAndIsrTopicError other = (LeaderAndIsrTopicError) obj;</span>
+<span class="nc bnc" id="L502" title="All 2 branches missed.">            if (!this.topicId.equals(other.topicId)) return false;</span>
+<span class="nc bnc" id="L503" title="All 2 branches missed.">            if (this.partitionErrors == null) {</span>
+<span class="nc bnc" id="L504" title="All 2 branches missed.">                if (other.partitionErrors != null) return false;</span>
+            } else {
+<span class="nc bnc" id="L506" title="All 2 branches missed.">                if (!this.partitionErrors.equals(other.partitionErrors)) return false;</span>
+            }
+<span class="nc" id="L508">            return MessageUtil.compareRawTaggedFields(_unknownTaggedFields, other._unknownTaggedFields);</span>
+        }
+        
+        @Override
+        public int hashCode() {
+<span class="nc" id="L513">            int hashCode = 0;</span>
+<span class="nc" id="L514">            hashCode = 31 * hashCode + topicId.hashCode();</span>
+<span class="nc" id="L515">            return hashCode;</span>
+        }
+        
+        @Override
+        public LeaderAndIsrTopicError duplicate() {
+<span class="nc" id="L520">            LeaderAndIsrTopicError _duplicate = new LeaderAndIsrTopicError();</span>
+<span class="nc" id="L521">            _duplicate.topicId = topicId;</span>
+<span class="nc" id="L522">            ArrayList&lt;LeaderAndIsrPartitionError&gt; newPartitionErrors = new ArrayList&lt;LeaderAndIsrPartitionError&gt;(partitionErrors.size());</span>
+<span class="nc bnc" id="L523" title="All 2 branches missed.">            for (LeaderAndIsrPartitionError _element : partitionErrors) {</span>
+<span class="nc" id="L524">                newPartitionErrors.add(_element.duplicate());</span>
+<span class="nc" id="L525">            }</span>
+<span class="nc" id="L526">            _duplicate.partitionErrors = newPartitionErrors;</span>
+<span class="nc" id="L527">            return _duplicate;</span>
+        }
+        
+        @Override
+        public String toString() {
+<span class="nc" id="L532">            return &quot;LeaderAndIsrTopicError(&quot;</span>
+<span class="nc" id="L533">                + &quot;topicId=&quot; + topicId.toString()</span>
+<span class="nc" id="L534">                + &quot;, partitionErrors=&quot; + MessageUtil.deepToString(partitionErrors.iterator())</span>
+                + &quot;)&quot;;
+        }
+        
+        public Uuid topicId() {
+<span class="nc" id="L539">            return this.topicId;</span>
+        }
+        
+        public List&lt;LeaderAndIsrPartitionError&gt; partitionErrors() {
+<span class="nc" id="L543">            return this.partitionErrors;</span>
+        }
+        
+        @Override
+        public int next() {
+<span class="nc" id="L548">            return this.next;</span>
+        }
+        
+        @Override
+        public int prev() {
+<span class="nc" id="L553">            return this.prev;</span>
+        }
+        
+        @Override
+        public List&lt;RawTaggedField&gt; unknownTaggedFields() {
+<span class="nc bnc" id="L558" title="All 2 branches missed.">            if (_unknownTaggedFields == null) {</span>
+<span class="nc" id="L559">                _unknownTaggedFields = new ArrayList&lt;&gt;(0);</span>
+            }
+<span class="nc" id="L561">            return _unknownTaggedFields;</span>
+        }
+        
+        public LeaderAndIsrTopicError setTopicId(Uuid v) {
+<span class="nc" id="L565">            this.topicId = v;</span>
+<span class="nc" id="L566">            return this;</span>
+        }
+        
+        public LeaderAndIsrTopicError setPartitionErrors(List&lt;LeaderAndIsrPartitionError&gt; v) {
+<span class="nc" id="L570">            this.partitionErrors = v;</span>
+<span class="nc" id="L571">            return this;</span>
+        }
+        
+        @Override
+        public void setNext(int v) {
+<span class="nc" id="L576">            this.next = v;</span>
+<span class="nc" id="L577">        }</span>
+        
+        @Override
+        public void setPrev(int v) {
+<span class="nc" id="L581">            this.prev = v;</span>
+<span class="nc" id="L582">        }</span>
+    }
+    
+    public static class LeaderAndIsrTopicErrorCollection extends ImplicitLinkedHashMultiCollection&lt;LeaderAndIsrTopicError&gt; {
+        public LeaderAndIsrTopicErrorCollection() {
+<span class="nc" id="L587">            super();</span>
+<span class="nc" id="L588">        }</span>
+        
+        public LeaderAndIsrTopicErrorCollection(int expectedNumElements) {
+<span class="nc" id="L591">            super(expectedNumElements);</span>
+<span class="nc" id="L592">        }</span>
+        
+        public LeaderAndIsrTopicErrorCollection(Iterator&lt;LeaderAndIsrTopicError&gt; iterator) {
+<span class="nc" id="L595">            super(iterator);</span>
+<span class="nc" id="L596">        }</span>
+        
+        public LeaderAndIsrTopicError find(Uuid topicId) {
+<span class="nc" id="L599">            LeaderAndIsrTopicError _key = new LeaderAndIsrTopicError();</span>
+<span class="nc" id="L600">            _key.setTopicId(topicId);</span>
+<span class="nc" id="L601">            return find(_key);</span>
+        }
+        
+        public List&lt;LeaderAndIsrTopicError&gt; findAll(Uuid topicId) {
+<span class="nc" id="L605">            LeaderAndIsrTopicError _key = new LeaderAndIsrTopicError();</span>
+<span class="nc" id="L606">            _key.setTopicId(topicId);</span>
+<span class="nc" id="L607">            return findAll(_key);</span>
+        }
+        
+        public LeaderAndIsrTopicErrorCollection duplicate() {
+<span class="nc" id="L611">            LeaderAndIsrTopicErrorCollection _duplicate = new LeaderAndIsrTopicErrorCollection(size());</span>
+<span class="nc bnc" id="L612" title="All 2 branches missed.">            for (LeaderAndIsrTopicError _element : this) {</span>
+<span class="nc" id="L613">                _duplicate.add(_element.duplicate());</span>
+<span class="nc" id="L614">            }</span>
+<span class="nc" id="L615">            return _duplicate;</span>
+        }
+    }
+    
+    public static class LeaderAndIsrPartitionError implements Message {
+        String topicName;
+        int partitionIndex;
+        short errorCode;
+        private List&lt;RawTaggedField&gt; _unknownTaggedFields;
+        
+<span class="fc" id="L625">        public static final Schema SCHEMA_0 =</span>
+            new Schema(
+                new Field(&quot;topic_name&quot;, Type.STRING, &quot;The topic name.&quot;),
+                new Field(&quot;partition_index&quot;, Type.INT32, &quot;The partition index.&quot;),
+                new Field(&quot;error_code&quot;, Type.INT16, &quot;The partition error code, or 0 if there was no error.&quot;)
+            );
+        
+<span class="fc" id="L632">        public static final Schema SCHEMA_1 = SCHEMA_0;</span>
+        
+<span class="fc" id="L634">        public static final Schema SCHEMA_2 = SCHEMA_1;</span>
+        
+<span class="fc" id="L636">        public static final Schema SCHEMA_3 = SCHEMA_2;</span>
+        
+<span class="fc" id="L638">        public static final Schema SCHEMA_4 = SCHEMA_3;</span>
+        
+<span class="fc" id="L640">        public static final Schema SCHEMA_5 =</span>
+            new Schema(
+                new Field(&quot;topic_name&quot;, Type.COMPACT_STRING, &quot;The topic name.&quot;),
+                new Field(&quot;partition_index&quot;, Type.INT32, &quot;The partition index.&quot;),
+                new Field(&quot;error_code&quot;, Type.INT16, &quot;The partition error code, or 0 if there was no error.&quot;),
+<span class="fc" id="L645">                TaggedFieldsSection.of(</span>
+                )
+            );
+        
+<span class="fc" id="L649">        public static final Schema SCHEMA_6 =</span>
+            new Schema(
+                new Field(&quot;partition_index&quot;, Type.INT32, &quot;The partition index.&quot;),
+                new Field(&quot;error_code&quot;, Type.INT16, &quot;The partition error code, or 0 if there was no error.&quot;),
+<span class="fc" id="L653">                TaggedFieldsSection.of(</span>
+                )
+            );
+        
+<span class="fc" id="L657">        public static final Schema[] SCHEMAS = new Schema[] {</span>
+            SCHEMA_0,
+            SCHEMA_1,
+            SCHEMA_2,
+            SCHEMA_3,
+            SCHEMA_4,
+            SCHEMA_5,
+            SCHEMA_6
+        };
+        
+        public static final short LOWEST_SUPPORTED_VERSION = 0;
+        public static final short HIGHEST_SUPPORTED_VERSION = 6;
+        
+<span class="nc" id="L670">        public LeaderAndIsrPartitionError(Readable _readable, short _version) {</span>
+<span class="nc" id="L671">            read(_readable, _version);</span>
+<span class="nc" id="L672">        }</span>
+        
+<span class="nc" id="L674">        public LeaderAndIsrPartitionError() {</span>
+<span class="nc" id="L675">            this.topicName = &quot;&quot;;</span>
+<span class="nc" id="L676">            this.partitionIndex = 0;</span>
+<span class="nc" id="L677">            this.errorCode = (short) 0;</span>
+<span class="nc" id="L678">        }</span>
+        
+        
+        @Override
+        public short lowestSupportedVersion() {
+<span class="nc" id="L683">            return 0;</span>
+        }
+        
+        @Override
+        public short highestSupportedVersion() {
+<span class="nc" id="L688">            return 32767;</span>
+        }
+        
+        @Override
+        public void read(Readable _readable, short _version) {
+<span class="nc bnc" id="L693" title="All 2 branches missed.">            if (_version &lt;= 5) {</span>
+                int length;
+<span class="nc bnc" id="L695" title="All 2 branches missed.">                if (_version &gt;= 5) {</span>
+<span class="nc" id="L696">                    length = _readable.readUnsignedVarint() - 1;</span>
+                } else {
+<span class="nc" id="L698">                    length = _readable.readShort();</span>
+                }
+<span class="nc bnc" id="L700" title="All 2 branches missed.">                if (length &lt; 0) {</span>
+<span class="nc" id="L701">                    throw new RuntimeException(&quot;non-nullable field topicName was serialized as null&quot;);</span>
+<span class="nc bnc" id="L702" title="All 2 branches missed.">                } else if (length &gt; 0x7fff) {</span>
+<span class="nc" id="L703">                    throw new RuntimeException(&quot;string field topicName had invalid length &quot; + length);</span>
+                } else {
+<span class="nc" id="L705">                    this.topicName = _readable.readString(length);</span>
+                }
+<span class="nc" id="L707">            } else {</span>
+<span class="nc" id="L708">                this.topicName = &quot;&quot;;</span>
+            }
+<span class="nc" id="L710">            this.partitionIndex = _readable.readInt();</span>
+<span class="nc" id="L711">            this.errorCode = _readable.readShort();</span>
+<span class="nc" id="L712">            this._unknownTaggedFields = null;</span>
+<span class="nc bnc" id="L713" title="All 2 branches missed.">            if (_version &gt;= 5) {</span>
+<span class="nc" id="L714">                int _numTaggedFields = _readable.readUnsignedVarint();</span>
+<span class="nc bnc" id="L715" title="All 2 branches missed.">                for (int _i = 0; _i &lt; _numTaggedFields; _i++) {</span>
+<span class="nc" id="L716">                    int _tag = _readable.readUnsignedVarint();</span>
+<span class="nc" id="L717">                    int _size = _readable.readUnsignedVarint();</span>
+<span class="nc" id="L718">                    switch (_tag) {</span>
+                        default:
+<span class="nc" id="L720">                            this._unknownTaggedFields = _readable.readUnknownTaggedField(this._unknownTaggedFields, _tag, _size);</span>
+                            break;
+                    }
+                }
+            }
+<span class="nc" id="L725">        }</span>
+        
+        @Override
+        public void write(Writable _writable, ObjectSerializationCache _cache, short _version) {
+<span class="nc" id="L729">            doWrite(_writable, _cache, _version);</span>
+<span class="nc" id="L730">        }</span>
+        
+        public void doWrite(Writable _writable, ObjectSerializationCache _cache, short _version) {
+<span class="nc" id="L733">            int _numTaggedFields = 0;</span>
+<span class="nc bnc" id="L734" title="All 2 branches missed.">            if (_version &lt;= 5) {</span>
+                {
+<span class="nc" id="L736">                    byte[] _stringBytes = _cache.getSerializedValue(topicName);</span>
+<span class="nc bnc" id="L737" title="All 2 branches missed.">                    if (_version &gt;= 5) {</span>
+<span class="nc" id="L738">                        _writable.writeUnsignedVarint(_stringBytes.length + 1);</span>
+                    } else {
+<span class="nc" id="L740">                        _writable.writeShort((short) _stringBytes.length);</span>
+                    }
+<span class="nc" id="L742">                    _writable.writeByteArray(_stringBytes);</span>
+                }
+            }
+<span class="nc" id="L745">            _writable.writeInt(partitionIndex);</span>
+<span class="nc" id="L746">            _writable.writeShort(errorCode);</span>
+<span class="nc" id="L747">            RawTaggedFieldWriter _rawWriter = RawTaggedFieldWriter.forFields(_unknownTaggedFields);</span>
+<span class="nc" id="L748">            _numTaggedFields += _rawWriter.numFields();</span>
+<span class="nc bnc" id="L749" title="All 2 branches missed.">            if (_version &gt;= 5) {</span>
+<span class="nc" id="L750">                _writable.writeUnsignedVarint(_numTaggedFields);</span>
+<span class="nc" id="L751">                _rawWriter.writeRawTags(_writable, Integer.MAX_VALUE);</span>
+            } else {
+<span class="nc bnc" id="L753" title="All 2 branches missed.">                if (_numTaggedFields &gt; 0) {</span>
+<span class="nc" id="L754">                    throw new UnsupportedVersionException(&quot;Tagged fields were set, but version &quot; + _version + &quot; of this message does not support them.&quot;);</span>
+                }
+            }
+<span class="nc" id="L757">        }</span>
+        
+        @Override
+        public void addSize(MessageSizeAccumulator _size, ObjectSerializationCache _cache, short _version) {
+<span class="nc" id="L761">            int _numTaggedFields = 0;</span>
+<span class="nc bnc" id="L762" title="All 2 branches missed.">            if (_version &lt;= 5) {</span>
+                {
+<span class="nc" id="L764">                    byte[] _stringBytes = topicName.getBytes(StandardCharsets.UTF_8);</span>
+<span class="nc bnc" id="L765" title="All 2 branches missed.">                    if (_stringBytes.length &gt; 0x7fff) {</span>
+<span class="nc" id="L766">                        throw new RuntimeException(&quot;'topicName' field is too long to be serialized&quot;);</span>
+                    }
+<span class="nc" id="L768">                    _cache.cacheSerializedValue(topicName, _stringBytes);</span>
+<span class="nc bnc" id="L769" title="All 2 branches missed.">                    if (_version &gt;= 5) {</span>
+<span class="nc" id="L770">                        _size.addBytes(_stringBytes.length + ByteUtils.sizeOfUnsignedVarint(_stringBytes.length + 1));</span>
+                    } else {
+<span class="nc" id="L772">                        _size.addBytes(_stringBytes.length + 2);</span>
+                    }
+                }
+            }
+<span class="nc" id="L776">            _size.addBytes(4);</span>
+<span class="nc" id="L777">            _size.addBytes(2);</span>
+<span class="nc bnc" id="L778" title="All 2 branches missed.">            if (_unknownTaggedFields != null) {</span>
+<span class="nc" id="L779">                _numTaggedFields += _unknownTaggedFields.size();</span>
+<span class="nc bnc" id="L780" title="All 2 branches missed.">                for (RawTaggedField _field : _unknownTaggedFields) {</span>
+<span class="nc" id="L781">                    _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_field.tag()));</span>
+<span class="nc" id="L782">                    _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_field.size()));</span>
+<span class="nc" id="L783">                    _size.addBytes(_field.size());</span>
+<span class="nc" id="L784">                }</span>
+            }
+<span class="nc bnc" id="L786" title="All 2 branches missed.">            if (_version &gt;= 5) {</span>
+<span class="nc" id="L787">                _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_numTaggedFields));</span>
+            } else {
+<span class="nc bnc" id="L789" title="All 2 branches missed.">                if (_numTaggedFields &gt; 0) {</span>
+<span class="nc" id="L790">                    throw new UnsupportedVersionException(&quot;Tagged fields were set, but version &quot; + _version + &quot; of this message does not support them.&quot;);</span>
+                }
+            }
+<span class="nc" id="L793">        }</span>
+        
+        @Override
+        public boolean equals(Object obj) {
+<span class="nc bnc" id="L797" title="All 2 branches missed.">            if (!(obj instanceof LeaderAndIsrPartitionError)) return false;</span>
+<span class="nc" id="L798">            LeaderAndIsrPartitionError other = (LeaderAndIsrPartitionError) obj;</span>
+<span class="nc bnc" id="L799" title="All 2 branches missed.">            if (this.topicName == null) {</span>
+<span class="nc bnc" id="L800" title="All 2 branches missed.">                if (other.topicName != null) return false;</span>
+            } else {
+<span class="nc bnc" id="L802" title="All 2 branches missed.">                if (!this.topicName.equals(other.topicName)) return false;</span>
+            }
+<span class="nc bnc" id="L804" title="All 2 branches missed.">            if (partitionIndex != other.partitionIndex) return false;</span>
+<span class="nc bnc" id="L805" title="All 2 branches missed.">            if (errorCode != other.errorCode) return false;</span>
+<span class="nc" id="L806">            return MessageUtil.compareRawTaggedFields(_unknownTaggedFields, other._unknownTaggedFields);</span>
+        }
+        
+        @Override
+        public int hashCode() {
+<span class="nc" id="L811">            int hashCode = 0;</span>
+<span class="nc bnc" id="L812" title="All 2 branches missed.">            hashCode = 31 * hashCode + (topicName == null ? 0 : topicName.hashCode());</span>
+<span class="nc" id="L813">            hashCode = 31 * hashCode + partitionIndex;</span>
+<span class="nc" id="L814">            hashCode = 31 * hashCode + errorCode;</span>
+<span class="nc" id="L815">            return hashCode;</span>
+        }
+        
+        @Override
+        public LeaderAndIsrPartitionError duplicate() {
+<span class="nc" id="L820">            LeaderAndIsrPartitionError _duplicate = new LeaderAndIsrPartitionError();</span>
+<span class="nc" id="L821">            _duplicate.topicName = topicName;</span>
+<span class="nc" id="L822">            _duplicate.partitionIndex = partitionIndex;</span>
+<span class="nc" id="L823">            _duplicate.errorCode = errorCode;</span>
+<span class="nc" id="L824">            return _duplicate;</span>
+        }
+        
+        @Override
+        public String toString() {
+<span class="nc" id="L829">            return &quot;LeaderAndIsrPartitionError(&quot;</span>
+<span class="nc bnc" id="L830" title="All 2 branches missed.">                + &quot;topicName=&quot; + ((topicName == null) ? &quot;null&quot; : &quot;'&quot; + topicName.toString() + &quot;'&quot;)</span>
+                + &quot;, partitionIndex=&quot; + partitionIndex
+                + &quot;, errorCode=&quot; + errorCode
+                + &quot;)&quot;;
+        }
+        
+        public String topicName() {
+<span class="nc" id="L837">            return this.topicName;</span>
+        }
+        
+        public int partitionIndex() {
+<span class="nc" id="L841">            return this.partitionIndex;</span>
+        }
+        
+        public short errorCode() {
+<span class="nc" id="L845">            return this.errorCode;</span>
+        }
+        
+        @Override
+        public List&lt;RawTaggedField&gt; unknownTaggedFields() {
+<span class="nc bnc" id="L850" title="All 2 branches missed.">            if (_unknownTaggedFields == null) {</span>
+<span class="nc" id="L851">                _unknownTaggedFields = new ArrayList&lt;&gt;(0);</span>
+            }
+<span class="nc" id="L853">            return _unknownTaggedFields;</span>
+        }
+        
+        public LeaderAndIsrPartitionError setTopicName(String v) {
+<span class="nc" id="L857">            this.topicName = v;</span>
+<span class="nc" id="L858">            return this;</span>
+        }
+        
+        public LeaderAndIsrPartitionError setPartitionIndex(int v) {
+<span class="nc" id="L862">            this.partitionIndex = v;</span>
+<span class="nc" id="L863">            return this;</span>
+        }
+        
+        public LeaderAndIsrPartitionError setErrorCode(short v) {
+<span class="nc" id="L867">            this.errorCode = v;</span>
+<span class="nc" id="L868">            return this;</span>
+        }
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

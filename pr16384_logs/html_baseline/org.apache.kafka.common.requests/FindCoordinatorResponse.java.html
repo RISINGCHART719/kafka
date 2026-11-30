@@ -1,0 +1,158 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>FindCoordinatorResponse.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common.requests</a> &gt; <span class="el_source">FindCoordinatorResponse.java</span></div><h1>FindCoordinatorResponse.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.common.requests;
+
+import org.apache.kafka.common.Node;
+import org.apache.kafka.common.message.FindCoordinatorResponseData;
+import org.apache.kafka.common.message.FindCoordinatorResponseData.Coordinator;
+import org.apache.kafka.common.protocol.ApiKeys;
+import org.apache.kafka.common.protocol.ByteBufferAccessor;
+import org.apache.kafka.common.protocol.Errors;
+
+import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+
+public class FindCoordinatorResponse extends AbstractResponse {
+
+    /**
+     * Possible error codes:
+     *
+     * COORDINATOR_LOAD_IN_PROGRESS (14)
+     * COORDINATOR_NOT_AVAILABLE (15)
+     * GROUP_AUTHORIZATION_FAILED (30)
+     * INVALID_REQUEST (42)
+     * TRANSACTIONAL_ID_AUTHORIZATION_FAILED (53)
+     */
+
+    private final FindCoordinatorResponseData data;
+
+    public FindCoordinatorResponse(FindCoordinatorResponseData data) {
+<span class="nc" id="L49">        super(ApiKeys.FIND_COORDINATOR);</span>
+<span class="nc" id="L50">        this.data = data;</span>
+<span class="nc" id="L51">    }</span>
+
+    @Override
+    public FindCoordinatorResponseData data() {
+<span class="nc" id="L55">        return data;</span>
+    }
+
+    public Node node() {
+<span class="nc" id="L59">        return new Node(data.nodeId(), data.host(), data.port());</span>
+    }
+
+    @Override
+    public int throttleTimeMs() {
+<span class="nc" id="L64">        return data.throttleTimeMs();</span>
+    }
+
+    public boolean hasError() {
+<span class="nc bnc" id="L68" title="All 2 branches missed.">        return error() != Errors.NONE;</span>
+    }
+
+    public Errors error() {
+<span class="nc" id="L72">        return Errors.forCode(data.errorCode());</span>
+    }
+
+    @Override
+    public Map&lt;Errors, Integer&gt; errorCounts() {
+<span class="nc bnc" id="L77" title="All 2 branches missed.">        if (!data.coordinators().isEmpty()) {</span>
+<span class="nc" id="L78">            Map&lt;Errors, Integer&gt; errorCounts = new HashMap&lt;&gt;();</span>
+<span class="nc bnc" id="L79" title="All 2 branches missed.">            for (Coordinator coordinator : data.coordinators()) {</span>
+<span class="nc" id="L80">                updateErrorCounts(errorCounts, Errors.forCode(coordinator.errorCode()));</span>
+<span class="nc" id="L81">            }</span>
+<span class="nc" id="L82">            return errorCounts;</span>
+        } else {
+<span class="nc" id="L84">            return errorCounts(error());</span>
+        }
+    }
+
+    public static FindCoordinatorResponse parse(ByteBuffer buffer, short version) {
+<span class="nc" id="L89">        return new FindCoordinatorResponse(new FindCoordinatorResponseData(new ByteBufferAccessor(buffer), version));</span>
+    }
+
+    @Override
+    public String toString() {
+<span class="nc" id="L94">        return data.toString();</span>
+    }
+
+    @Override
+    public boolean shouldClientThrottle(short version) {
+<span class="nc bnc" id="L99" title="All 2 branches missed.">        return version &gt;= 2;</span>
+    }
+
+    public List&lt;FindCoordinatorResponseData.Coordinator&gt; coordinators() {
+<span class="nc bnc" id="L103" title="All 2 branches missed.">        if (!data.coordinators().isEmpty())</span>
+<span class="nc" id="L104">            return data.coordinators();</span>
+        else {
+<span class="nc" id="L106">            FindCoordinatorResponseData.Coordinator coordinator = new Coordinator()</span>
+<span class="nc" id="L107">                    .setErrorCode(data.errorCode())</span>
+<span class="nc" id="L108">                    .setErrorMessage(data.errorMessage())</span>
+<span class="nc" id="L109">                    .setKey(null)</span>
+<span class="nc" id="L110">                    .setNodeId(data.nodeId())</span>
+<span class="nc" id="L111">                    .setHost(data.host())</span>
+<span class="nc" id="L112">                    .setPort(data.port());</span>
+<span class="nc" id="L113">            return Collections.singletonList(coordinator);</span>
+        }
+    }
+
+    public static FindCoordinatorResponse prepareOldResponse(Errors error, Node node) {
+<span class="nc" id="L118">        FindCoordinatorResponseData data = new FindCoordinatorResponseData();</span>
+<span class="nc" id="L119">        data.setErrorCode(error.code())</span>
+<span class="nc" id="L120">            .setErrorMessage(error.message())</span>
+<span class="nc" id="L121">            .setNodeId(node.id())</span>
+<span class="nc" id="L122">            .setHost(node.host())</span>
+<span class="nc" id="L123">            .setPort(node.port());</span>
+<span class="nc" id="L124">        return new FindCoordinatorResponse(data);</span>
+    }
+
+    public static FindCoordinatorResponse prepareResponse(Errors error, String key, Node node) {
+<span class="nc" id="L128">        FindCoordinatorResponseData data = new FindCoordinatorResponseData();</span>
+<span class="nc" id="L129">        data.setCoordinators(Collections.singletonList(</span>
+                new FindCoordinatorResponseData.Coordinator()
+<span class="nc" id="L131">                .setErrorCode(error.code())</span>
+<span class="nc" id="L132">                .setErrorMessage(error.message())</span>
+<span class="nc" id="L133">                .setKey(key)</span>
+<span class="nc" id="L134">                .setHost(node.host())</span>
+<span class="nc" id="L135">                .setPort(node.port())</span>
+<span class="nc" id="L136">                .setNodeId(node.id())));</span>
+<span class="nc" id="L137">        return new FindCoordinatorResponse(data);</span>
+    }
+
+    public static FindCoordinatorResponse prepareErrorResponse(Errors error, List&lt;String&gt; keys) {
+<span class="nc" id="L141">        FindCoordinatorResponseData data = new FindCoordinatorResponseData();</span>
+<span class="nc" id="L142">        List&lt;FindCoordinatorResponseData.Coordinator&gt; coordinators = new ArrayList&lt;&gt;(keys.size());</span>
+<span class="nc bnc" id="L143" title="All 2 branches missed.">        for (String key : keys) {</span>
+<span class="nc" id="L144">            FindCoordinatorResponseData.Coordinator coordinator = new FindCoordinatorResponseData.Coordinator()</span>
+<span class="nc" id="L145">                .setErrorCode(error.code())</span>
+<span class="nc" id="L146">                .setErrorMessage(error.message())</span>
+<span class="nc" id="L147">                .setKey(key)</span>
+<span class="nc" id="L148">                .setHost(Node.noNode().host())</span>
+<span class="nc" id="L149">                .setPort(Node.noNode().port())</span>
+<span class="nc" id="L150">                .setNodeId(Node.noNode().id());</span>
+<span class="nc" id="L151">            coordinators.add(coordinator);</span>
+<span class="nc" id="L152">        }</span>
+<span class="nc" id="L153">        data.setCoordinators(coordinators);</span>
+<span class="nc" id="L154">        return new FindCoordinatorResponse(data);</span>
+    }
+
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

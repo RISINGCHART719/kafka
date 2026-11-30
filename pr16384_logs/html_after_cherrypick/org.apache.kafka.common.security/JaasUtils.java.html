@@ -1,0 +1,82 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>JaasUtils.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common.security</a> &gt; <span class="el_source">JaasUtils.java</span></div><h1>JaasUtils.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.common.security;
+
+import org.apache.kafka.common.KafkaException;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import javax.security.auth.login.Configuration;
+
+public final class JaasUtils {
+<span class="nc" id="L26">    private static final Logger LOG = LoggerFactory.getLogger(JaasUtils.class);</span>
+    public static final String JAVA_LOGIN_CONFIG_PARAM = &quot;java.security.auth.login.config&quot;;
+
+    public static final String SERVICE_NAME = &quot;serviceName&quot;;
+
+    public static final String ZK_SASL_CLIENT = &quot;zookeeper.sasl.client&quot;;
+    public static final String ZK_LOGIN_CONTEXT_NAME_KEY = &quot;zookeeper.sasl.clientconfig&quot;;
+
+    private static final String DEFAULT_ZK_LOGIN_CONTEXT_NAME = &quot;Client&quot;;
+    private static final String DEFAULT_ZK_SASL_CLIENT = &quot;true&quot;;
+
+    private JaasUtils() {}
+
+    public static String zkSecuritySysConfigString() {
+<span class="nc" id="L40">        String loginConfig = System.getProperty(JAVA_LOGIN_CONFIG_PARAM);</span>
+<span class="nc" id="L41">        String clientEnabled = System.getProperty(ZK_SASL_CLIENT, &quot;default:&quot; + DEFAULT_ZK_SASL_CLIENT);</span>
+<span class="nc" id="L42">        String contextName = System.getProperty(ZK_LOGIN_CONTEXT_NAME_KEY, &quot;default:&quot; + DEFAULT_ZK_LOGIN_CONTEXT_NAME);</span>
+<span class="nc" id="L43">        return &quot;[&quot; +</span>
+                JAVA_LOGIN_CONFIG_PARAM + &quot;=&quot; + loginConfig +
+                &quot;, &quot; +
+                ZK_SASL_CLIENT + &quot;=&quot; + clientEnabled +
+                &quot;, &quot; +
+                ZK_LOGIN_CONTEXT_NAME_KEY + &quot;=&quot; + contextName +
+                &quot;]&quot;;
+    }
+
+    public static boolean isZkSaslEnabled() {
+        // Technically a client must also check if TLS mutual authentication has been configured,
+        // but we will leave that up to the client code to determine since direct connectivity to ZooKeeper
+        // has been deprecated in many clients and we don't wish to re-introduce a ZooKeeper jar dependency here.
+<span class="nc" id="L56">        boolean zkSaslEnabled = Boolean.parseBoolean(System.getProperty(ZK_SASL_CLIENT, DEFAULT_ZK_SASL_CLIENT));</span>
+<span class="nc" id="L57">        String zkLoginContextName = System.getProperty(ZK_LOGIN_CONTEXT_NAME_KEY, DEFAULT_ZK_LOGIN_CONTEXT_NAME);</span>
+
+<span class="nc" id="L59">        LOG.debug(&quot;Checking login config for Zookeeper JAAS context {}&quot;, zkSecuritySysConfigString());</span>
+
+        boolean foundLoginConfigEntry;
+        try {
+<span class="nc" id="L63">            Configuration loginConf = Configuration.getConfiguration();</span>
+<span class="nc bnc" id="L64" title="All 2 branches missed.">            foundLoginConfigEntry = loginConf.getAppConfigurationEntry(zkLoginContextName) != null;</span>
+<span class="nc" id="L65">        } catch (Exception e) {</span>
+<span class="nc" id="L66">            throw new KafkaException(&quot;Exception while loading Zookeeper JAAS login context &quot; +</span>
+<span class="nc" id="L67">                    zkSecuritySysConfigString(), e);</span>
+<span class="nc" id="L68">        }</span>
+
+<span class="nc bnc" id="L70" title="All 4 branches missed.">        if (foundLoginConfigEntry &amp;&amp; !zkSaslEnabled) {</span>
+<span class="nc" id="L71">            LOG.error(&quot;JAAS configuration is present, but system property &quot; +</span>
+                        ZK_SASL_CLIENT + &quot; is set to false, which disables &quot; +
+                        &quot;SASL in the ZooKeeper client&quot;);
+<span class="nc" id="L74">            throw new KafkaException(&quot;Exception while determining if ZooKeeper is secure &quot; +</span>
+<span class="nc" id="L75">                    zkSecuritySysConfigString());</span>
+        }
+
+<span class="nc" id="L78">        return foundLoginConfigEntry;</span>
+    }
+}
+
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

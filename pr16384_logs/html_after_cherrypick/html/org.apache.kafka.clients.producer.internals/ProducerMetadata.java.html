@@ -1,0 +1,215 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>ProducerMetadata.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.clients.producer.internals</a> &gt; <span class="el_source">ProducerMetadata.java</span></div><h1>ProducerMetadata.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.clients.producer.internals;
+
+import org.apache.kafka.clients.Metadata;
+import org.apache.kafka.common.KafkaException;
+import org.apache.kafka.common.MetricName;
+import org.apache.kafka.common.internals.ClusterResourceListeners;
+import org.apache.kafka.common.metrics.Metrics;
+import org.apache.kafka.common.metrics.Sensor;
+import org.apache.kafka.common.metrics.stats.Meter;
+import org.apache.kafka.common.requests.MetadataRequest;
+import org.apache.kafka.common.requests.MetadataResponse;
+import org.apache.kafka.common.utils.LogContext;
+import org.apache.kafka.common.utils.Time;
+import org.slf4j.Logger;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+
+public class ProducerMetadata extends Metadata {
+    public static final long TOPIC_EXPIRY_MS = 5 * 60 * 1000;
+    // If a topic hasn't been accessed for this many milliseconds, it is removed from the cache.
+    private final long metadataIdleMs;
+
+    private final boolean allowAutoTopicCreation;
+    /* Topics with expiry time */
+<span class="fc" id="L46">    private final Map&lt;String, Long&gt; topics = new HashMap&lt;&gt;();</span>
+<span class="fc" id="L47">    private final Set&lt;String&gt; newTopics = new HashSet&lt;&gt;();</span>
+    private final Logger log;
+    private final Time time;
+    private final long topicExpiryMs;
+    private final Sensor metadataRequestRateSensor;
+    private final Metrics metrics;
+
+    // LI-HOTFIX: this constructor should only be used for unit tests
+    // after the following hotfix changes:
+    // 1) add metadata.topic.expiry.ms config to KafkaProducer
+    // 2) Make client-side auto.topic.creation configurable and default to be false
+    public ProducerMetadata(long refreshBackoffMs,
+        long metadataExpireMs,
+        long metadataIdleMs,
+        LogContext logContext,
+        ClusterResourceListeners clusterResourceListeners,
+        Time time) {
+<span class="nc" id="L64">        this(refreshBackoffMs, metadataExpireMs, metadataIdleMs, logContext, clusterResourceListeners, time, TOPIC_EXPIRY_MS, true, new Metrics());</span>
+<span class="nc" id="L65">    }</span>
+
+
+    public ProducerMetadata(long refreshBackoffMs,
+        long metadataExpireMs,
+        long metadataIdleMs,
+        LogContext logContext,
+        ClusterResourceListeners clusterResourceListeners,
+        Time time,
+        long topicExpiryMs,
+        boolean allowAutoTopicCreation,
+        Metrics metrics) {
+<span class="nc" id="L77">        this(refreshBackoffMs, metadataExpireMs, metadataIdleMs, logContext, clusterResourceListeners, time,</span>
+            topicExpiryMs, allowAutoTopicCreation, metrics, Long.MAX_VALUE);
+<span class="nc" id="L79">    }</span>
+
+    public ProducerMetadata(long refreshBackoffMs,
+                            long metadataExpireMs,
+                            long metadataIdleMs,
+                            LogContext logContext,
+                            ClusterResourceListeners clusterResourceListeners,
+                            Time time,
+                            long topicExpiryMs,
+                            boolean allowAutoTopicCreation,
+                            Metrics metrics,
+                            long clusterMetadataExpireMs) {
+<span class="fc" id="L91">        super(refreshBackoffMs, metadataExpireMs, logContext, clusterResourceListeners, clusterMetadataExpireMs);</span>
+<span class="fc" id="L92">        this.metadataIdleMs = metadataIdleMs;</span>
+<span class="fc" id="L93">        this.log = logContext.logger(ProducerMetadata.class);</span>
+<span class="fc" id="L94">        this.time = time;</span>
+<span class="fc" id="L95">        this.topicExpiryMs = topicExpiryMs;</span>
+<span class="fc" id="L96">        this.allowAutoTopicCreation = allowAutoTopicCreation;</span>
+<span class="fc" id="L97">        this.metrics = metrics;</span>
+<span class="fc" id="L98">        this.metadataRequestRateSensor = metrics.sensor(&quot;producer-metadata-request-rate&quot;);</span>
+<span class="fc" id="L99">        MetricName requestRate = metrics.metricName(&quot;producer-metadata-request-rate&quot;,</span>
+            &quot;producer-metrics&quot;,
+            &quot;The average per-second number of metadata request sent by the producer&quot;);
+<span class="fc" id="L102">        MetricName requestTotal = metrics.metricName(&quot;producer-metadata-request-total&quot;,</span>
+            &quot;producer-metrics&quot;,
+            &quot;The total number of metadata request sent by the producer&quot;);
+
+<span class="fc" id="L106">        this.metadataRequestRateSensor.add(new Meter(requestRate, requestTotal));</span>
+<span class="fc" id="L107">    }</span>
+    public void recordMetadataRequest() {
+<span class="fc" id="L109">        this.metadataRequestRateSensor.record();</span>
+<span class="fc" id="L110">    }</span>
+
+    @Override
+    public synchronized MetadataRequest.Builder newMetadataRequestBuilder() {
+<span class="nc" id="L114">        return new MetadataRequest.Builder(new ArrayList&lt;&gt;(topics.keySet()), allowAutoTopicCreation);</span>
+    }
+
+    @Override
+    public synchronized MetadataRequest.Builder newMetadataRequestBuilderForNewTopics() {
+<span class="nc" id="L119">        return new MetadataRequest.Builder(new ArrayList&lt;&gt;(newTopics), allowAutoTopicCreation);</span>
+    }
+
+    public synchronized void add(String topic, long nowMs) {
+<span class="fc" id="L123">        Objects.requireNonNull(topic, &quot;topic cannot be null&quot;);</span>
+<span class="fc bfc" id="L124" title="All 2 branches covered.">        if (topics.put(topic, nowMs + metadataIdleMs) == null) {</span>
+<span class="fc" id="L125">            newTopics.add(topic);</span>
+<span class="fc" id="L126">            requestUpdateForNewTopics();</span>
+        }
+<span class="fc" id="L128">    }</span>
+
+    public synchronized int requestUpdateForTopic(String topic) {
+<span class="pc bpc" id="L131" title="1 of 2 branches missed.">        if (newTopics.contains(topic)) {</span>
+<span class="fc" id="L132">            return requestUpdateForNewTopics();</span>
+        } else {
+<span class="nc" id="L134">            return requestUpdate();</span>
+        }
+    }
+
+    // Visible for testing
+    synchronized Set&lt;String&gt; topics() {
+<span class="nc" id="L140">        return topics.keySet();</span>
+    }
+
+    // Visible for testing
+    synchronized Set&lt;String&gt; newTopics() {
+<span class="nc" id="L145">        return newTopics;</span>
+    }
+
+    public synchronized boolean containsTopic(String topic) {
+<span class="nc" id="L149">        return topics.containsKey(topic);</span>
+    }
+
+    @Override
+    public synchronized boolean retainTopic(String topic, boolean isInternal, long nowMs) {
+<span class="nc" id="L154">        Long expireMs = topics.get(topic);</span>
+<span class="nc bnc" id="L155" title="All 2 branches missed.">        if (expireMs == null) {</span>
+<span class="nc" id="L156">            return false;</span>
+<span class="nc bnc" id="L157" title="All 2 branches missed.">        } else if (newTopics.contains(topic)) {</span>
+<span class="nc" id="L158">            return true;</span>
+<span class="nc bnc" id="L159" title="All 2 branches missed.">        } else if (expireMs &lt;= nowMs) {</span>
+<span class="nc" id="L160">            log.debug(&quot;Removing unused topic {} from the metadata list, expiryMs {} now {}&quot;, topic, expireMs, nowMs);</span>
+<span class="nc" id="L161">            topics.remove(topic);</span>
+<span class="nc" id="L162">            return false;</span>
+        } else {
+<span class="nc" id="L164">            return true;</span>
+        }
+    }
+
+    /**
+     * Wait for metadata update until the current version is larger than the last version we know of
+     */
+    public synchronized void awaitUpdate(final int lastVersion, final long timeoutMs) throws InterruptedException {
+<span class="fc" id="L172">        long currentTimeMs = time.milliseconds();</span>
+<span class="pc bpc" id="L173" title="1 of 2 branches missed.">        long deadlineMs = currentTimeMs + timeoutMs &lt; 0 ? Long.MAX_VALUE : currentTimeMs + timeoutMs;</span>
+<span class="nc" id="L174">        time.waitObject(this, () -&gt; {</span>
+            // Throw fatal exceptions, if there are any. Recoverable topic errors will be handled by the caller.
+<span class="fc" id="L176">            maybeThrowFatalException();</span>
+<span class="pc bpc" id="L177" title="2 of 4 branches missed.">            return updateVersion() &gt; lastVersion || isClosed();</span>
+        }, deadlineMs);
+
+<span class="nc bnc" id="L180" title="All 2 branches missed.">        if (isClosed())</span>
+<span class="nc" id="L181">            throw new KafkaException(&quot;Requested metadata update after close&quot;);</span>
+<span class="nc" id="L182">    }</span>
+
+    @Override
+    public synchronized void update(int requestVersion, MetadataResponse response, boolean isPartialUpdate, long nowMs) {
+<span class="nc" id="L186">        super.update(requestVersion, response, isPartialUpdate, nowMs);</span>
+
+        // Remove all topics in the response that are in the new topic set. Note that if an error was encountered for a
+        // new topic's metadata, then any work to resolve the error will include the topic in a full metadata update.
+<span class="nc bnc" id="L190" title="All 2 branches missed.">        if (!newTopics.isEmpty()) {</span>
+<span class="nc bnc" id="L191" title="All 2 branches missed.">            for (MetadataResponse.TopicMetadata metadata : response.topicMetadata()) {</span>
+<span class="nc" id="L192">                newTopics.remove(metadata.topic());</span>
+<span class="nc" id="L193">            }</span>
+        }
+
+<span class="nc" id="L196">        notifyAll();</span>
+<span class="nc" id="L197">    }</span>
+
+    @Override
+    public synchronized void fatalError(KafkaException fatalException) {
+<span class="fc" id="L201">        super.fatalError(fatalException);</span>
+<span class="fc" id="L202">        notifyAll();</span>
+<span class="fc" id="L203">    }</span>
+
+    /**
+     * Close this instance and notify any awaiting threads.
+     */
+    @Override
+    public synchronized void close() {
+<span class="fc" id="L210">        super.close();</span>
+<span class="fc" id="L211">        notifyAll();</span>
+<span class="fc" id="L212">    }</span>
+
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

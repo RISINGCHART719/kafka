@@ -1,0 +1,1183 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>OffsetFetchRequestData.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common.message</a> &gt; <span class="el_source">OffsetFetchRequestData.java</span></div><h1>OffsetFetchRequestData.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+// THIS CODE IS AUTOMATICALLY GENERATED.  DO NOT EDIT.
+
+package org.apache.kafka.common.message;
+
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+import org.apache.kafka.common.errors.UnsupportedVersionException;
+import org.apache.kafka.common.protocol.ApiMessage;
+import org.apache.kafka.common.protocol.Message;
+import org.apache.kafka.common.protocol.MessageSizeAccumulator;
+import org.apache.kafka.common.protocol.MessageUtil;
+import org.apache.kafka.common.protocol.ObjectSerializationCache;
+import org.apache.kafka.common.protocol.Readable;
+import org.apache.kafka.common.protocol.Writable;
+import org.apache.kafka.common.protocol.types.ArrayOf;
+import org.apache.kafka.common.protocol.types.CompactArrayOf;
+import org.apache.kafka.common.protocol.types.Field;
+import org.apache.kafka.common.protocol.types.RawTaggedField;
+import org.apache.kafka.common.protocol.types.RawTaggedFieldWriter;
+import org.apache.kafka.common.protocol.types.Schema;
+import org.apache.kafka.common.protocol.types.Type;
+import org.apache.kafka.common.utils.ByteUtils;
+
+import static org.apache.kafka.common.protocol.types.Field.TaggedFieldsSection;
+
+
+public class OffsetFetchRequestData implements ApiMessage {
+    String groupId;
+    List&lt;OffsetFetchRequestTopic&gt; topics;
+    List&lt;OffsetFetchRequestGroup&gt; groups;
+    boolean requireStable;
+    private List&lt;RawTaggedField&gt; _unknownTaggedFields;
+    
+<span class="fc" id="L52">    public static final Schema SCHEMA_0 =</span>
+        new Schema(
+            new Field(&quot;group_id&quot;, Type.STRING, &quot;The group to fetch offsets for.&quot;),
+            new Field(&quot;topics&quot;, new ArrayOf(OffsetFetchRequestTopic.SCHEMA_0), &quot;Each topic we would like to fetch offsets for, or null to fetch offsets for all topics.&quot;)
+        );
+    
+<span class="fc" id="L58">    public static final Schema SCHEMA_1 = SCHEMA_0;</span>
+    
+<span class="fc" id="L60">    public static final Schema SCHEMA_2 =</span>
+        new Schema(
+            new Field(&quot;group_id&quot;, Type.STRING, &quot;The group to fetch offsets for.&quot;),
+<span class="fc" id="L63">            new Field(&quot;topics&quot;, ArrayOf.nullable(OffsetFetchRequestTopic.SCHEMA_0), &quot;Each topic we would like to fetch offsets for, or null to fetch offsets for all topics.&quot;)</span>
+        );
+    
+<span class="fc" id="L66">    public static final Schema SCHEMA_3 = SCHEMA_2;</span>
+    
+<span class="fc" id="L68">    public static final Schema SCHEMA_4 = SCHEMA_3;</span>
+    
+<span class="fc" id="L70">    public static final Schema SCHEMA_5 = SCHEMA_4;</span>
+    
+<span class="fc" id="L72">    public static final Schema SCHEMA_6 =</span>
+        new Schema(
+            new Field(&quot;group_id&quot;, Type.COMPACT_STRING, &quot;The group to fetch offsets for.&quot;),
+<span class="fc" id="L75">            new Field(&quot;topics&quot;, CompactArrayOf.nullable(OffsetFetchRequestTopic.SCHEMA_6), &quot;Each topic we would like to fetch offsets for, or null to fetch offsets for all topics.&quot;),</span>
+<span class="fc" id="L76">            TaggedFieldsSection.of(</span>
+            )
+        );
+    
+<span class="fc" id="L80">    public static final Schema SCHEMA_7 =</span>
+        new Schema(
+            new Field(&quot;group_id&quot;, Type.COMPACT_STRING, &quot;The group to fetch offsets for.&quot;),
+<span class="fc" id="L83">            new Field(&quot;topics&quot;, CompactArrayOf.nullable(OffsetFetchRequestTopic.SCHEMA_6), &quot;Each topic we would like to fetch offsets for, or null to fetch offsets for all topics.&quot;),</span>
+            new Field(&quot;require_stable&quot;, Type.BOOLEAN, &quot;Whether broker should hold on returning unstable offsets but set a retriable error code for the partitions.&quot;),
+<span class="fc" id="L85">            TaggedFieldsSection.of(</span>
+            )
+        );
+    
+<span class="fc" id="L89">    public static final Schema SCHEMA_8 =</span>
+        new Schema(
+            new Field(&quot;groups&quot;, new CompactArrayOf(OffsetFetchRequestGroup.SCHEMA_8), &quot;Each group we would like to fetch offsets for&quot;),
+            new Field(&quot;require_stable&quot;, Type.BOOLEAN, &quot;Whether broker should hold on returning unstable offsets but set a retriable error code for the partitions.&quot;),
+<span class="fc" id="L93">            TaggedFieldsSection.of(</span>
+            )
+        );
+    
+<span class="fc" id="L97">    public static final Schema[] SCHEMAS = new Schema[] {</span>
+        SCHEMA_0,
+        SCHEMA_1,
+        SCHEMA_2,
+        SCHEMA_3,
+        SCHEMA_4,
+        SCHEMA_5,
+        SCHEMA_6,
+        SCHEMA_7,
+        SCHEMA_8
+    };
+    
+    public static final short LOWEST_SUPPORTED_VERSION = 0;
+    public static final short HIGHEST_SUPPORTED_VERSION = 8;
+    
+<span class="nc" id="L112">    public OffsetFetchRequestData(Readable _readable, short _version) {</span>
+<span class="nc" id="L113">        read(_readable, _version);</span>
+<span class="nc" id="L114">    }</span>
+    
+<span class="nc" id="L116">    public OffsetFetchRequestData() {</span>
+<span class="nc" id="L117">        this.groupId = &quot;&quot;;</span>
+<span class="nc" id="L118">        this.topics = new ArrayList&lt;OffsetFetchRequestTopic&gt;(0);</span>
+<span class="nc" id="L119">        this.groups = new ArrayList&lt;OffsetFetchRequestGroup&gt;(0);</span>
+<span class="nc" id="L120">        this.requireStable = false;</span>
+<span class="nc" id="L121">    }</span>
+    
+    @Override
+    public short apiKey() {
+<span class="nc" id="L125">        return 9;</span>
+    }
+    
+    @Override
+    public short lowestSupportedVersion() {
+<span class="nc" id="L130">        return 0;</span>
+    }
+    
+    @Override
+    public short highestSupportedVersion() {
+<span class="nc" id="L135">        return 8;</span>
+    }
+    
+    @Override
+    public void read(Readable _readable, short _version) {
+<span class="nc bnc" id="L140" title="All 2 branches missed.">        if (_version &lt;= 7) {</span>
+            int length;
+<span class="nc bnc" id="L142" title="All 2 branches missed.">            if (_version &gt;= 6) {</span>
+<span class="nc" id="L143">                length = _readable.readUnsignedVarint() - 1;</span>
+            } else {
+<span class="nc" id="L145">                length = _readable.readShort();</span>
+            }
+<span class="nc bnc" id="L147" title="All 2 branches missed.">            if (length &lt; 0) {</span>
+<span class="nc" id="L148">                throw new RuntimeException(&quot;non-nullable field groupId was serialized as null&quot;);</span>
+<span class="nc bnc" id="L149" title="All 2 branches missed.">            } else if (length &gt; 0x7fff) {</span>
+<span class="nc" id="L150">                throw new RuntimeException(&quot;string field groupId had invalid length &quot; + length);</span>
+            } else {
+<span class="nc" id="L152">                this.groupId = _readable.readString(length);</span>
+            }
+<span class="nc" id="L154">        } else {</span>
+<span class="nc" id="L155">            this.groupId = &quot;&quot;;</span>
+        }
+<span class="nc bnc" id="L157" title="All 2 branches missed.">        if (_version &lt;= 7) {</span>
+<span class="nc bnc" id="L158" title="All 2 branches missed.">            if (_version &gt;= 6) {</span>
+                int arrayLength;
+<span class="nc" id="L160">                arrayLength = _readable.readUnsignedVarint() - 1;</span>
+<span class="nc bnc" id="L161" title="All 2 branches missed.">                if (arrayLength &lt; 0) {</span>
+<span class="nc" id="L162">                    this.topics = null;</span>
+                } else {
+<span class="nc" id="L164">                    ArrayList&lt;OffsetFetchRequestTopic&gt; newCollection = new ArrayList&lt;&gt;(arrayLength);</span>
+<span class="nc bnc" id="L165" title="All 2 branches missed.">                    for (int i = 0; i &lt; arrayLength; i++) {</span>
+<span class="nc" id="L166">                        newCollection.add(new OffsetFetchRequestTopic(_readable, _version));</span>
+                    }
+<span class="nc" id="L168">                    this.topics = newCollection;</span>
+                }
+<span class="nc" id="L170">            } else {</span>
+                int arrayLength;
+<span class="nc" id="L172">                arrayLength = _readable.readInt();</span>
+<span class="nc bnc" id="L173" title="All 2 branches missed.">                if (arrayLength &lt; 0) {</span>
+<span class="nc bnc" id="L174" title="All 2 branches missed.">                    if (_version &gt;= 2) {</span>
+<span class="nc" id="L175">                        this.topics = null;</span>
+                    } else {
+<span class="nc" id="L177">                        throw new RuntimeException(&quot;non-nullable field topics was serialized as null&quot;);</span>
+                    }
+                } else {
+<span class="nc" id="L180">                    ArrayList&lt;OffsetFetchRequestTopic&gt; newCollection = new ArrayList&lt;&gt;(arrayLength);</span>
+<span class="nc bnc" id="L181" title="All 2 branches missed.">                    for (int i = 0; i &lt; arrayLength; i++) {</span>
+<span class="nc" id="L182">                        newCollection.add(new OffsetFetchRequestTopic(_readable, _version));</span>
+                    }
+<span class="nc" id="L184">                    this.topics = newCollection;</span>
+                }
+<span class="nc" id="L186">            }</span>
+        } else {
+<span class="nc" id="L188">            this.topics = new ArrayList&lt;OffsetFetchRequestTopic&gt;(0);</span>
+        }
+<span class="nc bnc" id="L190" title="All 2 branches missed.">        if (_version &gt;= 8) {</span>
+            int arrayLength;
+<span class="nc" id="L192">            arrayLength = _readable.readUnsignedVarint() - 1;</span>
+<span class="nc bnc" id="L193" title="All 2 branches missed.">            if (arrayLength &lt; 0) {</span>
+<span class="nc" id="L194">                throw new RuntimeException(&quot;non-nullable field groups was serialized as null&quot;);</span>
+            } else {
+<span class="nc" id="L196">                ArrayList&lt;OffsetFetchRequestGroup&gt; newCollection = new ArrayList&lt;&gt;(arrayLength);</span>
+<span class="nc bnc" id="L197" title="All 2 branches missed.">                for (int i = 0; i &lt; arrayLength; i++) {</span>
+<span class="nc" id="L198">                    newCollection.add(new OffsetFetchRequestGroup(_readable, _version));</span>
+                }
+<span class="nc" id="L200">                this.groups = newCollection;</span>
+            }
+<span class="nc" id="L202">        } else {</span>
+<span class="nc" id="L203">            this.groups = new ArrayList&lt;OffsetFetchRequestGroup&gt;(0);</span>
+        }
+<span class="nc bnc" id="L205" title="All 2 branches missed.">        if (_version &gt;= 7) {</span>
+<span class="nc bnc" id="L206" title="All 2 branches missed.">            this.requireStable = _readable.readByte() != 0;</span>
+        } else {
+<span class="nc" id="L208">            this.requireStable = false;</span>
+        }
+<span class="nc" id="L210">        this._unknownTaggedFields = null;</span>
+<span class="nc bnc" id="L211" title="All 2 branches missed.">        if (_version &gt;= 6) {</span>
+<span class="nc" id="L212">            int _numTaggedFields = _readable.readUnsignedVarint();</span>
+<span class="nc bnc" id="L213" title="All 2 branches missed.">            for (int _i = 0; _i &lt; _numTaggedFields; _i++) {</span>
+<span class="nc" id="L214">                int _tag = _readable.readUnsignedVarint();</span>
+<span class="nc" id="L215">                int _size = _readable.readUnsignedVarint();</span>
+<span class="nc" id="L216">                switch (_tag) {</span>
+                    default:
+<span class="nc" id="L218">                        this._unknownTaggedFields = _readable.readUnknownTaggedField(this._unknownTaggedFields, _tag, _size);</span>
+                        break;
+                }
+            }
+        }
+<span class="nc" id="L223">    }</span>
+    
+    @Override
+    public void write(Writable _writable, ObjectSerializationCache _cache, short _version) {
+<span class="nc" id="L227">        doWrite(_writable, _cache, _version);</span>
+<span class="nc" id="L228">    }</span>
+    
+    public void doWrite(Writable _writable, ObjectSerializationCache _cache, short _version) {
+<span class="nc" id="L231">        int _numTaggedFields = 0;</span>
+<span class="nc bnc" id="L232" title="All 2 branches missed.">        if (_version &lt;= 7) {</span>
+            {
+<span class="nc" id="L234">                byte[] _stringBytes = _cache.getSerializedValue(groupId);</span>
+<span class="nc bnc" id="L235" title="All 2 branches missed.">                if (_version &gt;= 6) {</span>
+<span class="nc" id="L236">                    _writable.writeUnsignedVarint(_stringBytes.length + 1);</span>
+                } else {
+<span class="nc" id="L238">                    _writable.writeShort((short) _stringBytes.length);</span>
+                }
+<span class="nc" id="L240">                _writable.writeByteArray(_stringBytes);</span>
+<span class="nc" id="L241">            }</span>
+        } else {
+<span class="nc bnc" id="L243" title="All 2 branches missed.">            if (!this.groupId.equals(&quot;&quot;)) {</span>
+<span class="nc" id="L244">                throw new UnsupportedVersionException(&quot;Attempted to write a non-default groupId at version &quot; + _version);</span>
+            }
+        }
+<span class="nc bnc" id="L247" title="All 2 branches missed.">        if (_version &lt;= 7) {</span>
+<span class="nc bnc" id="L248" title="All 2 branches missed.">            if (_version &gt;= 6) {</span>
+<span class="nc bnc" id="L249" title="All 2 branches missed.">                if (topics == null) {</span>
+<span class="nc" id="L250">                    _writable.writeUnsignedVarint(0);</span>
+                } else {
+<span class="nc" id="L252">                    _writable.writeUnsignedVarint(topics.size() + 1);</span>
+<span class="nc bnc" id="L253" title="All 2 branches missed.">                    for (OffsetFetchRequestTopic topicsElement : topics) {</span>
+<span class="nc" id="L254">                        topicsElement.write(_writable, _cache, _version);</span>
+<span class="nc" id="L255">                    }</span>
+                }
+            } else {
+<span class="nc bnc" id="L258" title="All 2 branches missed.">                if (topics == null) {</span>
+<span class="nc bnc" id="L259" title="All 2 branches missed.">                    if (_version &gt;= 2) {</span>
+<span class="nc" id="L260">                        _writable.writeInt(-1);</span>
+                    } else {
+<span class="nc" id="L262">                        throw new NullPointerException();</span>
+                    }
+                } else {
+<span class="nc" id="L265">                    _writable.writeInt(topics.size());</span>
+<span class="nc bnc" id="L266" title="All 2 branches missed.">                    for (OffsetFetchRequestTopic topicsElement : topics) {</span>
+<span class="nc" id="L267">                        topicsElement.write(_writable, _cache, _version);</span>
+<span class="nc" id="L268">                    }</span>
+                }
+            }
+        } else {
+<span class="nc bnc" id="L272" title="All 4 branches missed.">            if (this.topics == null || !this.topics.isEmpty()) {</span>
+<span class="nc" id="L273">                throw new UnsupportedVersionException(&quot;Attempted to write a non-default topics at version &quot; + _version);</span>
+            }
+        }
+<span class="nc bnc" id="L276" title="All 2 branches missed.">        if (_version &gt;= 8) {</span>
+<span class="nc" id="L277">            _writable.writeUnsignedVarint(groups.size() + 1);</span>
+<span class="nc bnc" id="L278" title="All 2 branches missed.">            for (OffsetFetchRequestGroup groupsElement : groups) {</span>
+<span class="nc" id="L279">                groupsElement.write(_writable, _cache, _version);</span>
+<span class="nc" id="L280">            }</span>
+        } else {
+<span class="nc bnc" id="L282" title="All 2 branches missed.">            if (!this.groups.isEmpty()) {</span>
+<span class="nc" id="L283">                throw new UnsupportedVersionException(&quot;Attempted to write a non-default groups at version &quot; + _version);</span>
+            }
+        }
+<span class="nc bnc" id="L286" title="All 2 branches missed.">        if (_version &gt;= 7) {</span>
+<span class="nc bnc" id="L287" title="All 2 branches missed.">            _writable.writeByte(requireStable ? (byte) 1 : (byte) 0);</span>
+        } else {
+<span class="nc bnc" id="L289" title="All 2 branches missed.">            if (this.requireStable) {</span>
+<span class="nc" id="L290">                throw new UnsupportedVersionException(&quot;Attempted to write a non-default requireStable at version &quot; + _version);</span>
+            }
+        }
+<span class="nc" id="L293">        RawTaggedFieldWriter _rawWriter = RawTaggedFieldWriter.forFields(_unknownTaggedFields);</span>
+<span class="nc" id="L294">        _numTaggedFields += _rawWriter.numFields();</span>
+<span class="nc bnc" id="L295" title="All 2 branches missed.">        if (_version &gt;= 6) {</span>
+<span class="nc" id="L296">            _writable.writeUnsignedVarint(_numTaggedFields);</span>
+<span class="nc" id="L297">            _rawWriter.writeRawTags(_writable, Integer.MAX_VALUE);</span>
+        } else {
+<span class="nc bnc" id="L299" title="All 2 branches missed.">            if (_numTaggedFields &gt; 0) {</span>
+<span class="nc" id="L300">                throw new UnsupportedVersionException(&quot;Tagged fields were set, but version &quot; + _version + &quot; of this message does not support them.&quot;);</span>
+            }
+        }
+<span class="nc" id="L303">    }</span>
+    
+    @Override
+    public void addSize(MessageSizeAccumulator _size, ObjectSerializationCache _cache, short _version) {
+<span class="nc" id="L307">        int _numTaggedFields = 0;</span>
+<span class="nc bnc" id="L308" title="All 2 branches missed.">        if (_version &lt;= 7) {</span>
+            {
+<span class="nc" id="L310">                byte[] _stringBytes = groupId.getBytes(StandardCharsets.UTF_8);</span>
+<span class="nc bnc" id="L311" title="All 2 branches missed.">                if (_stringBytes.length &gt; 0x7fff) {</span>
+<span class="nc" id="L312">                    throw new RuntimeException(&quot;'groupId' field is too long to be serialized&quot;);</span>
+                }
+<span class="nc" id="L314">                _cache.cacheSerializedValue(groupId, _stringBytes);</span>
+<span class="nc bnc" id="L315" title="All 2 branches missed.">                if (_version &gt;= 6) {</span>
+<span class="nc" id="L316">                    _size.addBytes(_stringBytes.length + ByteUtils.sizeOfUnsignedVarint(_stringBytes.length + 1));</span>
+                } else {
+<span class="nc" id="L318">                    _size.addBytes(_stringBytes.length + 2);</span>
+                }
+            }
+        }
+<span class="nc bnc" id="L322" title="All 2 branches missed.">        if (_version &lt;= 7) {</span>
+<span class="nc bnc" id="L323" title="All 2 branches missed.">            if (topics == null) {</span>
+<span class="nc bnc" id="L324" title="All 2 branches missed.">                if (_version &gt;= 6) {</span>
+<span class="nc" id="L325">                    _size.addBytes(1);</span>
+                } else {
+<span class="nc" id="L327">                    _size.addBytes(4);</span>
+                }
+            } else {
+<span class="nc bnc" id="L330" title="All 2 branches missed.">                if (_version &gt;= 6) {</span>
+<span class="nc" id="L331">                    _size.addBytes(ByteUtils.sizeOfUnsignedVarint(topics.size() + 1));</span>
+                } else {
+<span class="nc" id="L333">                    _size.addBytes(4);</span>
+                }
+<span class="nc bnc" id="L335" title="All 2 branches missed.">                for (OffsetFetchRequestTopic topicsElement : topics) {</span>
+<span class="nc" id="L336">                    topicsElement.addSize(_size, _cache, _version);</span>
+<span class="nc" id="L337">                }</span>
+            }
+        }
+<span class="nc bnc" id="L340" title="All 2 branches missed.">        if (_version &gt;= 8) {</span>
+            {
+<span class="nc" id="L342">                _size.addBytes(ByteUtils.sizeOfUnsignedVarint(groups.size() + 1));</span>
+<span class="nc bnc" id="L343" title="All 2 branches missed.">                for (OffsetFetchRequestGroup groupsElement : groups) {</span>
+<span class="nc" id="L344">                    groupsElement.addSize(_size, _cache, _version);</span>
+<span class="nc" id="L345">                }</span>
+            }
+        }
+<span class="nc bnc" id="L348" title="All 2 branches missed.">        if (_version &gt;= 7) {</span>
+<span class="nc" id="L349">            _size.addBytes(1);</span>
+        }
+<span class="nc bnc" id="L351" title="All 2 branches missed.">        if (_unknownTaggedFields != null) {</span>
+<span class="nc" id="L352">            _numTaggedFields += _unknownTaggedFields.size();</span>
+<span class="nc bnc" id="L353" title="All 2 branches missed.">            for (RawTaggedField _field : _unknownTaggedFields) {</span>
+<span class="nc" id="L354">                _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_field.tag()));</span>
+<span class="nc" id="L355">                _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_field.size()));</span>
+<span class="nc" id="L356">                _size.addBytes(_field.size());</span>
+<span class="nc" id="L357">            }</span>
+        }
+<span class="nc bnc" id="L359" title="All 2 branches missed.">        if (_version &gt;= 6) {</span>
+<span class="nc" id="L360">            _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_numTaggedFields));</span>
+        } else {
+<span class="nc bnc" id="L362" title="All 2 branches missed.">            if (_numTaggedFields &gt; 0) {</span>
+<span class="nc" id="L363">                throw new UnsupportedVersionException(&quot;Tagged fields were set, but version &quot; + _version + &quot; of this message does not support them.&quot;);</span>
+            }
+        }
+<span class="nc" id="L366">    }</span>
+    
+    @Override
+    public boolean equals(Object obj) {
+<span class="nc bnc" id="L370" title="All 2 branches missed.">        if (!(obj instanceof OffsetFetchRequestData)) return false;</span>
+<span class="nc" id="L371">        OffsetFetchRequestData other = (OffsetFetchRequestData) obj;</span>
+<span class="nc bnc" id="L372" title="All 2 branches missed.">        if (this.groupId == null) {</span>
+<span class="nc bnc" id="L373" title="All 2 branches missed.">            if (other.groupId != null) return false;</span>
+        } else {
+<span class="nc bnc" id="L375" title="All 2 branches missed.">            if (!this.groupId.equals(other.groupId)) return false;</span>
+        }
+<span class="nc bnc" id="L377" title="All 2 branches missed.">        if (this.topics == null) {</span>
+<span class="nc bnc" id="L378" title="All 2 branches missed.">            if (other.topics != null) return false;</span>
+        } else {
+<span class="nc bnc" id="L380" title="All 2 branches missed.">            if (!this.topics.equals(other.topics)) return false;</span>
+        }
+<span class="nc bnc" id="L382" title="All 2 branches missed.">        if (this.groups == null) {</span>
+<span class="nc bnc" id="L383" title="All 2 branches missed.">            if (other.groups != null) return false;</span>
+        } else {
+<span class="nc bnc" id="L385" title="All 2 branches missed.">            if (!this.groups.equals(other.groups)) return false;</span>
+        }
+<span class="nc bnc" id="L387" title="All 2 branches missed.">        if (requireStable != other.requireStable) return false;</span>
+<span class="nc" id="L388">        return MessageUtil.compareRawTaggedFields(_unknownTaggedFields, other._unknownTaggedFields);</span>
+    }
+    
+    @Override
+    public int hashCode() {
+<span class="nc" id="L393">        int hashCode = 0;</span>
+<span class="nc bnc" id="L394" title="All 2 branches missed.">        hashCode = 31 * hashCode + (groupId == null ? 0 : groupId.hashCode());</span>
+<span class="nc bnc" id="L395" title="All 2 branches missed.">        hashCode = 31 * hashCode + (topics == null ? 0 : topics.hashCode());</span>
+<span class="nc bnc" id="L396" title="All 2 branches missed.">        hashCode = 31 * hashCode + (groups == null ? 0 : groups.hashCode());</span>
+<span class="nc bnc" id="L397" title="All 2 branches missed.">        hashCode = 31 * hashCode + (requireStable ? 1231 : 1237);</span>
+<span class="nc" id="L398">        return hashCode;</span>
+    }
+    
+    @Override
+    public OffsetFetchRequestData duplicate() {
+<span class="nc" id="L403">        OffsetFetchRequestData _duplicate = new OffsetFetchRequestData();</span>
+<span class="nc" id="L404">        _duplicate.groupId = groupId;</span>
+<span class="nc bnc" id="L405" title="All 2 branches missed.">        if (topics == null) {</span>
+<span class="nc" id="L406">            _duplicate.topics = null;</span>
+        } else {
+<span class="nc" id="L408">            ArrayList&lt;OffsetFetchRequestTopic&gt; newTopics = new ArrayList&lt;OffsetFetchRequestTopic&gt;(topics.size());</span>
+<span class="nc bnc" id="L409" title="All 2 branches missed.">            for (OffsetFetchRequestTopic _element : topics) {</span>
+<span class="nc" id="L410">                newTopics.add(_element.duplicate());</span>
+<span class="nc" id="L411">            }</span>
+<span class="nc" id="L412">            _duplicate.topics = newTopics;</span>
+        }
+<span class="nc" id="L414">        ArrayList&lt;OffsetFetchRequestGroup&gt; newGroups = new ArrayList&lt;OffsetFetchRequestGroup&gt;(groups.size());</span>
+<span class="nc bnc" id="L415" title="All 2 branches missed.">        for (OffsetFetchRequestGroup _element : groups) {</span>
+<span class="nc" id="L416">            newGroups.add(_element.duplicate());</span>
+<span class="nc" id="L417">        }</span>
+<span class="nc" id="L418">        _duplicate.groups = newGroups;</span>
+<span class="nc" id="L419">        _duplicate.requireStable = requireStable;</span>
+<span class="nc" id="L420">        return _duplicate;</span>
+    }
+    
+    @Override
+    public String toString() {
+<span class="nc" id="L425">        return &quot;OffsetFetchRequestData(&quot;</span>
+<span class="nc bnc" id="L426" title="All 2 branches missed.">            + &quot;groupId=&quot; + ((groupId == null) ? &quot;null&quot; : &quot;'&quot; + groupId.toString() + &quot;'&quot;)</span>
+<span class="nc bnc" id="L427" title="All 2 branches missed.">            + &quot;, topics=&quot; + ((topics == null) ? &quot;null&quot; : MessageUtil.deepToString(topics.iterator()))</span>
+<span class="nc" id="L428">            + &quot;, groups=&quot; + MessageUtil.deepToString(groups.iterator())</span>
+<span class="nc bnc" id="L429" title="All 2 branches missed.">            + &quot;, requireStable=&quot; + (requireStable ? &quot;true&quot; : &quot;false&quot;)</span>
+            + &quot;)&quot;;
+    }
+    
+    public String groupId() {
+<span class="nc" id="L434">        return this.groupId;</span>
+    }
+    
+    public List&lt;OffsetFetchRequestTopic&gt; topics() {
+<span class="nc" id="L438">        return this.topics;</span>
+    }
+    
+    public List&lt;OffsetFetchRequestGroup&gt; groups() {
+<span class="nc" id="L442">        return this.groups;</span>
+    }
+    
+    public boolean requireStable() {
+<span class="nc" id="L446">        return this.requireStable;</span>
+    }
+    
+    @Override
+    public List&lt;RawTaggedField&gt; unknownTaggedFields() {
+<span class="nc bnc" id="L451" title="All 2 branches missed.">        if (_unknownTaggedFields == null) {</span>
+<span class="nc" id="L452">            _unknownTaggedFields = new ArrayList&lt;&gt;(0);</span>
+        }
+<span class="nc" id="L454">        return _unknownTaggedFields;</span>
+    }
+    
+    public OffsetFetchRequestData setGroupId(String v) {
+<span class="nc" id="L458">        this.groupId = v;</span>
+<span class="nc" id="L459">        return this;</span>
+    }
+    
+    public OffsetFetchRequestData setTopics(List&lt;OffsetFetchRequestTopic&gt; v) {
+<span class="nc" id="L463">        this.topics = v;</span>
+<span class="nc" id="L464">        return this;</span>
+    }
+    
+    public OffsetFetchRequestData setGroups(List&lt;OffsetFetchRequestGroup&gt; v) {
+<span class="nc" id="L468">        this.groups = v;</span>
+<span class="nc" id="L469">        return this;</span>
+    }
+    
+    public OffsetFetchRequestData setRequireStable(boolean v) {
+<span class="nc" id="L473">        this.requireStable = v;</span>
+<span class="nc" id="L474">        return this;</span>
+    }
+    
+    public static class OffsetFetchRequestTopic implements Message {
+        String name;
+        List&lt;Integer&gt; partitionIndexes;
+        private List&lt;RawTaggedField&gt; _unknownTaggedFields;
+        
+<span class="fc" id="L482">        public static final Schema SCHEMA_0 =</span>
+            new Schema(
+                new Field(&quot;name&quot;, Type.STRING, &quot;The topic name.&quot;),
+                new Field(&quot;partition_indexes&quot;, new ArrayOf(Type.INT32), &quot;The partition indexes we would like to fetch offsets for.&quot;)
+            );
+        
+<span class="fc" id="L488">        public static final Schema SCHEMA_1 = SCHEMA_0;</span>
+        
+<span class="fc" id="L490">        public static final Schema SCHEMA_2 = SCHEMA_1;</span>
+        
+<span class="fc" id="L492">        public static final Schema SCHEMA_3 = SCHEMA_2;</span>
+        
+<span class="fc" id="L494">        public static final Schema SCHEMA_4 = SCHEMA_3;</span>
+        
+<span class="fc" id="L496">        public static final Schema SCHEMA_5 = SCHEMA_4;</span>
+        
+<span class="fc" id="L498">        public static final Schema SCHEMA_6 =</span>
+            new Schema(
+                new Field(&quot;name&quot;, Type.COMPACT_STRING, &quot;The topic name.&quot;),
+                new Field(&quot;partition_indexes&quot;, new CompactArrayOf(Type.INT32), &quot;The partition indexes we would like to fetch offsets for.&quot;),
+<span class="fc" id="L502">                TaggedFieldsSection.of(</span>
+                )
+            );
+        
+<span class="fc" id="L506">        public static final Schema SCHEMA_7 = SCHEMA_6;</span>
+        
+<span class="fc" id="L508">        public static final Schema[] SCHEMAS = new Schema[] {</span>
+            SCHEMA_0,
+            SCHEMA_1,
+            SCHEMA_2,
+            SCHEMA_3,
+            SCHEMA_4,
+            SCHEMA_5,
+            SCHEMA_6,
+            SCHEMA_7
+        };
+        
+        public static final short LOWEST_SUPPORTED_VERSION = 0;
+        public static final short HIGHEST_SUPPORTED_VERSION = 7;
+        
+<span class="nc" id="L522">        public OffsetFetchRequestTopic(Readable _readable, short _version) {</span>
+<span class="nc" id="L523">            read(_readable, _version);</span>
+<span class="nc" id="L524">        }</span>
+        
+<span class="nc" id="L526">        public OffsetFetchRequestTopic() {</span>
+<span class="nc" id="L527">            this.name = &quot;&quot;;</span>
+<span class="nc" id="L528">            this.partitionIndexes = new ArrayList&lt;Integer&gt;(0);</span>
+<span class="nc" id="L529">        }</span>
+        
+        
+        @Override
+        public short lowestSupportedVersion() {
+<span class="nc" id="L534">            return 0;</span>
+        }
+        
+        @Override
+        public short highestSupportedVersion() {
+<span class="nc" id="L539">            return 8;</span>
+        }
+        
+        @Override
+        public void read(Readable _readable, short _version) {
+            {
+                int length;
+<span class="nc bnc" id="L546" title="All 2 branches missed.">                if (_version &gt;= 6) {</span>
+<span class="nc" id="L547">                    length = _readable.readUnsignedVarint() - 1;</span>
+                } else {
+<span class="nc" id="L549">                    length = _readable.readShort();</span>
+                }
+<span class="nc bnc" id="L551" title="All 2 branches missed.">                if (length &lt; 0) {</span>
+<span class="nc" id="L552">                    throw new RuntimeException(&quot;non-nullable field name was serialized as null&quot;);</span>
+<span class="nc bnc" id="L553" title="All 2 branches missed.">                } else if (length &gt; 0x7fff) {</span>
+<span class="nc" id="L554">                    throw new RuntimeException(&quot;string field name had invalid length &quot; + length);</span>
+                } else {
+<span class="nc" id="L556">                    this.name = _readable.readString(length);</span>
+                }
+            }
+            {
+                int arrayLength;
+<span class="nc bnc" id="L561" title="All 2 branches missed.">                if (_version &gt;= 6) {</span>
+<span class="nc" id="L562">                    arrayLength = _readable.readUnsignedVarint() - 1;</span>
+                } else {
+<span class="nc" id="L564">                    arrayLength = _readable.readInt();</span>
+                }
+<span class="nc bnc" id="L566" title="All 2 branches missed.">                if (arrayLength &lt; 0) {</span>
+<span class="nc" id="L567">                    throw new RuntimeException(&quot;non-nullable field partitionIndexes was serialized as null&quot;);</span>
+                } else {
+<span class="nc" id="L569">                    ArrayList&lt;Integer&gt; newCollection = new ArrayList&lt;&gt;(arrayLength);</span>
+<span class="nc bnc" id="L570" title="All 2 branches missed.">                    for (int i = 0; i &lt; arrayLength; i++) {</span>
+<span class="nc" id="L571">                        newCollection.add(_readable.readInt());</span>
+                    }
+<span class="nc" id="L573">                    this.partitionIndexes = newCollection;</span>
+                }
+            }
+<span class="nc" id="L576">            this._unknownTaggedFields = null;</span>
+<span class="nc bnc" id="L577" title="All 2 branches missed.">            if (_version &gt;= 6) {</span>
+<span class="nc" id="L578">                int _numTaggedFields = _readable.readUnsignedVarint();</span>
+<span class="nc bnc" id="L579" title="All 2 branches missed.">                for (int _i = 0; _i &lt; _numTaggedFields; _i++) {</span>
+<span class="nc" id="L580">                    int _tag = _readable.readUnsignedVarint();</span>
+<span class="nc" id="L581">                    int _size = _readable.readUnsignedVarint();</span>
+<span class="nc" id="L582">                    switch (_tag) {</span>
+                        default:
+<span class="nc" id="L584">                            this._unknownTaggedFields = _readable.readUnknownTaggedField(this._unknownTaggedFields, _tag, _size);</span>
+                            break;
+                    }
+                }
+            }
+<span class="nc" id="L589">        }</span>
+        
+        @Override
+        public void write(Writable _writable, ObjectSerializationCache _cache, short _version) {
+<span class="nc" id="L593">            doWrite(_writable, _cache, _version);</span>
+<span class="nc" id="L594">        }</span>
+        
+        public void doWrite(Writable _writable, ObjectSerializationCache _cache, short _version) {
+<span class="nc bnc" id="L597" title="All 2 branches missed.">            if (_version &gt; 7) {</span>
+<span class="nc" id="L598">                throw new UnsupportedVersionException(&quot;Can't write version &quot; + _version + &quot; of OffsetFetchRequestTopic&quot;);</span>
+            }
+<span class="nc" id="L600">            int _numTaggedFields = 0;</span>
+            {
+<span class="nc" id="L602">                byte[] _stringBytes = _cache.getSerializedValue(name);</span>
+<span class="nc bnc" id="L603" title="All 2 branches missed.">                if (_version &gt;= 6) {</span>
+<span class="nc" id="L604">                    _writable.writeUnsignedVarint(_stringBytes.length + 1);</span>
+                } else {
+<span class="nc" id="L606">                    _writable.writeShort((short) _stringBytes.length);</span>
+                }
+<span class="nc" id="L608">                _writable.writeByteArray(_stringBytes);</span>
+            }
+<span class="nc bnc" id="L610" title="All 2 branches missed.">            if (_version &gt;= 6) {</span>
+<span class="nc" id="L611">                _writable.writeUnsignedVarint(partitionIndexes.size() + 1);</span>
+            } else {
+<span class="nc" id="L613">                _writable.writeInt(partitionIndexes.size());</span>
+            }
+<span class="nc bnc" id="L615" title="All 2 branches missed.">            for (Integer partitionIndexesElement : partitionIndexes) {</span>
+<span class="nc" id="L616">                _writable.writeInt(partitionIndexesElement);</span>
+<span class="nc" id="L617">            }</span>
+<span class="nc" id="L618">            RawTaggedFieldWriter _rawWriter = RawTaggedFieldWriter.forFields(_unknownTaggedFields);</span>
+<span class="nc" id="L619">            _numTaggedFields += _rawWriter.numFields();</span>
+<span class="nc bnc" id="L620" title="All 2 branches missed.">            if (_version &gt;= 6) {</span>
+<span class="nc" id="L621">                _writable.writeUnsignedVarint(_numTaggedFields);</span>
+<span class="nc" id="L622">                _rawWriter.writeRawTags(_writable, Integer.MAX_VALUE);</span>
+            } else {
+<span class="nc bnc" id="L624" title="All 2 branches missed.">                if (_numTaggedFields &gt; 0) {</span>
+<span class="nc" id="L625">                    throw new UnsupportedVersionException(&quot;Tagged fields were set, but version &quot; + _version + &quot; of this message does not support them.&quot;);</span>
+                }
+            }
+<span class="nc" id="L628">        }</span>
+        
+        @Override
+        public void addSize(MessageSizeAccumulator _size, ObjectSerializationCache _cache, short _version) {
+<span class="nc" id="L632">            int _numTaggedFields = 0;</span>
+            {
+<span class="nc" id="L634">                byte[] _stringBytes = name.getBytes(StandardCharsets.UTF_8);</span>
+<span class="nc bnc" id="L635" title="All 2 branches missed.">                if (_stringBytes.length &gt; 0x7fff) {</span>
+<span class="nc" id="L636">                    throw new RuntimeException(&quot;'name' field is too long to be serialized&quot;);</span>
+                }
+<span class="nc" id="L638">                _cache.cacheSerializedValue(name, _stringBytes);</span>
+<span class="nc bnc" id="L639" title="All 2 branches missed.">                if (_version &gt;= 6) {</span>
+<span class="nc" id="L640">                    _size.addBytes(_stringBytes.length + ByteUtils.sizeOfUnsignedVarint(_stringBytes.length + 1));</span>
+                } else {
+<span class="nc" id="L642">                    _size.addBytes(_stringBytes.length + 2);</span>
+                }
+            }
+            {
+<span class="nc bnc" id="L646" title="All 2 branches missed.">                if (_version &gt;= 6) {</span>
+<span class="nc" id="L647">                    _size.addBytes(ByteUtils.sizeOfUnsignedVarint(partitionIndexes.size() + 1));</span>
+                } else {
+<span class="nc" id="L649">                    _size.addBytes(4);</span>
+                }
+<span class="nc" id="L651">                _size.addBytes(partitionIndexes.size() * 4);</span>
+            }
+<span class="nc bnc" id="L653" title="All 2 branches missed.">            if (_unknownTaggedFields != null) {</span>
+<span class="nc" id="L654">                _numTaggedFields += _unknownTaggedFields.size();</span>
+<span class="nc bnc" id="L655" title="All 2 branches missed.">                for (RawTaggedField _field : _unknownTaggedFields) {</span>
+<span class="nc" id="L656">                    _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_field.tag()));</span>
+<span class="nc" id="L657">                    _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_field.size()));</span>
+<span class="nc" id="L658">                    _size.addBytes(_field.size());</span>
+<span class="nc" id="L659">                }</span>
+            }
+<span class="nc bnc" id="L661" title="All 2 branches missed.">            if (_version &gt;= 6) {</span>
+<span class="nc" id="L662">                _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_numTaggedFields));</span>
+            } else {
+<span class="nc bnc" id="L664" title="All 2 branches missed.">                if (_numTaggedFields &gt; 0) {</span>
+<span class="nc" id="L665">                    throw new UnsupportedVersionException(&quot;Tagged fields were set, but version &quot; + _version + &quot; of this message does not support them.&quot;);</span>
+                }
+            }
+<span class="nc" id="L668">        }</span>
+        
+        @Override
+        public boolean equals(Object obj) {
+<span class="nc bnc" id="L672" title="All 2 branches missed.">            if (!(obj instanceof OffsetFetchRequestTopic)) return false;</span>
+<span class="nc" id="L673">            OffsetFetchRequestTopic other = (OffsetFetchRequestTopic) obj;</span>
+<span class="nc bnc" id="L674" title="All 2 branches missed.">            if (this.name == null) {</span>
+<span class="nc bnc" id="L675" title="All 2 branches missed.">                if (other.name != null) return false;</span>
+            } else {
+<span class="nc bnc" id="L677" title="All 2 branches missed.">                if (!this.name.equals(other.name)) return false;</span>
+            }
+<span class="nc bnc" id="L679" title="All 2 branches missed.">            if (this.partitionIndexes == null) {</span>
+<span class="nc bnc" id="L680" title="All 2 branches missed.">                if (other.partitionIndexes != null) return false;</span>
+            } else {
+<span class="nc bnc" id="L682" title="All 2 branches missed.">                if (!this.partitionIndexes.equals(other.partitionIndexes)) return false;</span>
+            }
+<span class="nc" id="L684">            return MessageUtil.compareRawTaggedFields(_unknownTaggedFields, other._unknownTaggedFields);</span>
+        }
+        
+        @Override
+        public int hashCode() {
+<span class="nc" id="L689">            int hashCode = 0;</span>
+<span class="nc bnc" id="L690" title="All 2 branches missed.">            hashCode = 31 * hashCode + (name == null ? 0 : name.hashCode());</span>
+<span class="nc bnc" id="L691" title="All 2 branches missed.">            hashCode = 31 * hashCode + (partitionIndexes == null ? 0 : partitionIndexes.hashCode());</span>
+<span class="nc" id="L692">            return hashCode;</span>
+        }
+        
+        @Override
+        public OffsetFetchRequestTopic duplicate() {
+<span class="nc" id="L697">            OffsetFetchRequestTopic _duplicate = new OffsetFetchRequestTopic();</span>
+<span class="nc" id="L698">            _duplicate.name = name;</span>
+<span class="nc" id="L699">            ArrayList&lt;Integer&gt; newPartitionIndexes = new ArrayList&lt;Integer&gt;(partitionIndexes.size());</span>
+<span class="nc bnc" id="L700" title="All 2 branches missed.">            for (Integer _element : partitionIndexes) {</span>
+<span class="nc" id="L701">                newPartitionIndexes.add(_element);</span>
+<span class="nc" id="L702">            }</span>
+<span class="nc" id="L703">            _duplicate.partitionIndexes = newPartitionIndexes;</span>
+<span class="nc" id="L704">            return _duplicate;</span>
+        }
+        
+        @Override
+        public String toString() {
+<span class="nc" id="L709">            return &quot;OffsetFetchRequestTopic(&quot;</span>
+<span class="nc bnc" id="L710" title="All 2 branches missed.">                + &quot;name=&quot; + ((name == null) ? &quot;null&quot; : &quot;'&quot; + name.toString() + &quot;'&quot;)</span>
+<span class="nc" id="L711">                + &quot;, partitionIndexes=&quot; + MessageUtil.deepToString(partitionIndexes.iterator())</span>
+                + &quot;)&quot;;
+        }
+        
+        public String name() {
+<span class="nc" id="L716">            return this.name;</span>
+        }
+        
+        public List&lt;Integer&gt; partitionIndexes() {
+<span class="nc" id="L720">            return this.partitionIndexes;</span>
+        }
+        
+        @Override
+        public List&lt;RawTaggedField&gt; unknownTaggedFields() {
+<span class="nc bnc" id="L725" title="All 2 branches missed.">            if (_unknownTaggedFields == null) {</span>
+<span class="nc" id="L726">                _unknownTaggedFields = new ArrayList&lt;&gt;(0);</span>
+            }
+<span class="nc" id="L728">            return _unknownTaggedFields;</span>
+        }
+        
+        public OffsetFetchRequestTopic setName(String v) {
+<span class="nc" id="L732">            this.name = v;</span>
+<span class="nc" id="L733">            return this;</span>
+        }
+        
+        public OffsetFetchRequestTopic setPartitionIndexes(List&lt;Integer&gt; v) {
+<span class="nc" id="L737">            this.partitionIndexes = v;</span>
+<span class="nc" id="L738">            return this;</span>
+        }
+    }
+    
+    public static class OffsetFetchRequestGroup implements Message {
+        String groupId;
+        List&lt;OffsetFetchRequestTopics&gt; topics;
+        private List&lt;RawTaggedField&gt; _unknownTaggedFields;
+        
+<span class="fc" id="L747">        public static final Schema SCHEMA_8 =</span>
+            new Schema(
+                new Field(&quot;group_id&quot;, Type.COMPACT_STRING, &quot;The group ID.&quot;),
+<span class="fc" id="L750">                new Field(&quot;topics&quot;, CompactArrayOf.nullable(OffsetFetchRequestTopics.SCHEMA_8), &quot;Each topic we would like to fetch offsets for, or null to fetch offsets for all topics.&quot;),</span>
+<span class="fc" id="L751">                TaggedFieldsSection.of(</span>
+                )
+            );
+        
+<span class="fc" id="L755">        public static final Schema[] SCHEMAS = new Schema[] {</span>
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            SCHEMA_8
+        };
+        
+        public static final short LOWEST_SUPPORTED_VERSION = 8;
+        public static final short HIGHEST_SUPPORTED_VERSION = 8;
+        
+<span class="nc" id="L770">        public OffsetFetchRequestGroup(Readable _readable, short _version) {</span>
+<span class="nc" id="L771">            read(_readable, _version);</span>
+<span class="nc" id="L772">        }</span>
+        
+<span class="nc" id="L774">        public OffsetFetchRequestGroup() {</span>
+<span class="nc" id="L775">            this.groupId = &quot;&quot;;</span>
+<span class="nc" id="L776">            this.topics = new ArrayList&lt;OffsetFetchRequestTopics&gt;(0);</span>
+<span class="nc" id="L777">        }</span>
+        
+        
+        @Override
+        public short lowestSupportedVersion() {
+<span class="nc" id="L782">            return 0;</span>
+        }
+        
+        @Override
+        public short highestSupportedVersion() {
+<span class="nc" id="L787">            return 8;</span>
+        }
+        
+        @Override
+        public void read(Readable _readable, short _version) {
+<span class="nc bnc" id="L792" title="All 2 branches missed.">            if (_version &gt; 8) {</span>
+<span class="nc" id="L793">                throw new UnsupportedVersionException(&quot;Can't read version &quot; + _version + &quot; of OffsetFetchRequestGroup&quot;);</span>
+            }
+            {
+                int length;
+<span class="nc" id="L797">                length = _readable.readUnsignedVarint() - 1;</span>
+<span class="nc bnc" id="L798" title="All 2 branches missed.">                if (length &lt; 0) {</span>
+<span class="nc" id="L799">                    throw new RuntimeException(&quot;non-nullable field groupId was serialized as null&quot;);</span>
+<span class="nc bnc" id="L800" title="All 2 branches missed.">                } else if (length &gt; 0x7fff) {</span>
+<span class="nc" id="L801">                    throw new RuntimeException(&quot;string field groupId had invalid length &quot; + length);</span>
+                } else {
+<span class="nc" id="L803">                    this.groupId = _readable.readString(length);</span>
+                }
+            }
+            {
+                int arrayLength;
+<span class="nc" id="L808">                arrayLength = _readable.readUnsignedVarint() - 1;</span>
+<span class="nc bnc" id="L809" title="All 2 branches missed.">                if (arrayLength &lt; 0) {</span>
+<span class="nc" id="L810">                    this.topics = null;</span>
+                } else {
+<span class="nc" id="L812">                    ArrayList&lt;OffsetFetchRequestTopics&gt; newCollection = new ArrayList&lt;&gt;(arrayLength);</span>
+<span class="nc bnc" id="L813" title="All 2 branches missed.">                    for (int i = 0; i &lt; arrayLength; i++) {</span>
+<span class="nc" id="L814">                        newCollection.add(new OffsetFetchRequestTopics(_readable, _version));</span>
+                    }
+<span class="nc" id="L816">                    this.topics = newCollection;</span>
+                }
+            }
+<span class="nc" id="L819">            this._unknownTaggedFields = null;</span>
+<span class="nc" id="L820">            int _numTaggedFields = _readable.readUnsignedVarint();</span>
+<span class="nc bnc" id="L821" title="All 2 branches missed.">            for (int _i = 0; _i &lt; _numTaggedFields; _i++) {</span>
+<span class="nc" id="L822">                int _tag = _readable.readUnsignedVarint();</span>
+<span class="nc" id="L823">                int _size = _readable.readUnsignedVarint();</span>
+<span class="nc" id="L824">                switch (_tag) {</span>
+                    default:
+<span class="nc" id="L826">                        this._unknownTaggedFields = _readable.readUnknownTaggedField(this._unknownTaggedFields, _tag, _size);</span>
+                        break;
+                }
+            }
+<span class="nc" id="L830">        }</span>
+        
+        @Override
+        public void write(Writable _writable, ObjectSerializationCache _cache, short _version) {
+<span class="nc" id="L834">            doWrite(_writable, _cache, _version);</span>
+<span class="nc" id="L835">        }</span>
+        
+        public void doWrite(Writable _writable, ObjectSerializationCache _cache, short _version) {
+<span class="nc bnc" id="L838" title="All 2 branches missed.">            if (_version &lt; 8) {</span>
+<span class="nc" id="L839">                throw new UnsupportedVersionException(&quot;Can't write version &quot; + _version + &quot; of OffsetFetchRequestGroup&quot;);</span>
+            }
+<span class="nc" id="L841">            int _numTaggedFields = 0;</span>
+            {
+<span class="nc" id="L843">                byte[] _stringBytes = _cache.getSerializedValue(groupId);</span>
+<span class="nc" id="L844">                _writable.writeUnsignedVarint(_stringBytes.length + 1);</span>
+<span class="nc" id="L845">                _writable.writeByteArray(_stringBytes);</span>
+            }
+<span class="nc bnc" id="L847" title="All 2 branches missed.">            if (topics == null) {</span>
+<span class="nc" id="L848">                _writable.writeUnsignedVarint(0);</span>
+            } else {
+<span class="nc" id="L850">                _writable.writeUnsignedVarint(topics.size() + 1);</span>
+<span class="nc bnc" id="L851" title="All 2 branches missed.">                for (OffsetFetchRequestTopics topicsElement : topics) {</span>
+<span class="nc" id="L852">                    topicsElement.write(_writable, _cache, _version);</span>
+<span class="nc" id="L853">                }</span>
+            }
+<span class="nc" id="L855">            RawTaggedFieldWriter _rawWriter = RawTaggedFieldWriter.forFields(_unknownTaggedFields);</span>
+<span class="nc" id="L856">            _numTaggedFields += _rawWriter.numFields();</span>
+<span class="nc" id="L857">            _writable.writeUnsignedVarint(_numTaggedFields);</span>
+<span class="nc" id="L858">            _rawWriter.writeRawTags(_writable, Integer.MAX_VALUE);</span>
+<span class="nc" id="L859">        }</span>
+        
+        @Override
+        public void addSize(MessageSizeAccumulator _size, ObjectSerializationCache _cache, short _version) {
+<span class="nc" id="L863">            int _numTaggedFields = 0;</span>
+<span class="nc bnc" id="L864" title="All 2 branches missed.">            if (_version &gt; 8) {</span>
+<span class="nc" id="L865">                throw new UnsupportedVersionException(&quot;Can't size version &quot; + _version + &quot; of OffsetFetchRequestGroup&quot;);</span>
+            }
+            {
+<span class="nc" id="L868">                byte[] _stringBytes = groupId.getBytes(StandardCharsets.UTF_8);</span>
+<span class="nc bnc" id="L869" title="All 2 branches missed.">                if (_stringBytes.length &gt; 0x7fff) {</span>
+<span class="nc" id="L870">                    throw new RuntimeException(&quot;'groupId' field is too long to be serialized&quot;);</span>
+                }
+<span class="nc" id="L872">                _cache.cacheSerializedValue(groupId, _stringBytes);</span>
+<span class="nc" id="L873">                _size.addBytes(_stringBytes.length + ByteUtils.sizeOfUnsignedVarint(_stringBytes.length + 1));</span>
+            }
+<span class="nc bnc" id="L875" title="All 2 branches missed.">            if (topics == null) {</span>
+<span class="nc" id="L876">                _size.addBytes(1);</span>
+            } else {
+<span class="nc" id="L878">                _size.addBytes(ByteUtils.sizeOfUnsignedVarint(topics.size() + 1));</span>
+<span class="nc bnc" id="L879" title="All 2 branches missed.">                for (OffsetFetchRequestTopics topicsElement : topics) {</span>
+<span class="nc" id="L880">                    topicsElement.addSize(_size, _cache, _version);</span>
+<span class="nc" id="L881">                }</span>
+            }
+<span class="nc bnc" id="L883" title="All 2 branches missed.">            if (_unknownTaggedFields != null) {</span>
+<span class="nc" id="L884">                _numTaggedFields += _unknownTaggedFields.size();</span>
+<span class="nc bnc" id="L885" title="All 2 branches missed.">                for (RawTaggedField _field : _unknownTaggedFields) {</span>
+<span class="nc" id="L886">                    _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_field.tag()));</span>
+<span class="nc" id="L887">                    _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_field.size()));</span>
+<span class="nc" id="L888">                    _size.addBytes(_field.size());</span>
+<span class="nc" id="L889">                }</span>
+            }
+<span class="nc" id="L891">            _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_numTaggedFields));</span>
+<span class="nc" id="L892">        }</span>
+        
+        @Override
+        public boolean equals(Object obj) {
+<span class="nc bnc" id="L896" title="All 2 branches missed.">            if (!(obj instanceof OffsetFetchRequestGroup)) return false;</span>
+<span class="nc" id="L897">            OffsetFetchRequestGroup other = (OffsetFetchRequestGroup) obj;</span>
+<span class="nc bnc" id="L898" title="All 2 branches missed.">            if (this.groupId == null) {</span>
+<span class="nc bnc" id="L899" title="All 2 branches missed.">                if (other.groupId != null) return false;</span>
+            } else {
+<span class="nc bnc" id="L901" title="All 2 branches missed.">                if (!this.groupId.equals(other.groupId)) return false;</span>
+            }
+<span class="nc bnc" id="L903" title="All 2 branches missed.">            if (this.topics == null) {</span>
+<span class="nc bnc" id="L904" title="All 2 branches missed.">                if (other.topics != null) return false;</span>
+            } else {
+<span class="nc bnc" id="L906" title="All 2 branches missed.">                if (!this.topics.equals(other.topics)) return false;</span>
+            }
+<span class="nc" id="L908">            return MessageUtil.compareRawTaggedFields(_unknownTaggedFields, other._unknownTaggedFields);</span>
+        }
+        
+        @Override
+        public int hashCode() {
+<span class="nc" id="L913">            int hashCode = 0;</span>
+<span class="nc bnc" id="L914" title="All 2 branches missed.">            hashCode = 31 * hashCode + (groupId == null ? 0 : groupId.hashCode());</span>
+<span class="nc bnc" id="L915" title="All 2 branches missed.">            hashCode = 31 * hashCode + (topics == null ? 0 : topics.hashCode());</span>
+<span class="nc" id="L916">            return hashCode;</span>
+        }
+        
+        @Override
+        public OffsetFetchRequestGroup duplicate() {
+<span class="nc" id="L921">            OffsetFetchRequestGroup _duplicate = new OffsetFetchRequestGroup();</span>
+<span class="nc" id="L922">            _duplicate.groupId = groupId;</span>
+<span class="nc bnc" id="L923" title="All 2 branches missed.">            if (topics == null) {</span>
+<span class="nc" id="L924">                _duplicate.topics = null;</span>
+            } else {
+<span class="nc" id="L926">                ArrayList&lt;OffsetFetchRequestTopics&gt; newTopics = new ArrayList&lt;OffsetFetchRequestTopics&gt;(topics.size());</span>
+<span class="nc bnc" id="L927" title="All 2 branches missed.">                for (OffsetFetchRequestTopics _element : topics) {</span>
+<span class="nc" id="L928">                    newTopics.add(_element.duplicate());</span>
+<span class="nc" id="L929">                }</span>
+<span class="nc" id="L930">                _duplicate.topics = newTopics;</span>
+            }
+<span class="nc" id="L932">            return _duplicate;</span>
+        }
+        
+        @Override
+        public String toString() {
+<span class="nc" id="L937">            return &quot;OffsetFetchRequestGroup(&quot;</span>
+<span class="nc bnc" id="L938" title="All 2 branches missed.">                + &quot;groupId=&quot; + ((groupId == null) ? &quot;null&quot; : &quot;'&quot; + groupId.toString() + &quot;'&quot;)</span>
+<span class="nc bnc" id="L939" title="All 2 branches missed.">                + &quot;, topics=&quot; + ((topics == null) ? &quot;null&quot; : MessageUtil.deepToString(topics.iterator()))</span>
+                + &quot;)&quot;;
+        }
+        
+        public String groupId() {
+<span class="nc" id="L944">            return this.groupId;</span>
+        }
+        
+        public List&lt;OffsetFetchRequestTopics&gt; topics() {
+<span class="nc" id="L948">            return this.topics;</span>
+        }
+        
+        @Override
+        public List&lt;RawTaggedField&gt; unknownTaggedFields() {
+<span class="nc bnc" id="L953" title="All 2 branches missed.">            if (_unknownTaggedFields == null) {</span>
+<span class="nc" id="L954">                _unknownTaggedFields = new ArrayList&lt;&gt;(0);</span>
+            }
+<span class="nc" id="L956">            return _unknownTaggedFields;</span>
+        }
+        
+        public OffsetFetchRequestGroup setGroupId(String v) {
+<span class="nc" id="L960">            this.groupId = v;</span>
+<span class="nc" id="L961">            return this;</span>
+        }
+        
+        public OffsetFetchRequestGroup setTopics(List&lt;OffsetFetchRequestTopics&gt; v) {
+<span class="nc" id="L965">            this.topics = v;</span>
+<span class="nc" id="L966">            return this;</span>
+        }
+    }
+    
+    public static class OffsetFetchRequestTopics implements Message {
+        String name;
+        List&lt;Integer&gt; partitionIndexes;
+        private List&lt;RawTaggedField&gt; _unknownTaggedFields;
+        
+<span class="fc" id="L975">        public static final Schema SCHEMA_8 =</span>
+            new Schema(
+                new Field(&quot;name&quot;, Type.COMPACT_STRING, &quot;The topic name.&quot;),
+                new Field(&quot;partition_indexes&quot;, new CompactArrayOf(Type.INT32), &quot;The partition indexes we would like to fetch offsets for.&quot;),
+<span class="fc" id="L979">                TaggedFieldsSection.of(</span>
+                )
+            );
+        
+<span class="fc" id="L983">        public static final Schema[] SCHEMAS = new Schema[] {</span>
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            SCHEMA_8
+        };
+        
+        public static final short LOWEST_SUPPORTED_VERSION = 8;
+        public static final short HIGHEST_SUPPORTED_VERSION = 8;
+        
+<span class="nc" id="L998">        public OffsetFetchRequestTopics(Readable _readable, short _version) {</span>
+<span class="nc" id="L999">            read(_readable, _version);</span>
+<span class="nc" id="L1000">        }</span>
+        
+<span class="nc" id="L1002">        public OffsetFetchRequestTopics() {</span>
+<span class="nc" id="L1003">            this.name = &quot;&quot;;</span>
+<span class="nc" id="L1004">            this.partitionIndexes = new ArrayList&lt;Integer&gt;(0);</span>
+<span class="nc" id="L1005">        }</span>
+        
+        
+        @Override
+        public short lowestSupportedVersion() {
+<span class="nc" id="L1010">            return 8;</span>
+        }
+        
+        @Override
+        public short highestSupportedVersion() {
+<span class="nc" id="L1015">            return 8;</span>
+        }
+        
+        @Override
+        public void read(Readable _readable, short _version) {
+<span class="nc bnc" id="L1020" title="All 2 branches missed.">            if (_version &gt; 8) {</span>
+<span class="nc" id="L1021">                throw new UnsupportedVersionException(&quot;Can't read version &quot; + _version + &quot; of OffsetFetchRequestTopics&quot;);</span>
+            }
+            {
+                int length;
+<span class="nc" id="L1025">                length = _readable.readUnsignedVarint() - 1;</span>
+<span class="nc bnc" id="L1026" title="All 2 branches missed.">                if (length &lt; 0) {</span>
+<span class="nc" id="L1027">                    throw new RuntimeException(&quot;non-nullable field name was serialized as null&quot;);</span>
+<span class="nc bnc" id="L1028" title="All 2 branches missed.">                } else if (length &gt; 0x7fff) {</span>
+<span class="nc" id="L1029">                    throw new RuntimeException(&quot;string field name had invalid length &quot; + length);</span>
+                } else {
+<span class="nc" id="L1031">                    this.name = _readable.readString(length);</span>
+                }
+            }
+            {
+                int arrayLength;
+<span class="nc" id="L1036">                arrayLength = _readable.readUnsignedVarint() - 1;</span>
+<span class="nc bnc" id="L1037" title="All 2 branches missed.">                if (arrayLength &lt; 0) {</span>
+<span class="nc" id="L1038">                    throw new RuntimeException(&quot;non-nullable field partitionIndexes was serialized as null&quot;);</span>
+                } else {
+<span class="nc" id="L1040">                    ArrayList&lt;Integer&gt; newCollection = new ArrayList&lt;&gt;(arrayLength);</span>
+<span class="nc bnc" id="L1041" title="All 2 branches missed.">                    for (int i = 0; i &lt; arrayLength; i++) {</span>
+<span class="nc" id="L1042">                        newCollection.add(_readable.readInt());</span>
+                    }
+<span class="nc" id="L1044">                    this.partitionIndexes = newCollection;</span>
+                }
+            }
+<span class="nc" id="L1047">            this._unknownTaggedFields = null;</span>
+<span class="nc" id="L1048">            int _numTaggedFields = _readable.readUnsignedVarint();</span>
+<span class="nc bnc" id="L1049" title="All 2 branches missed.">            for (int _i = 0; _i &lt; _numTaggedFields; _i++) {</span>
+<span class="nc" id="L1050">                int _tag = _readable.readUnsignedVarint();</span>
+<span class="nc" id="L1051">                int _size = _readable.readUnsignedVarint();</span>
+<span class="nc" id="L1052">                switch (_tag) {</span>
+                    default:
+<span class="nc" id="L1054">                        this._unknownTaggedFields = _readable.readUnknownTaggedField(this._unknownTaggedFields, _tag, _size);</span>
+                        break;
+                }
+            }
+<span class="nc" id="L1058">        }</span>
+        
+        @Override
+        public void write(Writable _writable, ObjectSerializationCache _cache, short _version) {
+<span class="nc" id="L1062">            doWrite(_writable, _cache, _version);</span>
+<span class="nc" id="L1063">        }</span>
+        
+        public void doWrite(Writable _writable, ObjectSerializationCache _cache, short _version) {
+<span class="nc" id="L1066">            int _numTaggedFields = 0;</span>
+            {
+<span class="nc" id="L1068">                byte[] _stringBytes = _cache.getSerializedValue(name);</span>
+<span class="nc" id="L1069">                _writable.writeUnsignedVarint(_stringBytes.length + 1);</span>
+<span class="nc" id="L1070">                _writable.writeByteArray(_stringBytes);</span>
+            }
+<span class="nc" id="L1072">            _writable.writeUnsignedVarint(partitionIndexes.size() + 1);</span>
+<span class="nc bnc" id="L1073" title="All 2 branches missed.">            for (Integer partitionIndexesElement : partitionIndexes) {</span>
+<span class="nc" id="L1074">                _writable.writeInt(partitionIndexesElement);</span>
+<span class="nc" id="L1075">            }</span>
+<span class="nc" id="L1076">            RawTaggedFieldWriter _rawWriter = RawTaggedFieldWriter.forFields(_unknownTaggedFields);</span>
+<span class="nc" id="L1077">            _numTaggedFields += _rawWriter.numFields();</span>
+<span class="nc" id="L1078">            _writable.writeUnsignedVarint(_numTaggedFields);</span>
+<span class="nc" id="L1079">            _rawWriter.writeRawTags(_writable, Integer.MAX_VALUE);</span>
+<span class="nc" id="L1080">        }</span>
+        
+        @Override
+        public void addSize(MessageSizeAccumulator _size, ObjectSerializationCache _cache, short _version) {
+<span class="nc" id="L1084">            int _numTaggedFields = 0;</span>
+<span class="nc bnc" id="L1085" title="All 2 branches missed.">            if (_version &gt; 8) {</span>
+<span class="nc" id="L1086">                throw new UnsupportedVersionException(&quot;Can't size version &quot; + _version + &quot; of OffsetFetchRequestTopics&quot;);</span>
+            }
+            {
+<span class="nc" id="L1089">                byte[] _stringBytes = name.getBytes(StandardCharsets.UTF_8);</span>
+<span class="nc bnc" id="L1090" title="All 2 branches missed.">                if (_stringBytes.length &gt; 0x7fff) {</span>
+<span class="nc" id="L1091">                    throw new RuntimeException(&quot;'name' field is too long to be serialized&quot;);</span>
+                }
+<span class="nc" id="L1093">                _cache.cacheSerializedValue(name, _stringBytes);</span>
+<span class="nc" id="L1094">                _size.addBytes(_stringBytes.length + ByteUtils.sizeOfUnsignedVarint(_stringBytes.length + 1));</span>
+            }
+            {
+<span class="nc" id="L1097">                _size.addBytes(ByteUtils.sizeOfUnsignedVarint(partitionIndexes.size() + 1));</span>
+<span class="nc" id="L1098">                _size.addBytes(partitionIndexes.size() * 4);</span>
+            }
+<span class="nc bnc" id="L1100" title="All 2 branches missed.">            if (_unknownTaggedFields != null) {</span>
+<span class="nc" id="L1101">                _numTaggedFields += _unknownTaggedFields.size();</span>
+<span class="nc bnc" id="L1102" title="All 2 branches missed.">                for (RawTaggedField _field : _unknownTaggedFields) {</span>
+<span class="nc" id="L1103">                    _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_field.tag()));</span>
+<span class="nc" id="L1104">                    _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_field.size()));</span>
+<span class="nc" id="L1105">                    _size.addBytes(_field.size());</span>
+<span class="nc" id="L1106">                }</span>
+            }
+<span class="nc" id="L1108">            _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_numTaggedFields));</span>
+<span class="nc" id="L1109">        }</span>
+        
+        @Override
+        public boolean equals(Object obj) {
+<span class="nc bnc" id="L1113" title="All 2 branches missed.">            if (!(obj instanceof OffsetFetchRequestTopics)) return false;</span>
+<span class="nc" id="L1114">            OffsetFetchRequestTopics other = (OffsetFetchRequestTopics) obj;</span>
+<span class="nc bnc" id="L1115" title="All 2 branches missed.">            if (this.name == null) {</span>
+<span class="nc bnc" id="L1116" title="All 2 branches missed.">                if (other.name != null) return false;</span>
+            } else {
+<span class="nc bnc" id="L1118" title="All 2 branches missed.">                if (!this.name.equals(other.name)) return false;</span>
+            }
+<span class="nc bnc" id="L1120" title="All 2 branches missed.">            if (this.partitionIndexes == null) {</span>
+<span class="nc bnc" id="L1121" title="All 2 branches missed.">                if (other.partitionIndexes != null) return false;</span>
+            } else {
+<span class="nc bnc" id="L1123" title="All 2 branches missed.">                if (!this.partitionIndexes.equals(other.partitionIndexes)) return false;</span>
+            }
+<span class="nc" id="L1125">            return MessageUtil.compareRawTaggedFields(_unknownTaggedFields, other._unknownTaggedFields);</span>
+        }
+        
+        @Override
+        public int hashCode() {
+<span class="nc" id="L1130">            int hashCode = 0;</span>
+<span class="nc bnc" id="L1131" title="All 2 branches missed.">            hashCode = 31 * hashCode + (name == null ? 0 : name.hashCode());</span>
+<span class="nc bnc" id="L1132" title="All 2 branches missed.">            hashCode = 31 * hashCode + (partitionIndexes == null ? 0 : partitionIndexes.hashCode());</span>
+<span class="nc" id="L1133">            return hashCode;</span>
+        }
+        
+        @Override
+        public OffsetFetchRequestTopics duplicate() {
+<span class="nc" id="L1138">            OffsetFetchRequestTopics _duplicate = new OffsetFetchRequestTopics();</span>
+<span class="nc" id="L1139">            _duplicate.name = name;</span>
+<span class="nc" id="L1140">            ArrayList&lt;Integer&gt; newPartitionIndexes = new ArrayList&lt;Integer&gt;(partitionIndexes.size());</span>
+<span class="nc bnc" id="L1141" title="All 2 branches missed.">            for (Integer _element : partitionIndexes) {</span>
+<span class="nc" id="L1142">                newPartitionIndexes.add(_element);</span>
+<span class="nc" id="L1143">            }</span>
+<span class="nc" id="L1144">            _duplicate.partitionIndexes = newPartitionIndexes;</span>
+<span class="nc" id="L1145">            return _duplicate;</span>
+        }
+        
+        @Override
+        public String toString() {
+<span class="nc" id="L1150">            return &quot;OffsetFetchRequestTopics(&quot;</span>
+<span class="nc bnc" id="L1151" title="All 2 branches missed.">                + &quot;name=&quot; + ((name == null) ? &quot;null&quot; : &quot;'&quot; + name.toString() + &quot;'&quot;)</span>
+<span class="nc" id="L1152">                + &quot;, partitionIndexes=&quot; + MessageUtil.deepToString(partitionIndexes.iterator())</span>
+                + &quot;)&quot;;
+        }
+        
+        public String name() {
+<span class="nc" id="L1157">            return this.name;</span>
+        }
+        
+        public List&lt;Integer&gt; partitionIndexes() {
+<span class="nc" id="L1161">            return this.partitionIndexes;</span>
+        }
+        
+        @Override
+        public List&lt;RawTaggedField&gt; unknownTaggedFields() {
+<span class="nc bnc" id="L1166" title="All 2 branches missed.">            if (_unknownTaggedFields == null) {</span>
+<span class="nc" id="L1167">                _unknownTaggedFields = new ArrayList&lt;&gt;(0);</span>
+            }
+<span class="nc" id="L1169">            return _unknownTaggedFields;</span>
+        }
+        
+        public OffsetFetchRequestTopics setName(String v) {
+<span class="nc" id="L1173">            this.name = v;</span>
+<span class="nc" id="L1174">            return this;</span>
+        }
+        
+        public OffsetFetchRequestTopics setPartitionIndexes(List&lt;Integer&gt; v) {
+<span class="nc" id="L1178">            this.partitionIndexes = v;</span>
+<span class="nc" id="L1179">            return this;</span>
+        }
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

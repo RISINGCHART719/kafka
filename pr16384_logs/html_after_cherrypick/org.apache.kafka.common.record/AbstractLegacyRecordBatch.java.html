@@ -1,0 +1,614 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>AbstractLegacyRecordBatch.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common.record</a> &gt; <span class="el_source">AbstractLegacyRecordBatch.java</span></div><h1>AbstractLegacyRecordBatch.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.common.record;
+
+import org.apache.kafka.common.InvalidRecordException;
+import org.apache.kafka.common.KafkaException;
+import org.apache.kafka.common.errors.CorruptRecordException;
+import org.apache.kafka.common.header.Header;
+import org.apache.kafka.common.utils.AbstractIterator;
+import org.apache.kafka.common.utils.BufferSupplier;
+import org.apache.kafka.common.utils.ByteBufferOutputStream;
+import org.apache.kafka.common.utils.ByteUtils;
+import org.apache.kafka.common.utils.CloseableIterator;
+import org.apache.kafka.common.utils.Utils;
+
+import java.io.DataOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.ByteBuffer;
+import java.util.ArrayDeque;
+import java.util.Iterator;
+import java.util.NoSuchElementException;
+import java.util.Objects;
+
+import static org.apache.kafka.common.record.Records.LOG_OVERHEAD;
+import static org.apache.kafka.common.record.Records.OFFSET_OFFSET;
+
+/**
+ * This {@link RecordBatch} implementation is for magic versions 0 and 1. In addition to implementing
+ * {@link RecordBatch}, it also implements {@link Record}, which exposes the duality of the old message
+ * format in its handling of compressed messages. The wrapper record is considered the record batch in this
+ * interface, while the inner records are considered the log records (though they both share the same schema).
+ *
+ * In general, this class should not be used directly. Instances of {@link Records} provides access to this
+ * class indirectly through the {@link RecordBatch} interface.
+ */
+<span class="nc" id="L51">public abstract class AbstractLegacyRecordBatch extends AbstractRecordBatch implements Record {</span>
+
+    public abstract LegacyRecord outerRecord();
+
+    @Override
+    public long lastOffset() {
+<span class="nc" id="L57">        return offset();</span>
+    }
+
+    @Override
+    public boolean isValid() {
+<span class="nc" id="L62">        return outerRecord().isValid();</span>
+    }
+
+    @Override
+    public void ensureValid() {
+<span class="nc" id="L67">        outerRecord().ensureValid();</span>
+<span class="nc" id="L68">    }</span>
+
+    @Override
+    public int keySize() {
+<span class="nc" id="L72">        return outerRecord().keySize();</span>
+    }
+
+    @Override
+    public boolean hasKey() {
+<span class="nc" id="L77">        return outerRecord().hasKey();</span>
+    }
+
+    @Override
+    public ByteBuffer key() {
+<span class="nc" id="L82">        return outerRecord().key();</span>
+    }
+
+    @Override
+    public int valueSize() {
+<span class="nc" id="L87">        return outerRecord().valueSize();</span>
+    }
+
+    @Override
+    public boolean hasValue() {
+<span class="nc bnc" id="L92" title="All 2 branches missed.">        return !outerRecord().hasNullValue();</span>
+    }
+
+    @Override
+    public ByteBuffer value() {
+<span class="nc" id="L97">        return outerRecord().value();</span>
+    }
+
+    @Override
+    public Header[] headers() {
+<span class="nc" id="L102">        return Record.EMPTY_HEADERS;</span>
+    }
+
+    @Override
+    public boolean hasMagic(byte magic) {
+<span class="nc bnc" id="L107" title="All 2 branches missed.">        return magic == outerRecord().magic();</span>
+    }
+
+    @Override
+    public boolean hasTimestampType(TimestampType timestampType) {
+<span class="nc bnc" id="L112" title="All 2 branches missed.">        return outerRecord().timestampType() == timestampType;</span>
+    }
+
+    @Override
+    public long checksum() {
+<span class="nc" id="L117">        return outerRecord().checksum();</span>
+    }
+
+    @Override
+    public long maxTimestamp() {
+<span class="nc" id="L122">        return timestamp();</span>
+    }
+
+    @Override
+    public long timestamp() {
+<span class="nc" id="L127">        return outerRecord().timestamp();</span>
+    }
+
+    @Override
+    public TimestampType timestampType() {
+<span class="nc" id="L132">        return outerRecord().timestampType();</span>
+    }
+
+    @Override
+    public long baseOffset() {
+<span class="nc" id="L137">        return iterator().next().offset();</span>
+    }
+
+    @Override
+    public byte magic() {
+<span class="nc" id="L142">        return outerRecord().magic();</span>
+    }
+
+    @Override
+    public CompressionType compressionType() {
+<span class="nc" id="L147">        return outerRecord().compressionType();</span>
+    }
+
+    @Override
+    public int sizeInBytes() {
+<span class="nc" id="L152">        return outerRecord().sizeInBytes() + LOG_OVERHEAD;</span>
+    }
+
+    @Override
+    public Integer countOrNull() {
+<span class="nc" id="L157">        return null;</span>
+    }
+
+    @Override
+    public String toString() {
+<span class="nc" id="L162">        return &quot;LegacyRecordBatch(offset=&quot; + offset() + &quot;, &quot; + outerRecord() + &quot;)&quot;;</span>
+    }
+
+    @Override
+    public void writeTo(ByteBuffer buffer) {
+<span class="nc" id="L167">        writeHeader(buffer, offset(), outerRecord().sizeInBytes());</span>
+<span class="nc" id="L168">        buffer.put(outerRecord().buffer().duplicate());</span>
+<span class="nc" id="L169">    }</span>
+
+    @Override
+    public long producerId() {
+<span class="nc" id="L173">        return RecordBatch.NO_PRODUCER_ID;</span>
+    }
+
+    @Override
+    public short producerEpoch() {
+<span class="nc" id="L178">        return RecordBatch.NO_PRODUCER_EPOCH;</span>
+    }
+
+    @Override
+    public boolean hasProducerId() {
+<span class="nc" id="L183">        return false;</span>
+    }
+
+    @Override
+    public int sequence() {
+<span class="nc" id="L188">        return RecordBatch.NO_SEQUENCE;</span>
+    }
+
+    @Override
+    public int baseSequence() {
+<span class="nc" id="L193">        return RecordBatch.NO_SEQUENCE;</span>
+    }
+
+    @Override
+    public int lastSequence() {
+<span class="nc" id="L198">        return RecordBatch.NO_SEQUENCE;</span>
+    }
+
+    @Override
+    public boolean isTransactional() {
+<span class="nc" id="L203">        return false;</span>
+    }
+
+    @Override
+    public int partitionLeaderEpoch() {
+<span class="nc" id="L208">        return RecordBatch.NO_PARTITION_LEADER_EPOCH;</span>
+    }
+
+    @Override
+    public boolean isControlBatch() {
+<span class="nc" id="L213">        return false;</span>
+    }
+
+    /**
+     * Get an iterator for the nested entries contained within this batch. Note that
+     * if the batch is not compressed, then this method will return an iterator over the
+     * shallow record only (i.e. this object).
+     * @return An iterator over the records contained within this batch
+     */
+    @Override
+    public Iterator&lt;Record&gt; iterator() {
+<span class="nc" id="L224">        return iterator(BufferSupplier.NO_CACHING);</span>
+    }
+
+    CloseableIterator&lt;Record&gt; iterator(BufferSupplier bufferSupplier) {
+<span class="nc bnc" id="L228" title="All 2 branches missed.">        if (isCompressed())</span>
+<span class="nc" id="L229">            return new DeepRecordsIterator(this, false, Integer.MAX_VALUE, bufferSupplier);</span>
+
+<span class="nc" id="L231">        return shallowIterator();</span>
+    }
+
+    @Override
+    public CloseableIterator&lt;Record&gt; shallowIterator() {
+<span class="nc" id="L236">        return new CloseableIterator&lt;Record&gt;() {</span>
+<span class="nc" id="L237">            private boolean hasNext = true;</span>
+
+            @Override
+<span class="nc" id="L240">            public void close() {}</span>
+
+            @Override
+            public boolean hasNext() {
+<span class="nc" id="L244">                return hasNext;</span>
+            }
+
+            @Override
+            public Record next() {
+<span class="nc bnc" id="L249" title="All 2 branches missed.">                if (!hasNext)</span>
+<span class="nc" id="L250">                    throw new NoSuchElementException();</span>
+<span class="nc" id="L251">                hasNext = false;</span>
+<span class="nc" id="L252">                return AbstractLegacyRecordBatch.this;</span>
+            }
+
+            @Override
+            public void remove() {
+<span class="nc" id="L257">                throw new UnsupportedOperationException();</span>
+            }
+        };
+    }
+
+    @Override
+    public CloseableIterator&lt;Record&gt; streamingIterator(BufferSupplier bufferSupplier) {
+        // the older message format versions do not support streaming, so we return the normal iterator
+<span class="nc" id="L265">        return iterator(bufferSupplier);</span>
+    }
+
+    static void writeHeader(ByteBuffer buffer, long offset, int size) {
+<span class="nc" id="L269">        buffer.putLong(offset);</span>
+<span class="nc" id="L270">        buffer.putInt(size);</span>
+<span class="nc" id="L271">    }</span>
+
+    static void writeHeader(DataOutputStream out, long offset, int size) throws IOException {
+<span class="nc" id="L274">        out.writeLong(offset);</span>
+<span class="nc" id="L275">        out.writeInt(size);</span>
+<span class="nc" id="L276">    }</span>
+
+    private static final class DataLogInputStream implements LogInputStream&lt;AbstractLegacyRecordBatch&gt; {
+        private final InputStream stream;
+        protected final int maxMessageSize;
+        private final ByteBuffer offsetAndSizeBuffer;
+
+<span class="nc" id="L283">        DataLogInputStream(InputStream stream, int maxMessageSize) {</span>
+<span class="nc" id="L284">            this.stream = stream;</span>
+<span class="nc" id="L285">            this.maxMessageSize = maxMessageSize;</span>
+<span class="nc" id="L286">            this.offsetAndSizeBuffer = ByteBuffer.allocate(Records.LOG_OVERHEAD);</span>
+<span class="nc" id="L287">        }</span>
+
+        public AbstractLegacyRecordBatch nextBatch() throws IOException {
+<span class="nc" id="L290">            offsetAndSizeBuffer.clear();</span>
+<span class="nc" id="L291">            Utils.readFully(stream, offsetAndSizeBuffer);</span>
+<span class="nc bnc" id="L292" title="All 2 branches missed.">            if (offsetAndSizeBuffer.hasRemaining())</span>
+<span class="nc" id="L293">                return null;</span>
+
+<span class="nc" id="L295">            long offset = offsetAndSizeBuffer.getLong(Records.OFFSET_OFFSET);</span>
+<span class="nc" id="L296">            int size = offsetAndSizeBuffer.getInt(Records.SIZE_OFFSET);</span>
+<span class="nc bnc" id="L297" title="All 2 branches missed.">            if (size &lt; LegacyRecord.RECORD_OVERHEAD_V0)</span>
+<span class="nc" id="L298">                throw new CorruptRecordException(String.format(&quot;Record size is less than the minimum record overhead (%d)&quot;, LegacyRecord.RECORD_OVERHEAD_V0));</span>
+<span class="nc bnc" id="L299" title="All 2 branches missed.">            if (size &gt; maxMessageSize)</span>
+<span class="nc" id="L300">                throw new CorruptRecordException(String.format(&quot;Record size exceeds the largest allowable message size (%d).&quot;, maxMessageSize));</span>
+
+<span class="nc" id="L302">            ByteBuffer batchBuffer = ByteBuffer.allocate(size);</span>
+<span class="nc" id="L303">            Utils.readFully(stream, batchBuffer);</span>
+<span class="nc bnc" id="L304" title="All 2 branches missed.">            if (batchBuffer.hasRemaining())</span>
+<span class="nc" id="L305">                return null;</span>
+<span class="nc" id="L306">            batchBuffer.flip();</span>
+
+<span class="nc" id="L308">            return new BasicLegacyRecordBatch(offset, new LegacyRecord(batchBuffer));</span>
+        }
+    }
+
+    private static class DeepRecordsIterator extends AbstractIterator&lt;Record&gt; implements CloseableIterator&lt;Record&gt; {
+        private final ArrayDeque&lt;AbstractLegacyRecordBatch&gt; innerEntries;
+        private final long absoluteBaseOffset;
+        private final byte wrapperMagic;
+
+        private DeepRecordsIterator(AbstractLegacyRecordBatch wrapperEntry,
+                                    boolean ensureMatchingMagic,
+                                    int maxMessageSize,
+<span class="nc" id="L320">                                    BufferSupplier bufferSupplier) {</span>
+<span class="nc" id="L321">            LegacyRecord wrapperRecord = wrapperEntry.outerRecord();</span>
+<span class="nc" id="L322">            this.wrapperMagic = wrapperRecord.magic();</span>
+<span class="nc bnc" id="L323" title="All 4 branches missed.">            if (wrapperMagic != RecordBatch.MAGIC_VALUE_V0 &amp;&amp; wrapperMagic != RecordBatch.MAGIC_VALUE_V1)</span>
+<span class="nc" id="L324">                throw new InvalidRecordException(&quot;Invalid wrapper magic found in legacy deep record iterator &quot; + wrapperMagic);</span>
+
+<span class="nc" id="L326">            CompressionType compressionType = wrapperRecord.compressionType();</span>
+<span class="nc bnc" id="L327" title="All 2 branches missed.">            if (compressionType == CompressionType.ZSTD)</span>
+<span class="nc" id="L328">                throw new InvalidRecordException(&quot;Invalid wrapper compressionType found in legacy deep record iterator &quot; + wrapperMagic);</span>
+<span class="nc" id="L329">            ByteBuffer wrapperValue = wrapperRecord.value();</span>
+<span class="nc bnc" id="L330" title="All 2 branches missed.">            if (wrapperValue == null)</span>
+<span class="nc" id="L331">                throw new InvalidRecordException(&quot;Found invalid compressed record set with null value (magic = &quot; +</span>
+                        wrapperMagic + &quot;)&quot;);
+
+<span class="nc" id="L334">            InputStream stream = compressionType.wrapForInput(wrapperValue, wrapperRecord.magic(), bufferSupplier);</span>
+<span class="nc" id="L335">            LogInputStream&lt;AbstractLegacyRecordBatch&gt; logStream = new DataLogInputStream(stream, maxMessageSize);</span>
+
+<span class="nc" id="L337">            long lastOffsetFromWrapper = wrapperEntry.lastOffset();</span>
+<span class="nc" id="L338">            long timestampFromWrapper = wrapperRecord.timestamp();</span>
+<span class="nc" id="L339">            this.innerEntries = new ArrayDeque&lt;&gt;();</span>
+
+            // If relative offset is used, we need to decompress the entire message first to compute
+            // the absolute offset. For simplicity and because it's a format that is on its way out, we
+            // do the same for message format version 0
+            try {
+                while (true) {
+<span class="nc" id="L346">                    AbstractLegacyRecordBatch innerEntry = logStream.nextBatch();</span>
+<span class="nc bnc" id="L347" title="All 2 branches missed.">                    if (innerEntry == null)</span>
+<span class="nc" id="L348">                        break;</span>
+
+<span class="nc" id="L350">                    LegacyRecord record = innerEntry.outerRecord();</span>
+<span class="nc" id="L351">                    byte magic = record.magic();</span>
+
+<span class="nc bnc" id="L353" title="All 4 branches missed.">                    if (ensureMatchingMagic &amp;&amp; magic != wrapperMagic)</span>
+<span class="nc" id="L354">                        throw new InvalidRecordException(&quot;Compressed message magic &quot; + magic +</span>
+                                &quot; does not match wrapper magic &quot; + wrapperMagic);
+
+<span class="nc bnc" id="L357" title="All 2 branches missed.">                    if (magic == RecordBatch.MAGIC_VALUE_V1) {</span>
+<span class="nc" id="L358">                        LegacyRecord recordWithTimestamp = new LegacyRecord(</span>
+<span class="nc" id="L359">                                record.buffer(),</span>
+<span class="nc" id="L360">                                timestampFromWrapper,</span>
+<span class="nc" id="L361">                                wrapperRecord.timestampType());</span>
+<span class="nc" id="L362">                        innerEntry = new BasicLegacyRecordBatch(innerEntry.lastOffset(), recordWithTimestamp);</span>
+                    }
+
+<span class="nc" id="L365">                    innerEntries.addLast(innerEntry);</span>
+<span class="nc" id="L366">                }</span>
+
+<span class="nc bnc" id="L368" title="All 2 branches missed.">                if (innerEntries.isEmpty())</span>
+<span class="nc" id="L369">                    throw new InvalidRecordException(&quot;Found invalid compressed record set with no inner records&quot;);</span>
+
+<span class="nc bnc" id="L371" title="All 2 branches missed.">                if (wrapperMagic == RecordBatch.MAGIC_VALUE_V1) {</span>
+<span class="nc bnc" id="L372" title="All 2 branches missed.">                    if (lastOffsetFromWrapper == 0) {</span>
+                        // The outer offset may be 0 if this is produce data from certain versions of librdkafka.
+<span class="nc" id="L374">                        this.absoluteBaseOffset = 0;</span>
+                    } else {
+<span class="nc" id="L376">                        long lastInnerOffset = innerEntries.getLast().offset();</span>
+<span class="nc bnc" id="L377" title="All 2 branches missed.">                        if (lastOffsetFromWrapper &lt; lastInnerOffset)</span>
+<span class="nc" id="L378">                            throw new InvalidRecordException(&quot;Found invalid wrapper offset in compressed v1 message set, &quot; +</span>
+                                    &quot;wrapper offset '&quot; + lastOffsetFromWrapper + &quot;' is less than the last inner message &quot; +
+                                    &quot;offset '&quot; + lastInnerOffset + &quot;' and it is not zero.&quot;);
+<span class="nc" id="L381">                        this.absoluteBaseOffset = lastOffsetFromWrapper - lastInnerOffset;</span>
+<span class="nc" id="L382">                    }</span>
+                } else {
+<span class="nc" id="L384">                    this.absoluteBaseOffset = -1;</span>
+                }
+<span class="nc" id="L386">            } catch (IOException e) {</span>
+<span class="nc" id="L387">                throw new KafkaException(e);</span>
+            } finally {
+<span class="nc" id="L389">                Utils.closeQuietly(stream, &quot;records iterator stream&quot;);</span>
+            }
+<span class="nc" id="L391">        }</span>
+
+        @Override
+        protected Record makeNext() {
+<span class="nc bnc" id="L395" title="All 2 branches missed.">            if (innerEntries.isEmpty())</span>
+<span class="nc" id="L396">                return allDone();</span>
+
+<span class="nc" id="L398">            AbstractLegacyRecordBatch entry = innerEntries.remove();</span>
+
+            // Convert offset to absolute offset if needed.
+<span class="nc bnc" id="L401" title="All 2 branches missed.">            if (wrapperMagic == RecordBatch.MAGIC_VALUE_V1) {</span>
+<span class="nc" id="L402">                long absoluteOffset = absoluteBaseOffset + entry.offset();</span>
+<span class="nc" id="L403">                entry = new BasicLegacyRecordBatch(absoluteOffset, entry.outerRecord());</span>
+            }
+
+<span class="nc bnc" id="L406" title="All 2 branches missed.">            if (entry.isCompressed())</span>
+<span class="nc" id="L407">                throw new InvalidRecordException(&quot;Inner messages must not be compressed&quot;);</span>
+
+<span class="nc" id="L409">            return entry;</span>
+        }
+
+        @Override
+<span class="nc" id="L413">        public void close() {}</span>
+    }
+
+    private static class BasicLegacyRecordBatch extends AbstractLegacyRecordBatch {
+        private final LegacyRecord record;
+        private final long offset;
+
+<span class="nc" id="L420">        private BasicLegacyRecordBatch(long offset, LegacyRecord record) {</span>
+<span class="nc" id="L421">            this.offset = offset;</span>
+<span class="nc" id="L422">            this.record = record;</span>
+<span class="nc" id="L423">        }</span>
+
+        @Override
+        public long offset() {
+<span class="nc" id="L427">            return offset;</span>
+        }
+
+        @Override
+        public LegacyRecord outerRecord() {
+<span class="nc" id="L432">            return record;</span>
+        }
+
+        @Override
+        public boolean equals(Object o) {
+<span class="nc bnc" id="L437" title="All 2 branches missed.">            if (this == o)</span>
+<span class="nc" id="L438">                return true;</span>
+<span class="nc bnc" id="L439" title="All 4 branches missed.">            if (o == null || getClass() != o.getClass())</span>
+<span class="nc" id="L440">                return false;</span>
+
+<span class="nc" id="L442">            BasicLegacyRecordBatch that = (BasicLegacyRecordBatch) o;</span>
+
+<span class="nc bnc" id="L444" title="All 2 branches missed.">            return offset == that.offset &amp;&amp;</span>
+<span class="nc bnc" id="L445" title="All 2 branches missed.">                Objects.equals(record, that.record);</span>
+        }
+
+        @Override
+        public int hashCode() {
+<span class="nc bnc" id="L450" title="All 2 branches missed.">            int result = record != null ? record.hashCode() : 0;</span>
+<span class="nc" id="L451">            result = 31 * result + Long.hashCode(offset);</span>
+<span class="nc" id="L452">            return result;</span>
+        }
+    }
+
+    static class ByteBufferLegacyRecordBatch extends AbstractLegacyRecordBatch implements MutableRecordBatch {
+        private final ByteBuffer buffer;
+        private final LegacyRecord record;
+
+<span class="nc" id="L460">        ByteBufferLegacyRecordBatch(ByteBuffer buffer) {</span>
+<span class="nc" id="L461">            this.buffer = buffer;</span>
+<span class="nc" id="L462">            buffer.position(LOG_OVERHEAD);</span>
+<span class="nc" id="L463">            this.record = new LegacyRecord(buffer.slice());</span>
+<span class="nc" id="L464">            buffer.position(OFFSET_OFFSET);</span>
+<span class="nc" id="L465">        }</span>
+
+        @Override
+        public long offset() {
+<span class="nc" id="L469">            return buffer.getLong(OFFSET_OFFSET);</span>
+        }
+
+        @Override
+        public LegacyRecord outerRecord() {
+<span class="nc" id="L474">            return record;</span>
+        }
+
+        @Override
+        public void setLastOffset(long offset) {
+<span class="nc" id="L479">            buffer.putLong(OFFSET_OFFSET, offset);</span>
+<span class="nc" id="L480">        }</span>
+
+        @Override
+        public void setMaxTimestamp(TimestampType timestampType, long timestamp) {
+<span class="nc bnc" id="L484" title="All 2 branches missed.">            if (record.magic() == RecordBatch.MAGIC_VALUE_V0)</span>
+<span class="nc" id="L485">                throw new UnsupportedOperationException(&quot;Cannot set timestamp for a record with magic = 0&quot;);</span>
+
+<span class="nc" id="L487">            long currentTimestamp = record.timestamp();</span>
+            // We don't need to recompute crc if the timestamp is not updated.
+<span class="nc bnc" id="L489" title="All 4 branches missed.">            if (record.timestampType() == timestampType &amp;&amp; currentTimestamp == timestamp)</span>
+<span class="nc" id="L490">                return;</span>
+
+<span class="nc" id="L492">            setTimestampAndUpdateCrc(timestampType, timestamp);</span>
+<span class="nc" id="L493">        }</span>
+
+        @Override
+        public void setPartitionLeaderEpoch(int epoch) {
+<span class="nc" id="L497">            throw new UnsupportedOperationException(&quot;Magic versions prior to 2 do not support partition leader epoch&quot;);</span>
+        }
+
+        private void setTimestampAndUpdateCrc(TimestampType timestampType, long timestamp) {
+<span class="nc" id="L501">            byte attributes = LegacyRecord.computeAttributes(magic(), compressionType(), timestampType);</span>
+<span class="nc" id="L502">            buffer.put(LOG_OVERHEAD + LegacyRecord.ATTRIBUTES_OFFSET, attributes);</span>
+<span class="nc" id="L503">            buffer.putLong(LOG_OVERHEAD + LegacyRecord.TIMESTAMP_OFFSET, timestamp);</span>
+<span class="nc" id="L504">            long crc = record.computeChecksum();</span>
+<span class="nc" id="L505">            ByteUtils.writeUnsignedInt(buffer, LOG_OVERHEAD + LegacyRecord.CRC_OFFSET, crc);</span>
+<span class="nc" id="L506">        }</span>
+
+        /**
+         * LegacyRecordBatch does not implement this iterator and would hence fallback to the normal iterator.
+         *
+         * @return An iterator over the records contained within this batch
+         */
+        @Override
+        public CloseableIterator&lt;Record&gt; skipKeyValueIterator(BufferSupplier bufferSupplier) {
+<span class="nc" id="L515">            return CloseableIterator.wrap(iterator(bufferSupplier));</span>
+        }
+
+        @Override
+        public void writeTo(ByteBufferOutputStream outputStream) {
+<span class="nc" id="L520">            outputStream.write(buffer.duplicate());</span>
+<span class="nc" id="L521">        }</span>
+
+        @Override
+        public boolean equals(Object o) {
+<span class="nc bnc" id="L525" title="All 2 branches missed.">            if (this == o)</span>
+<span class="nc" id="L526">                return true;</span>
+<span class="nc bnc" id="L527" title="All 4 branches missed.">            if (o == null || getClass() != o.getClass())</span>
+<span class="nc" id="L528">                return false;</span>
+
+<span class="nc" id="L530">            ByteBufferLegacyRecordBatch that = (ByteBufferLegacyRecordBatch) o;</span>
+
+<span class="nc" id="L532">            return Objects.equals(buffer, that.buffer);</span>
+        }
+
+        @Override
+        public int hashCode() {
+<span class="nc bnc" id="L537" title="All 2 branches missed.">            return buffer != null ? buffer.hashCode() : 0;</span>
+        }
+    }
+
+    static class LegacyFileChannelRecordBatch extends FileLogInputStream.FileChannelRecordBatch {
+
+        LegacyFileChannelRecordBatch(long offset,
+                                     byte magic,
+                                     FileRecords fileRecords,
+                                     int position,
+                                     int batchSize) {
+<span class="nc" id="L548">            super(offset, magic, fileRecords, position, batchSize);</span>
+<span class="nc" id="L549">        }</span>
+
+        @Override
+        protected RecordBatch toMemoryRecordBatch(ByteBuffer buffer) {
+<span class="nc" id="L553">            return new ByteBufferLegacyRecordBatch(buffer);</span>
+        }
+
+        @Override
+        public long baseOffset() {
+<span class="nc" id="L558">            return loadFullBatch().baseOffset();</span>
+        }
+
+        @Override
+        public long lastOffset() {
+<span class="nc" id="L563">            return offset;</span>
+        }
+
+        @Override
+        public long producerId() {
+<span class="nc" id="L568">            return RecordBatch.NO_PRODUCER_ID;</span>
+        }
+
+        @Override
+        public short producerEpoch() {
+<span class="nc" id="L573">            return RecordBatch.NO_PRODUCER_EPOCH;</span>
+        }
+
+        @Override
+        public int baseSequence() {
+<span class="nc" id="L578">            return RecordBatch.NO_SEQUENCE;</span>
+        }
+
+        @Override
+        public int lastSequence() {
+<span class="nc" id="L583">            return RecordBatch.NO_SEQUENCE;</span>
+        }
+
+        @Override
+        public Integer countOrNull() {
+<span class="nc" id="L588">            return null;</span>
+        }
+
+        @Override
+        public boolean isTransactional() {
+<span class="nc" id="L593">            return false;</span>
+        }
+
+        @Override
+        public boolean isControlBatch() {
+<span class="nc" id="L598">            return false;</span>
+        }
+
+        @Override
+        public int partitionLeaderEpoch() {
+<span class="nc" id="L603">            return RecordBatch.NO_PARTITION_LEADER_EPOCH;</span>
+        }
+
+        @Override
+        protected int headerSize() {
+<span class="nc" id="L608">            return LOG_OVERHEAD + LegacyRecord.headerSize(magic);</span>
+        }
+
+    }
+
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

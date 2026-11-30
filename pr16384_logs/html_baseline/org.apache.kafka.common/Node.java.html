@@ -1,0 +1,139 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>Node.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common</a> &gt; <span class="el_source">Node.java</span></div><h1>Node.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.common;
+
+import java.util.Objects;
+
+/**
+ * Information about a Kafka node
+ */
+public class Node {
+
+<span class="nc" id="L26">    private static final Node NO_NODE = new Node(-1, &quot;&quot;, -1);</span>
+
+    private final int id;
+    private final String idString;
+    private final String host;
+    private final int port;
+    private final String rack;
+
+    // Cache hashCode as it is called in performance sensitive parts of the code (e.g. RecordAccumulator.ready)
+    private Integer hash;
+
+    public Node(int id, String host, int port) {
+<span class="nc" id="L38">        this(id, host, port, null);</span>
+<span class="nc" id="L39">    }</span>
+
+<span class="nc" id="L41">    public Node(int id, String host, int port, String rack) {</span>
+<span class="nc" id="L42">        this.id = id;</span>
+<span class="nc" id="L43">        this.idString = Integer.toString(id);</span>
+<span class="nc" id="L44">        this.host = host;</span>
+<span class="nc" id="L45">        this.port = port;</span>
+<span class="nc" id="L46">        this.rack = rack;</span>
+<span class="nc" id="L47">    }</span>
+
+    public static Node noNode() {
+<span class="nc" id="L50">        return NO_NODE;</span>
+    }
+
+    /**
+     * Check whether this node is empty, which may be the case if noNode() is used as a placeholder
+     * in a response payload with an error.
+     * @return true if it is, false otherwise
+     */
+    public boolean isEmpty() {
+<span class="nc bnc" id="L59" title="All 6 branches missed.">        return host == null || host.isEmpty() || port &lt; 0;</span>
+    }
+
+    /**
+     * The node id of this node
+     */
+    public int id() {
+<span class="nc" id="L66">        return id;</span>
+    }
+
+    /**
+     * String representation of the node id.
+     * Typically the integer id is used to serialize over the wire, the string representation is used as an identifier with NetworkClient code
+     */
+    public String idString() {
+<span class="nc" id="L74">        return idString;</span>
+    }
+
+    /**
+     * The host name for this node
+     */
+    public String host() {
+<span class="nc" id="L81">        return host;</span>
+    }
+
+    /**
+     * The port for this node
+     */
+    public int port() {
+<span class="nc" id="L88">        return port;</span>
+    }
+
+    /**
+     * True if this node has a defined rack
+     */
+    public boolean hasRack() {
+<span class="nc bnc" id="L95" title="All 2 branches missed.">        return rack != null;</span>
+    }
+
+    /**
+     * The rack for this node
+     */
+    public String rack() {
+<span class="nc" id="L102">        return rack;</span>
+    }
+
+    @Override
+    public int hashCode() {
+<span class="nc" id="L107">        Integer h = this.hash;</span>
+<span class="nc bnc" id="L108" title="All 2 branches missed.">        if (h == null) {</span>
+<span class="nc bnc" id="L109" title="All 2 branches missed.">            int result = 31 + ((host == null) ? 0 : host.hashCode());</span>
+<span class="nc" id="L110">            result = 31 * result + id;</span>
+<span class="nc" id="L111">            result = 31 * result + port;</span>
+<span class="nc bnc" id="L112" title="All 2 branches missed.">            result = 31 * result + ((rack == null) ? 0 : rack.hashCode());</span>
+<span class="nc" id="L113">            this.hash = result;</span>
+<span class="nc" id="L114">            return result;</span>
+        } else {
+<span class="nc" id="L116">            return h;</span>
+        }
+    }
+
+    @Override
+    public boolean equals(Object obj) {
+<span class="nc bnc" id="L122" title="All 2 branches missed.">        if (this == obj)</span>
+<span class="nc" id="L123">            return true;</span>
+<span class="nc bnc" id="L124" title="All 4 branches missed.">        if (obj == null || getClass() != obj.getClass())</span>
+<span class="nc" id="L125">            return false;</span>
+<span class="nc" id="L126">        Node other = (Node) obj;</span>
+<span class="nc bnc" id="L127" title="All 4 branches missed.">        return id == other.id &amp;&amp;</span>
+            port == other.port &amp;&amp;
+<span class="nc bnc" id="L129" title="All 2 branches missed.">            Objects.equals(host, other.host) &amp;&amp;</span>
+<span class="nc bnc" id="L130" title="All 2 branches missed.">            Objects.equals(rack, other.rack);</span>
+    }
+
+    @Override
+    public String toString() {
+<span class="nc" id="L135">        return host + &quot;:&quot; + port + &quot; (id: &quot; + idString + &quot; rack: &quot; + rack + &quot;)&quot;;</span>
+    }
+
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

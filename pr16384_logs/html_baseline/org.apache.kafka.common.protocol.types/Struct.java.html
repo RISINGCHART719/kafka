@@ -1,0 +1,607 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>Struct.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common.protocol.types</a> &gt; <span class="el_source">Struct.java</span></div><h1>Struct.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.common.protocol.types;
+
+import org.apache.kafka.common.Uuid;
+import org.apache.kafka.common.record.BaseRecords;
+
+import java.nio.ByteBuffer;
+import java.util.Arrays;
+import java.util.Objects;
+
+/**
+ * A record that can be serialized and deserialized according to a pre-defined schema
+ */
+public class Struct {
+    private final Schema schema;
+    private final Object[] values;
+
+<span class="fc" id="L33">    Struct(Schema schema, Object[] values) {</span>
+<span class="fc" id="L34">        this.schema = schema;</span>
+<span class="fc" id="L35">        this.values = values;</span>
+<span class="fc" id="L36">    }</span>
+
+<span class="nc" id="L38">    public Struct(Schema schema) {</span>
+<span class="nc" id="L39">        this.schema = schema;</span>
+<span class="nc" id="L40">        this.values = new Object[this.schema.numFields()];</span>
+<span class="nc" id="L41">    }</span>
+
+    /**
+     * The schema for this struct.
+     */
+    public Schema schema() {
+<span class="nc" id="L47">        return this.schema;</span>
+    }
+
+    /**
+     * Return the value of the given pre-validated field, or if the value is missing return the default value.
+     *
+     * @param field The field for which to get the default value
+     * @throws SchemaException if the field has no value and has no default.
+     */
+    private Object getFieldOrDefault(BoundField field) {
+<span class="nc" id="L57">        Object value = this.values[field.index];</span>
+<span class="nc bnc" id="L58" title="All 2 branches missed.">        if (value != null)</span>
+<span class="nc" id="L59">            return value;</span>
+<span class="nc bnc" id="L60" title="All 2 branches missed.">        else if (field.def.hasDefaultValue)</span>
+<span class="nc" id="L61">            return field.def.defaultValue;</span>
+<span class="nc bnc" id="L62" title="All 2 branches missed.">        else if (field.def.type.isNullable())</span>
+<span class="nc" id="L63">            return null;</span>
+        else
+<span class="nc" id="L65">            throw new SchemaException(&quot;Missing value for field '&quot; + field.def.name + &quot;' which has no default value.&quot;);</span>
+    }
+
+    /**
+     * Get the value for the field directly by the field index with no lookup needed (faster!)
+     *
+     * @param field The field to look up
+     * @return The value for that field.
+     * @throws SchemaException if the field has no value and has no default.
+     */
+    public Object get(BoundField field) {
+<span class="nc" id="L76">        validateField(field);</span>
+<span class="nc" id="L77">        return getFieldOrDefault(field);</span>
+    }
+
+    public Byte get(Field.Int8 field) {
+<span class="nc" id="L81">        return getByte(field.name);</span>
+    }
+
+    public Integer get(Field.Int32 field) {
+<span class="nc" id="L85">        return getInt(field.name);</span>
+    }
+
+    public Long get(Field.Int64 field) {
+<span class="nc" id="L89">        return getLong(field.name);</span>
+    }
+
+    public Uuid get(Field.UUID field) {
+<span class="nc" id="L93">        return getUuid(field.name);</span>
+    }
+
+    public Integer get(Field.Uint16 field) {
+<span class="nc" id="L97">        return getInt(field.name);</span>
+    }
+
+    public Short get(Field.Int16 field) {
+<span class="nc" id="L101">        return getShort(field.name);</span>
+    }
+
+    public Double get(Field.Float64 field) {
+<span class="nc" id="L105">        return getDouble(field.name);</span>
+    }
+
+    public String get(Field.Str field) {
+<span class="nc" id="L109">        return getString(field.name);</span>
+    }
+
+    public String get(Field.NullableStr field) {
+<span class="nc" id="L113">        return getString(field.name);</span>
+    }
+
+    public Boolean get(Field.Bool field) {
+<span class="nc" id="L117">        return getBoolean(field.name);</span>
+    }
+
+    public Object[] get(Field.Array field) {
+<span class="nc" id="L121">        return getArray(field.name);</span>
+    }
+
+    public Object[] get(Field.ComplexArray field) {
+<span class="nc" id="L125">        return getArray(field.name);</span>
+    }
+
+    public Long getOrElse(Field.Int64 field, long alternative) {
+<span class="nc bnc" id="L129" title="All 2 branches missed.">        if (hasField(field.name))</span>
+<span class="nc" id="L130">            return getLong(field.name);</span>
+<span class="nc" id="L131">        return alternative;</span>
+    }
+
+    public Uuid getOrElse(Field.UUID field, Uuid alternative) {
+<span class="nc bnc" id="L135" title="All 2 branches missed.">        if (hasField(field.name))</span>
+<span class="nc" id="L136">            return getUuid(field.name);</span>
+<span class="nc" id="L137">        return alternative;</span>
+    }
+
+    public Short getOrElse(Field.Int16 field, short alternative) {
+<span class="nc bnc" id="L141" title="All 2 branches missed.">        if (hasField(field.name))</span>
+<span class="nc" id="L142">            return getShort(field.name);</span>
+<span class="nc" id="L143">        return alternative;</span>
+    }
+
+    public Byte getOrElse(Field.Int8 field, byte alternative) {
+<span class="nc bnc" id="L147" title="All 2 branches missed.">        if (hasField(field.name))</span>
+<span class="nc" id="L148">            return getByte(field.name);</span>
+<span class="nc" id="L149">        return alternative;</span>
+    }
+
+    public Integer getOrElse(Field.Int32 field, int alternative) {
+<span class="nc bnc" id="L153" title="All 2 branches missed.">        if (hasField(field.name))</span>
+<span class="nc" id="L154">            return getInt(field.name);</span>
+<span class="nc" id="L155">        return alternative;</span>
+    }
+
+    public Double getOrElse(Field.Float64 field, double alternative) {
+<span class="nc bnc" id="L159" title="All 2 branches missed.">        if (hasField(field.name))</span>
+<span class="nc" id="L160">            return getDouble(field.name);</span>
+<span class="nc" id="L161">        return alternative;</span>
+    }
+
+    public String getOrElse(Field.NullableStr field, String alternative) {
+<span class="nc bnc" id="L165" title="All 2 branches missed.">        if (hasField(field.name))</span>
+<span class="nc" id="L166">            return getString(field.name);</span>
+<span class="nc" id="L167">        return alternative;</span>
+    }
+
+    public String getOrElse(Field.Str field, String alternative) {
+<span class="nc bnc" id="L171" title="All 2 branches missed.">        if (hasField(field.name))</span>
+<span class="nc" id="L172">            return getString(field.name);</span>
+<span class="nc" id="L173">        return alternative;</span>
+    }
+
+    public boolean getOrElse(Field.Bool field, boolean alternative) {
+<span class="nc bnc" id="L177" title="All 2 branches missed.">        if (hasField(field.name))</span>
+<span class="nc" id="L178">            return getBoolean(field.name);</span>
+<span class="nc" id="L179">        return alternative;</span>
+    }
+
+    public Object[] getOrEmpty(Field.Array field) {
+<span class="nc bnc" id="L183" title="All 2 branches missed.">        if (hasField(field.name))</span>
+<span class="nc" id="L184">            return getArray(field.name);</span>
+<span class="nc" id="L185">        return new Object[0];</span>
+    }
+
+    public Object[] getOrEmpty(Field.ComplexArray field) {
+<span class="nc bnc" id="L189" title="All 2 branches missed.">        if (hasField(field.name))</span>
+<span class="nc" id="L190">            return getArray(field.name);</span>
+<span class="nc" id="L191">        return new Object[0];</span>
+    }
+
+    /**
+     * Get the record value for the field with the given name by doing a hash table lookup (slower!)
+     *
+     * @param name The name of the field
+     * @return The value in the record
+     * @throws SchemaException If no such field exists
+     */
+    public Object get(String name) {
+<span class="nc" id="L202">        BoundField field = schema.get(name);</span>
+<span class="nc bnc" id="L203" title="All 2 branches missed.">        if (field == null)</span>
+<span class="nc" id="L204">            throw new SchemaException(&quot;No such field: &quot; + name);</span>
+<span class="nc" id="L205">        return getFieldOrDefault(field);</span>
+    }
+
+    /**
+     * Check if the struct contains a field.
+     * @param name
+     * @return Whether a field exists.
+     */
+    public boolean hasField(String name) {
+<span class="nc bnc" id="L214" title="All 2 branches missed.">        return schema.get(name) != null;</span>
+    }
+
+    public boolean hasField(Field def) {
+<span class="nc bnc" id="L218" title="All 2 branches missed.">        return schema.get(def.name) != null;</span>
+    }
+
+    public boolean hasField(Field.ComplexArray def) {
+<span class="nc bnc" id="L222" title="All 2 branches missed.">        return schema.get(def.name) != null;</span>
+    }
+
+    public Struct getStruct(BoundField field) {
+<span class="nc" id="L226">        return (Struct) get(field);</span>
+    }
+
+    public Struct getStruct(String name) {
+<span class="nc" id="L230">        return (Struct) get(name);</span>
+    }
+
+    public Byte getByte(BoundField field) {
+<span class="nc" id="L234">        return (Byte) get(field);</span>
+    }
+
+    public byte getByte(String name) {
+<span class="nc" id="L238">        return (Byte) get(name);</span>
+    }
+
+    public BaseRecords getRecords(String name) {
+<span class="nc" id="L242">        return (BaseRecords) get(name);</span>
+    }
+
+    public Short getShort(BoundField field) {
+<span class="nc" id="L246">        return (Short) get(field);</span>
+    }
+
+    public Short getShort(String name) {
+<span class="nc" id="L250">        return (Short) get(name);</span>
+    }
+
+    public Integer getUnsignedShort(BoundField field) {
+<span class="nc" id="L254">        return (Integer) get(field);</span>
+    }
+
+    public Integer getUnsignedShort(String name) {
+<span class="nc" id="L258">        return (Integer) get(name);</span>
+    }
+
+    public Integer getInt(BoundField field) {
+<span class="nc" id="L262">        return (Integer) get(field);</span>
+    }
+
+    public Integer getInt(String name) {
+<span class="nc" id="L266">        return (Integer) get(name);</span>
+    }
+
+    public Long getUnsignedInt(String name) {
+<span class="nc" id="L270">        return (Long) get(name);</span>
+    }
+
+    public Long getLong(BoundField field) {
+<span class="nc" id="L274">        return (Long) get(field);</span>
+    }
+
+    public Long getLong(String name) {
+<span class="nc" id="L278">        return (Long) get(name);</span>
+    }
+
+    public Uuid getUuid(BoundField field) {
+<span class="nc" id="L282">        return (Uuid) get(field);</span>
+    }
+
+    public Uuid getUuid(String name) {
+<span class="nc" id="L286">        return (Uuid) get(name);</span>
+    }
+
+    public Double getDouble(BoundField field) {
+<span class="nc" id="L290">        return (Double) get(field);</span>
+    }
+
+    public Double getDouble(String name) {
+<span class="nc" id="L294">        return (Double) get(name);</span>
+    }
+
+    public Object[] getArray(BoundField field) {
+<span class="nc" id="L298">        return (Object[]) get(field);</span>
+    }
+
+    public Object[] getArray(String name) {
+<span class="nc" id="L302">        return (Object[]) get(name);</span>
+    }
+
+    public String getString(BoundField field) {
+<span class="nc" id="L306">        return (String) get(field);</span>
+    }
+
+    public String getString(String name) {
+<span class="nc" id="L310">        return (String) get(name);</span>
+    }
+
+    public Boolean getBoolean(BoundField field) {
+<span class="nc" id="L314">        return (Boolean) get(field);</span>
+    }
+
+    public Boolean getBoolean(String name) {
+<span class="nc" id="L318">        return (Boolean) get(name);</span>
+    }
+
+    public ByteBuffer getBytes(BoundField field) {
+<span class="nc" id="L322">        Object result = get(field);</span>
+<span class="nc bnc" id="L323" title="All 2 branches missed.">        if (result instanceof byte[])</span>
+<span class="nc" id="L324">            return ByteBuffer.wrap((byte[]) result);</span>
+<span class="nc" id="L325">        return (ByteBuffer) result;</span>
+    }
+
+    public ByteBuffer getBytes(String name) {
+<span class="nc" id="L329">        Object result = get(name);</span>
+<span class="nc bnc" id="L330" title="All 2 branches missed.">        if (result instanceof byte[])</span>
+<span class="nc" id="L331">            return ByteBuffer.wrap((byte[]) result);</span>
+<span class="nc" id="L332">        return (ByteBuffer) result;</span>
+    }
+
+    public byte[] getByteArray(String name) {
+<span class="nc" id="L336">        Object result = get(name);</span>
+<span class="nc bnc" id="L337" title="All 2 branches missed.">        if (result instanceof byte[])</span>
+<span class="nc" id="L338">            return (byte[]) result;</span>
+<span class="nc" id="L339">        ByteBuffer buf = (ByteBuffer) result;</span>
+<span class="nc" id="L340">        byte[] arr = new byte[buf.remaining()];</span>
+<span class="nc" id="L341">        buf.get(arr);</span>
+<span class="nc" id="L342">        buf.flip();</span>
+<span class="nc" id="L343">        return arr;</span>
+    }
+
+    /**
+     * Set the given field to the specified value
+     *
+     * @param field The field
+     * @param value The value
+     * @throws SchemaException If the validation of the field failed
+     */
+    public Struct set(BoundField field, Object value) {
+<span class="nc" id="L354">        validateField(field);</span>
+<span class="nc" id="L355">        this.values[field.index] = value;</span>
+<span class="nc" id="L356">        return this;</span>
+    }
+
+    /**
+     * Set the field specified by the given name to the value
+     *
+     * @param name The name of the field
+     * @param value The value to set
+     * @throws SchemaException If the field is not known
+     */
+    public Struct set(String name, Object value) {
+<span class="nc" id="L367">        BoundField field = this.schema.get(name);</span>
+<span class="nc bnc" id="L368" title="All 2 branches missed.">        if (field == null)</span>
+<span class="nc" id="L369">            throw new SchemaException(&quot;Unknown field: &quot; + name);</span>
+<span class="nc" id="L370">        this.values[field.index] = value;</span>
+<span class="nc" id="L371">        return this;</span>
+    }
+
+    public Struct set(Field.Str def, String value) {
+<span class="nc" id="L375">        return set(def.name, value);</span>
+    }
+
+    public Struct set(Field.NullableStr def, String value) {
+<span class="nc" id="L379">        return set(def.name, value);</span>
+    }
+
+    public Struct set(Field.Int8 def, byte value) {
+<span class="nc" id="L383">        return set(def.name, value);</span>
+    }
+
+    public Struct set(Field.Int32 def, int value) {
+<span class="nc" id="L387">        return set(def.name, value);</span>
+    }
+
+    public Struct set(Field.Int64 def, long value) {
+<span class="nc" id="L391">        return set(def.name, value);</span>
+    }
+
+    public Struct set(Field.UUID def, Uuid value) {
+<span class="nc" id="L395">        return set(def.name, value);</span>
+    }
+
+    public Struct set(Field.Int16 def, short value) {
+<span class="nc" id="L399">        return set(def.name, value);</span>
+    }
+
+    public Struct set(Field.Uint16 def, int value) {
+<span class="nc bnc" id="L403" title="All 4 branches missed.">        if (value &lt; 0 || value &gt; 65535) {</span>
+<span class="nc" id="L404">            throw new RuntimeException(&quot;Invalid value for unsigned short for &quot; +</span>
+                    def.name + &quot;: &quot; + value);
+        }
+<span class="nc" id="L407">        return set(def.name, value);</span>
+    }
+
+    public Struct set(Field.Float64 def, double value) {
+<span class="nc" id="L411">        return set(def.name, value);</span>
+    }
+
+    public Struct set(Field.Bool def, boolean value) {
+<span class="nc" id="L415">        return set(def.name, value);</span>
+    }
+
+    public Struct set(Field.Array def, Object[] value) {
+<span class="nc" id="L419">        return set(def.name, value);</span>
+    }
+
+    public Struct set(Field.ComplexArray def, Object[] value) {
+<span class="nc" id="L423">        return set(def.name, value);</span>
+    }
+
+    public Struct setByteArray(String name, byte[] value) {
+<span class="nc bnc" id="L427" title="All 2 branches missed.">        ByteBuffer buf = value == null ? null : ByteBuffer.wrap(value);</span>
+<span class="nc" id="L428">        return set(name, buf);</span>
+    }
+
+    public Struct setIfExists(Field.Array def, Object[] value) {
+<span class="nc" id="L432">        return setIfExists(def.name, value);</span>
+    }
+
+    public Struct setIfExists(Field.ComplexArray def, Object[] value) {
+<span class="nc" id="L436">        return setIfExists(def.name, value);</span>
+    }
+
+    public Struct setIfExists(Field def, Object value) {
+<span class="nc" id="L440">        return setIfExists(def.name, value);</span>
+    }
+
+    public Struct setIfExists(String fieldName, Object value) {
+<span class="nc" id="L444">        BoundField field = this.schema.get(fieldName);</span>
+<span class="nc bnc" id="L445" title="All 2 branches missed.">        if (field != null)</span>
+<span class="nc" id="L446">            this.values[field.index] = value;</span>
+<span class="nc" id="L447">        return this;</span>
+    }
+
+    /**
+     * Create a struct for the schema of a container type (struct or array). Note that for array type, this method
+     * assumes that the type is an array of schema and creates a struct of that schema. Arrays of other types can't be
+     * instantiated with this method.
+     *
+     * @param field The field to create an instance of
+     * @return The struct
+     * @throws SchemaException If the given field is not a container type
+     */
+    public Struct instance(BoundField field) {
+<span class="nc" id="L460">        validateField(field);</span>
+<span class="nc bnc" id="L461" title="All 2 branches missed.">        if (field.def.type instanceof Schema) {</span>
+<span class="nc" id="L462">            return new Struct((Schema) field.def.type);</span>
+<span class="nc bnc" id="L463" title="All 2 branches missed.">        } else if (field.def.type.isArray()) {</span>
+<span class="nc" id="L464">            return new Struct((Schema) field.def.type.arrayElementType().get());</span>
+        } else {
+<span class="nc" id="L466">            throw new SchemaException(&quot;Field '&quot; + field.def.name + &quot;' is not a container type, it is of type &quot; + field.def.type);</span>
+        }
+    }
+
+    /**
+     * Create a struct instance for the given field which must be a container type (struct or array)
+     *
+     * @param field The name of the field to create (field must be a schema type)
+     * @return The struct
+     * @throws SchemaException If the given field is not a container type
+     */
+    public Struct instance(String field) {
+<span class="nc" id="L478">        return instance(schema.get(field));</span>
+    }
+
+    public Struct instance(Field field) {
+<span class="nc" id="L482">        return instance(schema.get(field.name));</span>
+    }
+
+    public Struct instance(Field.ComplexArray field) {
+<span class="nc" id="L486">        return instance(schema.get(field.name));</span>
+    }
+
+    /**
+     * Empty all the values from this record
+     */
+    public void clear() {
+<span class="nc" id="L493">        Arrays.fill(this.values, null);</span>
+<span class="nc" id="L494">    }</span>
+
+    /**
+     * Get the serialized size of this object
+     */
+    public int sizeOf() {
+<span class="nc" id="L500">        return this.schema.sizeOf(this);</span>
+    }
+
+    /**
+     * Write this struct to a buffer
+     */
+    public void writeTo(ByteBuffer buffer) {
+<span class="nc" id="L507">        this.schema.write(buffer, this);</span>
+<span class="nc" id="L508">    }</span>
+
+    /**
+     * Ensure the user doesn't try to access fields from the wrong schema
+     *
+     * @throws SchemaException If validation fails
+     */
+    private void validateField(BoundField field) {
+<span class="nc" id="L516">        Objects.requireNonNull(field, &quot;`field` must be non-null&quot;);</span>
+<span class="nc bnc" id="L517" title="All 2 branches missed.">        if (this.schema != field.schema)</span>
+<span class="nc" id="L518">            throw new SchemaException(&quot;Attempt to access field '&quot; + field.def.name + &quot;' from a different schema instance.&quot;);</span>
+<span class="nc bnc" id="L519" title="All 2 branches missed.">        if (field.index &gt; values.length)</span>
+<span class="nc" id="L520">            throw new SchemaException(&quot;Invalid field index: &quot; + field.index);</span>
+<span class="nc" id="L521">    }</span>
+
+    /**
+     * Validate the contents of this struct against its schema
+     *
+     * @throws SchemaException If validation fails
+     */
+    public void validate() {
+<span class="nc" id="L529">        this.schema.validate(this);</span>
+<span class="nc" id="L530">    }</span>
+
+    @Override
+    public String toString() {
+<span class="nc" id="L534">        StringBuilder b = new StringBuilder();</span>
+<span class="nc" id="L535">        b.append('{');</span>
+<span class="nc bnc" id="L536" title="All 2 branches missed.">        for (int i = 0; i &lt; this.values.length; i++) {</span>
+<span class="nc" id="L537">            BoundField f = this.schema.get(i);</span>
+<span class="nc" id="L538">            b.append(f.def.name);</span>
+<span class="nc" id="L539">            b.append('=');</span>
+<span class="nc bnc" id="L540" title="All 4 branches missed.">            if (f.def.type.isArray() &amp;&amp; this.values[i] != null) {</span>
+<span class="nc" id="L541">                Object[] arrayValue = (Object[]) this.values[i];</span>
+<span class="nc" id="L542">                b.append('[');</span>
+<span class="nc bnc" id="L543" title="All 2 branches missed.">                for (int j = 0; j &lt; arrayValue.length; j++) {</span>
+<span class="nc" id="L544">                    b.append(arrayValue[j]);</span>
+<span class="nc bnc" id="L545" title="All 2 branches missed.">                    if (j &lt; arrayValue.length - 1)</span>
+<span class="nc" id="L546">                        b.append(',');</span>
+                }
+<span class="nc" id="L548">                b.append(']');</span>
+<span class="nc" id="L549">            } else</span>
+<span class="nc" id="L550">                b.append(this.values[i]);</span>
+<span class="nc bnc" id="L551" title="All 2 branches missed.">            if (i &lt; this.values.length - 1)</span>
+<span class="nc" id="L552">                b.append(',');</span>
+        }
+<span class="nc" id="L554">        b.append('}');</span>
+<span class="nc" id="L555">        return b.toString();</span>
+    }
+
+    @Override
+    public int hashCode() {
+<span class="nc" id="L560">        final int prime = 31;</span>
+<span class="nc" id="L561">        int result = 1;</span>
+<span class="nc bnc" id="L562" title="All 2 branches missed.">        for (int i = 0; i &lt; this.values.length; i++) {</span>
+<span class="nc" id="L563">            BoundField f = this.schema.get(i);</span>
+<span class="nc bnc" id="L564" title="All 2 branches missed.">            if (f.def.type.isArray()) {</span>
+<span class="nc bnc" id="L565" title="All 2 branches missed.">                if (this.get(f) != null) {</span>
+<span class="nc" id="L566">                    Object[] arrayObject = (Object[]) this.get(f);</span>
+<span class="nc bnc" id="L567" title="All 2 branches missed.">                    for (Object arrayItem: arrayObject)</span>
+<span class="nc" id="L568">                        result = prime * result + arrayItem.hashCode();</span>
+<span class="nc" id="L569">                }</span>
+            } else {
+<span class="nc" id="L571">                Object field = this.get(f);</span>
+<span class="nc bnc" id="L572" title="All 2 branches missed.">                if (field != null) {</span>
+<span class="nc" id="L573">                    result = prime * result + field.hashCode();</span>
+                }
+            }
+        }
+<span class="nc" id="L577">        return result;</span>
+    }
+
+    @Override
+    public boolean equals(Object obj) {
+<span class="nc bnc" id="L582" title="All 2 branches missed.">        if (this == obj)</span>
+<span class="nc" id="L583">            return true;</span>
+<span class="nc bnc" id="L584" title="All 2 branches missed.">        if (obj == null)</span>
+<span class="nc" id="L585">            return false;</span>
+<span class="nc bnc" id="L586" title="All 2 branches missed.">        if (getClass() != obj.getClass())</span>
+<span class="nc" id="L587">            return false;</span>
+<span class="nc" id="L588">        Struct other = (Struct) obj;</span>
+<span class="nc bnc" id="L589" title="All 2 branches missed.">        if (schema != other.schema)</span>
+<span class="nc" id="L590">            return false;</span>
+<span class="nc bnc" id="L591" title="All 2 branches missed.">        for (int i = 0; i &lt; this.values.length; i++) {</span>
+<span class="nc" id="L592">            BoundField f = this.schema.get(i);</span>
+            boolean result;
+<span class="nc bnc" id="L594" title="All 2 branches missed.">            if (f.def.type.isArray()) {</span>
+<span class="nc" id="L595">                result = Arrays.equals((Object[]) this.get(f), (Object[]) other.get(f));</span>
+            } else {
+<span class="nc" id="L597">                Object thisField = this.get(f);</span>
+<span class="nc" id="L598">                Object otherField = other.get(f);</span>
+<span class="nc" id="L599">                result = Objects.equals(thisField, otherField);</span>
+            }
+<span class="nc bnc" id="L601" title="All 2 branches missed.">            if (!result)</span>
+<span class="nc" id="L602">                return false;</span>
+        }
+<span class="nc" id="L604">        return true;</span>
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>
