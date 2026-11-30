@@ -1,0 +1,715 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>OffsetDeleteResponseData.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common.message</a> &gt; <span class="el_source">OffsetDeleteResponseData.java</span></div><h1>OffsetDeleteResponseData.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+// THIS CODE IS AUTOMATICALLY GENERATED.  DO NOT EDIT.
+
+package org.apache.kafka.common.message;
+
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Iterator;
+import java.util.List;
+import org.apache.kafka.common.errors.UnsupportedVersionException;
+import org.apache.kafka.common.protocol.ApiMessage;
+import org.apache.kafka.common.protocol.Message;
+import org.apache.kafka.common.protocol.MessageSizeAccumulator;
+import org.apache.kafka.common.protocol.MessageUtil;
+import org.apache.kafka.common.protocol.ObjectSerializationCache;
+import org.apache.kafka.common.protocol.Readable;
+import org.apache.kafka.common.protocol.Writable;
+import org.apache.kafka.common.protocol.types.ArrayOf;
+import org.apache.kafka.common.protocol.types.Field;
+import org.apache.kafka.common.protocol.types.RawTaggedField;
+import org.apache.kafka.common.protocol.types.RawTaggedFieldWriter;
+import org.apache.kafka.common.protocol.types.Schema;
+import org.apache.kafka.common.protocol.types.Type;
+import org.apache.kafka.common.utils.ByteUtils;
+import org.apache.kafka.common.utils.ImplicitLinkedHashCollection;
+import org.apache.kafka.common.utils.ImplicitLinkedHashMultiCollection;
+
+
+public class OffsetDeleteResponseData implements ApiMessage {
+    short errorCode;
+    int throttleTimeMs;
+    OffsetDeleteResponseTopicCollection topics;
+    private List&lt;RawTaggedField&gt; _unknownTaggedFields;
+    
+<span class="fc" id="L51">    public static final Schema SCHEMA_0 =</span>
+        new Schema(
+            new Field(&quot;error_code&quot;, Type.INT16, &quot;The top-level error code, or 0 if there was no error.&quot;),
+            new Field(&quot;throttle_time_ms&quot;, Type.INT32, &quot;The duration in milliseconds for which the request was throttled due to a quota violation, or zero if the request did not violate any quota.&quot;),
+            new Field(&quot;topics&quot;, new ArrayOf(OffsetDeleteResponseTopic.SCHEMA_0), &quot;The responses for each topic.&quot;)
+        );
+    
+<span class="fc" id="L58">    public static final Schema[] SCHEMAS = new Schema[] {</span>
+        SCHEMA_0
+    };
+    
+    public static final short LOWEST_SUPPORTED_VERSION = 0;
+    public static final short HIGHEST_SUPPORTED_VERSION = 0;
+    
+<span class="fc" id="L65">    public OffsetDeleteResponseData(Readable _readable, short _version) {</span>
+<span class="fc" id="L66">        read(_readable, _version);</span>
+<span class="fc" id="L67">    }</span>
+    
+<span class="fc" id="L69">    public OffsetDeleteResponseData() {</span>
+<span class="fc" id="L70">        this.errorCode = (short) 0;</span>
+<span class="fc" id="L71">        this.throttleTimeMs = 0;</span>
+<span class="fc" id="L72">        this.topics = new OffsetDeleteResponseTopicCollection(0);</span>
+<span class="fc" id="L73">    }</span>
+    
+    @Override
+    public short apiKey() {
+<span class="nc" id="L77">        return 47;</span>
+    }
+    
+    @Override
+    public short lowestSupportedVersion() {
+<span class="nc" id="L82">        return 0;</span>
+    }
+    
+    @Override
+    public short highestSupportedVersion() {
+<span class="fc" id="L87">        return 0;</span>
+    }
+    
+    @Override
+    public void read(Readable _readable, short _version) {
+<span class="fc" id="L92">        this.errorCode = _readable.readShort();</span>
+<span class="fc" id="L93">        this.throttleTimeMs = _readable.readInt();</span>
+        {
+            int arrayLength;
+<span class="fc" id="L96">            arrayLength = _readable.readInt();</span>
+<span class="pc bpc" id="L97" title="1 of 2 branches missed.">            if (arrayLength &lt; 0) {</span>
+<span class="nc" id="L98">                throw new RuntimeException(&quot;non-nullable field topics was serialized as null&quot;);</span>
+            } else {
+<span class="fc" id="L100">                OffsetDeleteResponseTopicCollection newCollection = new OffsetDeleteResponseTopicCollection(arrayLength);</span>
+<span class="fc bfc" id="L101" title="All 2 branches covered.">                for (int i = 0; i &lt; arrayLength; i++) {</span>
+<span class="fc" id="L102">                    newCollection.add(new OffsetDeleteResponseTopic(_readable, _version));</span>
+                }
+<span class="fc" id="L104">                this.topics = newCollection;</span>
+            }
+        }
+<span class="fc" id="L107">        this._unknownTaggedFields = null;</span>
+<span class="fc" id="L108">    }</span>
+    
+    @Override
+    public void write(Writable _writable, ObjectSerializationCache _cache, short _version) {
+<span class="fc" id="L112">        doWrite(_writable, _cache, _version);</span>
+<span class="fc" id="L113">    }</span>
+    
+    public void doWrite(Writable _writable, ObjectSerializationCache _cache, short _version) {
+<span class="fc" id="L116">        int _numTaggedFields = 0;</span>
+<span class="fc" id="L117">        _writable.writeShort(errorCode);</span>
+<span class="fc" id="L118">        _writable.writeInt(throttleTimeMs);</span>
+<span class="fc" id="L119">        _writable.writeInt(topics.size());</span>
+<span class="fc bfc" id="L120" title="All 2 branches covered.">        for (OffsetDeleteResponseTopic topicsElement : topics) {</span>
+<span class="fc" id="L121">            topicsElement.write(_writable, _cache, _version);</span>
+<span class="fc" id="L122">        }</span>
+<span class="fc" id="L123">        RawTaggedFieldWriter _rawWriter = RawTaggedFieldWriter.forFields(_unknownTaggedFields);</span>
+<span class="fc" id="L124">        _numTaggedFields += _rawWriter.numFields();</span>
+<span class="pc bpc" id="L125" title="1 of 2 branches missed.">        if (_numTaggedFields &gt; 0) {</span>
+<span class="nc" id="L126">            throw new UnsupportedVersionException(&quot;Tagged fields were set, but version &quot; + _version + &quot; of this message does not support them.&quot;);</span>
+        }
+<span class="fc" id="L128">    }</span>
+    
+    @Override
+    public void addSize(MessageSizeAccumulator _size, ObjectSerializationCache _cache, short _version) {
+<span class="fc" id="L132">        int _numTaggedFields = 0;</span>
+<span class="fc" id="L133">        _size.addBytes(2);</span>
+<span class="fc" id="L134">        _size.addBytes(4);</span>
+        {
+<span class="fc" id="L136">            _size.addBytes(4);</span>
+<span class="fc bfc" id="L137" title="All 2 branches covered.">            for (OffsetDeleteResponseTopic topicsElement : topics) {</span>
+<span class="fc" id="L138">                topicsElement.addSize(_size, _cache, _version);</span>
+<span class="fc" id="L139">            }</span>
+        }
+<span class="pc bpc" id="L141" title="1 of 2 branches missed.">        if (_unknownTaggedFields != null) {</span>
+<span class="nc" id="L142">            _numTaggedFields += _unknownTaggedFields.size();</span>
+<span class="nc bnc" id="L143" title="All 2 branches missed.">            for (RawTaggedField _field : _unknownTaggedFields) {</span>
+<span class="nc" id="L144">                _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_field.tag()));</span>
+<span class="nc" id="L145">                _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_field.size()));</span>
+<span class="nc" id="L146">                _size.addBytes(_field.size());</span>
+<span class="nc" id="L147">            }</span>
+        }
+<span class="pc bpc" id="L149" title="1 of 2 branches missed.">        if (_numTaggedFields &gt; 0) {</span>
+<span class="nc" id="L150">            throw new UnsupportedVersionException(&quot;Tagged fields were set, but version &quot; + _version + &quot; of this message does not support them.&quot;);</span>
+        }
+<span class="fc" id="L152">    }</span>
+    
+    @Override
+    public boolean equals(Object obj) {
+<span class="nc bnc" id="L156" title="All 2 branches missed.">        if (!(obj instanceof OffsetDeleteResponseData)) return false;</span>
+<span class="nc" id="L157">        OffsetDeleteResponseData other = (OffsetDeleteResponseData) obj;</span>
+<span class="nc bnc" id="L158" title="All 2 branches missed.">        if (errorCode != other.errorCode) return false;</span>
+<span class="nc bnc" id="L159" title="All 2 branches missed.">        if (throttleTimeMs != other.throttleTimeMs) return false;</span>
+<span class="nc bnc" id="L160" title="All 2 branches missed.">        if (this.topics == null) {</span>
+<span class="nc bnc" id="L161" title="All 2 branches missed.">            if (other.topics != null) return false;</span>
+        } else {
+<span class="nc bnc" id="L163" title="All 2 branches missed.">            if (!this.topics.equals(other.topics)) return false;</span>
+        }
+<span class="nc" id="L165">        return MessageUtil.compareRawTaggedFields(_unknownTaggedFields, other._unknownTaggedFields);</span>
+    }
+    
+    @Override
+    public int hashCode() {
+<span class="nc" id="L170">        int hashCode = 0;</span>
+<span class="nc" id="L171">        hashCode = 31 * hashCode + errorCode;</span>
+<span class="nc" id="L172">        hashCode = 31 * hashCode + throttleTimeMs;</span>
+<span class="nc bnc" id="L173" title="All 2 branches missed.">        hashCode = 31 * hashCode + (topics == null ? 0 : topics.hashCode());</span>
+<span class="nc" id="L174">        return hashCode;</span>
+    }
+    
+    @Override
+    public OffsetDeleteResponseData duplicate() {
+<span class="nc" id="L179">        OffsetDeleteResponseData _duplicate = new OffsetDeleteResponseData();</span>
+<span class="nc" id="L180">        _duplicate.errorCode = errorCode;</span>
+<span class="nc" id="L181">        _duplicate.throttleTimeMs = throttleTimeMs;</span>
+<span class="nc" id="L182">        OffsetDeleteResponseTopicCollection newTopics = new OffsetDeleteResponseTopicCollection(topics.size());</span>
+<span class="nc bnc" id="L183" title="All 2 branches missed.">        for (OffsetDeleteResponseTopic _element : topics) {</span>
+<span class="nc" id="L184">            newTopics.add(_element.duplicate());</span>
+<span class="nc" id="L185">        }</span>
+<span class="nc" id="L186">        _duplicate.topics = newTopics;</span>
+<span class="nc" id="L187">        return _duplicate;</span>
+    }
+    
+    @Override
+    public String toString() {
+<span class="fc" id="L192">        return &quot;OffsetDeleteResponseData(&quot;</span>
+            + &quot;errorCode=&quot; + errorCode
+            + &quot;, throttleTimeMs=&quot; + throttleTimeMs
+<span class="fc" id="L195">            + &quot;, topics=&quot; + MessageUtil.deepToString(topics.iterator())</span>
+            + &quot;)&quot;;
+    }
+    
+    public short errorCode() {
+<span class="fc" id="L200">        return this.errorCode;</span>
+    }
+    
+    public int throttleTimeMs() {
+<span class="nc" id="L204">        return this.throttleTimeMs;</span>
+    }
+    
+    public OffsetDeleteResponseTopicCollection topics() {
+<span class="fc" id="L208">        return this.topics;</span>
+    }
+    
+    @Override
+    public List&lt;RawTaggedField&gt; unknownTaggedFields() {
+<span class="nc bnc" id="L213" title="All 2 branches missed.">        if (_unknownTaggedFields == null) {</span>
+<span class="nc" id="L214">            _unknownTaggedFields = new ArrayList&lt;&gt;(0);</span>
+        }
+<span class="nc" id="L216">        return _unknownTaggedFields;</span>
+    }
+    
+    public OffsetDeleteResponseData setErrorCode(short v) {
+<span class="fc" id="L220">        this.errorCode = v;</span>
+<span class="fc" id="L221">        return this;</span>
+    }
+    
+    public OffsetDeleteResponseData setThrottleTimeMs(int v) {
+<span class="fc" id="L225">        this.throttleTimeMs = v;</span>
+<span class="fc" id="L226">        return this;</span>
+    }
+    
+    public OffsetDeleteResponseData setTopics(OffsetDeleteResponseTopicCollection v) {
+<span class="fc" id="L230">        this.topics = v;</span>
+<span class="fc" id="L231">        return this;</span>
+    }
+    
+    public static class OffsetDeleteResponseTopic implements Message, ImplicitLinkedHashMultiCollection.Element {
+        String name;
+        OffsetDeleteResponsePartitionCollection partitions;
+        private List&lt;RawTaggedField&gt; _unknownTaggedFields;
+        private int next;
+        private int prev;
+        
+<span class="fc" id="L241">        public static final Schema SCHEMA_0 =</span>
+            new Schema(
+                new Field(&quot;name&quot;, Type.STRING, &quot;The topic name.&quot;),
+                new Field(&quot;partitions&quot;, new ArrayOf(OffsetDeleteResponsePartition.SCHEMA_0), &quot;The responses for each partition in the topic.&quot;)
+            );
+        
+<span class="fc" id="L247">        public static final Schema[] SCHEMAS = new Schema[] {</span>
+            SCHEMA_0
+        };
+        
+        public static final short LOWEST_SUPPORTED_VERSION = 0;
+        public static final short HIGHEST_SUPPORTED_VERSION = 0;
+        
+<span class="fc" id="L254">        public OffsetDeleteResponseTopic(Readable _readable, short _version) {</span>
+<span class="fc" id="L255">            read(_readable, _version);</span>
+<span class="fc" id="L256">            this.prev = ImplicitLinkedHashCollection.INVALID_INDEX;</span>
+<span class="fc" id="L257">            this.next = ImplicitLinkedHashCollection.INVALID_INDEX;</span>
+<span class="fc" id="L258">        }</span>
+        
+<span class="fc" id="L260">        public OffsetDeleteResponseTopic() {</span>
+<span class="fc" id="L261">            this.name = &quot;&quot;;</span>
+<span class="fc" id="L262">            this.partitions = new OffsetDeleteResponsePartitionCollection(0);</span>
+<span class="fc" id="L263">            this.prev = ImplicitLinkedHashCollection.INVALID_INDEX;</span>
+<span class="fc" id="L264">            this.next = ImplicitLinkedHashCollection.INVALID_INDEX;</span>
+<span class="fc" id="L265">        }</span>
+        
+        
+        @Override
+        public short lowestSupportedVersion() {
+<span class="nc" id="L270">            return 0;</span>
+        }
+        
+        @Override
+        public short highestSupportedVersion() {
+<span class="nc" id="L275">            return 0;</span>
+        }
+        
+        @Override
+        public void read(Readable _readable, short _version) {
+<span class="pc bpc" id="L280" title="1 of 2 branches missed.">            if (_version &gt; 0) {</span>
+<span class="nc" id="L281">                throw new UnsupportedVersionException(&quot;Can't read version &quot; + _version + &quot; of OffsetDeleteResponseTopic&quot;);</span>
+            }
+            {
+                int length;
+<span class="fc" id="L285">                length = _readable.readShort();</span>
+<span class="pc bpc" id="L286" title="1 of 2 branches missed.">                if (length &lt; 0) {</span>
+<span class="nc" id="L287">                    throw new RuntimeException(&quot;non-nullable field name was serialized as null&quot;);</span>
+<span class="pc bpc" id="L288" title="1 of 2 branches missed.">                } else if (length &gt; 0x7fff) {</span>
+<span class="nc" id="L289">                    throw new RuntimeException(&quot;string field name had invalid length &quot; + length);</span>
+                } else {
+<span class="fc" id="L291">                    this.name = _readable.readString(length);</span>
+                }
+            }
+            {
+                int arrayLength;
+<span class="fc" id="L296">                arrayLength = _readable.readInt();</span>
+<span class="pc bpc" id="L297" title="1 of 2 branches missed.">                if (arrayLength &lt; 0) {</span>
+<span class="nc" id="L298">                    throw new RuntimeException(&quot;non-nullable field partitions was serialized as null&quot;);</span>
+                } else {
+<span class="fc" id="L300">                    OffsetDeleteResponsePartitionCollection newCollection = new OffsetDeleteResponsePartitionCollection(arrayLength);</span>
+<span class="fc bfc" id="L301" title="All 2 branches covered.">                    for (int i = 0; i &lt; arrayLength; i++) {</span>
+<span class="fc" id="L302">                        newCollection.add(new OffsetDeleteResponsePartition(_readable, _version));</span>
+                    }
+<span class="fc" id="L304">                    this.partitions = newCollection;</span>
+                }
+            }
+<span class="fc" id="L307">            this._unknownTaggedFields = null;</span>
+<span class="fc" id="L308">        }</span>
+        
+        @Override
+        public void write(Writable _writable, ObjectSerializationCache _cache, short _version) {
+<span class="fc" id="L312">            doWrite(_writable, _cache, _version);</span>
+<span class="fc" id="L313">        }</span>
+        
+        public void doWrite(Writable _writable, ObjectSerializationCache _cache, short _version) {
+<span class="fc" id="L316">            int _numTaggedFields = 0;</span>
+            {
+<span class="fc" id="L318">                byte[] _stringBytes = _cache.getSerializedValue(name);</span>
+<span class="fc" id="L319">                _writable.writeShort((short) _stringBytes.length);</span>
+<span class="fc" id="L320">                _writable.writeByteArray(_stringBytes);</span>
+            }
+<span class="fc" id="L322">            _writable.writeInt(partitions.size());</span>
+<span class="fc bfc" id="L323" title="All 2 branches covered.">            for (OffsetDeleteResponsePartition partitionsElement : partitions) {</span>
+<span class="fc" id="L324">                partitionsElement.write(_writable, _cache, _version);</span>
+<span class="fc" id="L325">            }</span>
+<span class="fc" id="L326">            RawTaggedFieldWriter _rawWriter = RawTaggedFieldWriter.forFields(_unknownTaggedFields);</span>
+<span class="fc" id="L327">            _numTaggedFields += _rawWriter.numFields();</span>
+<span class="pc bpc" id="L328" title="1 of 2 branches missed.">            if (_numTaggedFields &gt; 0) {</span>
+<span class="nc" id="L329">                throw new UnsupportedVersionException(&quot;Tagged fields were set, but version &quot; + _version + &quot; of this message does not support them.&quot;);</span>
+            }
+<span class="fc" id="L331">        }</span>
+        
+        @Override
+        public void addSize(MessageSizeAccumulator _size, ObjectSerializationCache _cache, short _version) {
+<span class="fc" id="L335">            int _numTaggedFields = 0;</span>
+<span class="pc bpc" id="L336" title="1 of 2 branches missed.">            if (_version &gt; 0) {</span>
+<span class="nc" id="L337">                throw new UnsupportedVersionException(&quot;Can't size version &quot; + _version + &quot; of OffsetDeleteResponseTopic&quot;);</span>
+            }
+            {
+<span class="fc" id="L340">                byte[] _stringBytes = name.getBytes(StandardCharsets.UTF_8);</span>
+<span class="pc bpc" id="L341" title="1 of 2 branches missed.">                if (_stringBytes.length &gt; 0x7fff) {</span>
+<span class="nc" id="L342">                    throw new RuntimeException(&quot;'name' field is too long to be serialized&quot;);</span>
+                }
+<span class="fc" id="L344">                _cache.cacheSerializedValue(name, _stringBytes);</span>
+<span class="fc" id="L345">                _size.addBytes(_stringBytes.length + 2);</span>
+            }
+            {
+<span class="fc" id="L348">                _size.addBytes(4);</span>
+<span class="fc bfc" id="L349" title="All 2 branches covered.">                for (OffsetDeleteResponsePartition partitionsElement : partitions) {</span>
+<span class="fc" id="L350">                    partitionsElement.addSize(_size, _cache, _version);</span>
+<span class="fc" id="L351">                }</span>
+            }
+<span class="pc bpc" id="L353" title="1 of 2 branches missed.">            if (_unknownTaggedFields != null) {</span>
+<span class="nc" id="L354">                _numTaggedFields += _unknownTaggedFields.size();</span>
+<span class="nc bnc" id="L355" title="All 2 branches missed.">                for (RawTaggedField _field : _unknownTaggedFields) {</span>
+<span class="nc" id="L356">                    _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_field.tag()));</span>
+<span class="nc" id="L357">                    _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_field.size()));</span>
+<span class="nc" id="L358">                    _size.addBytes(_field.size());</span>
+<span class="nc" id="L359">                }</span>
+            }
+<span class="pc bpc" id="L361" title="1 of 2 branches missed.">            if (_numTaggedFields &gt; 0) {</span>
+<span class="nc" id="L362">                throw new UnsupportedVersionException(&quot;Tagged fields were set, but version &quot; + _version + &quot; of this message does not support them.&quot;);</span>
+            }
+<span class="fc" id="L364">        }</span>
+        
+        @Override
+        public boolean elementKeysAreEqual(Object obj) {
+<span class="nc bnc" id="L368" title="All 2 branches missed.">            if (!(obj instanceof OffsetDeleteResponseTopic)) return false;</span>
+<span class="nc" id="L369">            OffsetDeleteResponseTopic other = (OffsetDeleteResponseTopic) obj;</span>
+<span class="nc bnc" id="L370" title="All 2 branches missed.">            if (this.name == null) {</span>
+<span class="nc bnc" id="L371" title="All 2 branches missed.">                if (other.name != null) return false;</span>
+            } else {
+<span class="nc bnc" id="L373" title="All 2 branches missed.">                if (!this.name.equals(other.name)) return false;</span>
+            }
+<span class="nc" id="L375">            return true;</span>
+        }
+        
+        @Override
+        public boolean equals(Object obj) {
+<span class="nc bnc" id="L380" title="All 2 branches missed.">            if (!(obj instanceof OffsetDeleteResponseTopic)) return false;</span>
+<span class="nc" id="L381">            OffsetDeleteResponseTopic other = (OffsetDeleteResponseTopic) obj;</span>
+<span class="nc bnc" id="L382" title="All 2 branches missed.">            if (this.name == null) {</span>
+<span class="nc bnc" id="L383" title="All 2 branches missed.">                if (other.name != null) return false;</span>
+            } else {
+<span class="nc bnc" id="L385" title="All 2 branches missed.">                if (!this.name.equals(other.name)) return false;</span>
+            }
+<span class="nc bnc" id="L387" title="All 2 branches missed.">            if (this.partitions == null) {</span>
+<span class="nc bnc" id="L388" title="All 2 branches missed.">                if (other.partitions != null) return false;</span>
+            } else {
+<span class="nc bnc" id="L390" title="All 2 branches missed.">                if (!this.partitions.equals(other.partitions)) return false;</span>
+            }
+<span class="nc" id="L392">            return MessageUtil.compareRawTaggedFields(_unknownTaggedFields, other._unknownTaggedFields);</span>
+        }
+        
+        @Override
+        public int hashCode() {
+<span class="fc" id="L397">            int hashCode = 0;</span>
+<span class="pc bpc" id="L398" title="1 of 2 branches missed.">            hashCode = 31 * hashCode + (name == null ? 0 : name.hashCode());</span>
+<span class="fc" id="L399">            return hashCode;</span>
+        }
+        
+        @Override
+        public OffsetDeleteResponseTopic duplicate() {
+<span class="nc" id="L404">            OffsetDeleteResponseTopic _duplicate = new OffsetDeleteResponseTopic();</span>
+<span class="nc" id="L405">            _duplicate.name = name;</span>
+<span class="nc" id="L406">            OffsetDeleteResponsePartitionCollection newPartitions = new OffsetDeleteResponsePartitionCollection(partitions.size());</span>
+<span class="nc bnc" id="L407" title="All 2 branches missed.">            for (OffsetDeleteResponsePartition _element : partitions) {</span>
+<span class="nc" id="L408">                newPartitions.add(_element.duplicate());</span>
+<span class="nc" id="L409">            }</span>
+<span class="nc" id="L410">            _duplicate.partitions = newPartitions;</span>
+<span class="nc" id="L411">            return _duplicate;</span>
+        }
+        
+        @Override
+        public String toString() {
+<span class="fc" id="L416">            return &quot;OffsetDeleteResponseTopic(&quot;</span>
+<span class="pc bpc" id="L417" title="1 of 2 branches missed.">                + &quot;name=&quot; + ((name == null) ? &quot;null&quot; : &quot;'&quot; + name.toString() + &quot;'&quot;)</span>
+<span class="fc" id="L418">                + &quot;, partitions=&quot; + MessageUtil.deepToString(partitions.iterator())</span>
+                + &quot;)&quot;;
+        }
+        
+        public String name() {
+<span class="fc" id="L423">            return this.name;</span>
+        }
+        
+        public OffsetDeleteResponsePartitionCollection partitions() {
+<span class="fc" id="L427">            return this.partitions;</span>
+        }
+        
+        @Override
+        public int next() {
+<span class="fc" id="L432">            return this.next;</span>
+        }
+        
+        @Override
+        public int prev() {
+<span class="fc" id="L437">            return this.prev;</span>
+        }
+        
+        @Override
+        public List&lt;RawTaggedField&gt; unknownTaggedFields() {
+<span class="nc bnc" id="L442" title="All 2 branches missed.">            if (_unknownTaggedFields == null) {</span>
+<span class="nc" id="L443">                _unknownTaggedFields = new ArrayList&lt;&gt;(0);</span>
+            }
+<span class="nc" id="L445">            return _unknownTaggedFields;</span>
+        }
+        
+        public OffsetDeleteResponseTopic setName(String v) {
+<span class="fc" id="L449">            this.name = v;</span>
+<span class="fc" id="L450">            return this;</span>
+        }
+        
+        public OffsetDeleteResponseTopic setPartitions(OffsetDeleteResponsePartitionCollection v) {
+<span class="fc" id="L454">            this.partitions = v;</span>
+<span class="fc" id="L455">            return this;</span>
+        }
+        
+        @Override
+        public void setNext(int v) {
+<span class="fc" id="L460">            this.next = v;</span>
+<span class="fc" id="L461">        }</span>
+        
+        @Override
+        public void setPrev(int v) {
+<span class="fc" id="L465">            this.prev = v;</span>
+<span class="fc" id="L466">        }</span>
+    }
+    
+    public static class OffsetDeleteResponsePartition implements Message, ImplicitLinkedHashMultiCollection.Element {
+        int partitionIndex;
+        short errorCode;
+        private List&lt;RawTaggedField&gt; _unknownTaggedFields;
+        private int next;
+        private int prev;
+        
+<span class="fc" id="L476">        public static final Schema SCHEMA_0 =</span>
+            new Schema(
+                new Field(&quot;partition_index&quot;, Type.INT32, &quot;The partition index.&quot;),
+                new Field(&quot;error_code&quot;, Type.INT16, &quot;The error code, or 0 if there was no error.&quot;)
+            );
+        
+<span class="fc" id="L482">        public static final Schema[] SCHEMAS = new Schema[] {</span>
+            SCHEMA_0
+        };
+        
+        public static final short LOWEST_SUPPORTED_VERSION = 0;
+        public static final short HIGHEST_SUPPORTED_VERSION = 0;
+        
+<span class="fc" id="L489">        public OffsetDeleteResponsePartition(Readable _readable, short _version) {</span>
+<span class="fc" id="L490">            read(_readable, _version);</span>
+<span class="fc" id="L491">            this.prev = ImplicitLinkedHashCollection.INVALID_INDEX;</span>
+<span class="fc" id="L492">            this.next = ImplicitLinkedHashCollection.INVALID_INDEX;</span>
+<span class="fc" id="L493">        }</span>
+        
+<span class="fc" id="L495">        public OffsetDeleteResponsePartition() {</span>
+<span class="fc" id="L496">            this.partitionIndex = 0;</span>
+<span class="fc" id="L497">            this.errorCode = (short) 0;</span>
+<span class="fc" id="L498">            this.prev = ImplicitLinkedHashCollection.INVALID_INDEX;</span>
+<span class="fc" id="L499">            this.next = ImplicitLinkedHashCollection.INVALID_INDEX;</span>
+<span class="fc" id="L500">        }</span>
+        
+        
+        @Override
+        public short lowestSupportedVersion() {
+<span class="nc" id="L505">            return 0;</span>
+        }
+        
+        @Override
+        public short highestSupportedVersion() {
+<span class="nc" id="L510">            return 0;</span>
+        }
+        
+        @Override
+        public void read(Readable _readable, short _version) {
+<span class="pc bpc" id="L515" title="1 of 2 branches missed.">            if (_version &gt; 0) {</span>
+<span class="nc" id="L516">                throw new UnsupportedVersionException(&quot;Can't read version &quot; + _version + &quot; of OffsetDeleteResponsePartition&quot;);</span>
+            }
+<span class="fc" id="L518">            this.partitionIndex = _readable.readInt();</span>
+<span class="fc" id="L519">            this.errorCode = _readable.readShort();</span>
+<span class="fc" id="L520">            this._unknownTaggedFields = null;</span>
+<span class="fc" id="L521">        }</span>
+        
+        @Override
+        public void write(Writable _writable, ObjectSerializationCache _cache, short _version) {
+<span class="fc" id="L525">            doWrite(_writable, _cache, _version);</span>
+<span class="fc" id="L526">        }</span>
+        
+        public void doWrite(Writable _writable, ObjectSerializationCache _cache, short _version) {
+<span class="fc" id="L529">            int _numTaggedFields = 0;</span>
+<span class="fc" id="L530">            _writable.writeInt(partitionIndex);</span>
+<span class="fc" id="L531">            _writable.writeShort(errorCode);</span>
+<span class="fc" id="L532">            RawTaggedFieldWriter _rawWriter = RawTaggedFieldWriter.forFields(_unknownTaggedFields);</span>
+<span class="fc" id="L533">            _numTaggedFields += _rawWriter.numFields();</span>
+<span class="pc bpc" id="L534" title="1 of 2 branches missed.">            if (_numTaggedFields &gt; 0) {</span>
+<span class="nc" id="L535">                throw new UnsupportedVersionException(&quot;Tagged fields were set, but version &quot; + _version + &quot; of this message does not support them.&quot;);</span>
+            }
+<span class="fc" id="L537">        }</span>
+        
+        @Override
+        public void addSize(MessageSizeAccumulator _size, ObjectSerializationCache _cache, short _version) {
+<span class="fc" id="L541">            int _numTaggedFields = 0;</span>
+<span class="pc bpc" id="L542" title="1 of 2 branches missed.">            if (_version &gt; 0) {</span>
+<span class="nc" id="L543">                throw new UnsupportedVersionException(&quot;Can't size version &quot; + _version + &quot; of OffsetDeleteResponsePartition&quot;);</span>
+            }
+<span class="fc" id="L545">            _size.addBytes(4);</span>
+<span class="fc" id="L546">            _size.addBytes(2);</span>
+<span class="pc bpc" id="L547" title="1 of 2 branches missed.">            if (_unknownTaggedFields != null) {</span>
+<span class="nc" id="L548">                _numTaggedFields += _unknownTaggedFields.size();</span>
+<span class="nc bnc" id="L549" title="All 2 branches missed.">                for (RawTaggedField _field : _unknownTaggedFields) {</span>
+<span class="nc" id="L550">                    _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_field.tag()));</span>
+<span class="nc" id="L551">                    _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_field.size()));</span>
+<span class="nc" id="L552">                    _size.addBytes(_field.size());</span>
+<span class="nc" id="L553">                }</span>
+            }
+<span class="pc bpc" id="L555" title="1 of 2 branches missed.">            if (_numTaggedFields &gt; 0) {</span>
+<span class="nc" id="L556">                throw new UnsupportedVersionException(&quot;Tagged fields were set, but version &quot; + _version + &quot; of this message does not support them.&quot;);</span>
+            }
+<span class="fc" id="L558">        }</span>
+        
+        @Override
+        public boolean elementKeysAreEqual(Object obj) {
+<span class="nc bnc" id="L562" title="All 2 branches missed.">            if (!(obj instanceof OffsetDeleteResponsePartition)) return false;</span>
+<span class="nc" id="L563">            OffsetDeleteResponsePartition other = (OffsetDeleteResponsePartition) obj;</span>
+<span class="nc bnc" id="L564" title="All 2 branches missed.">            if (partitionIndex != other.partitionIndex) return false;</span>
+<span class="nc" id="L565">            return true;</span>
+        }
+        
+        @Override
+        public boolean equals(Object obj) {
+<span class="nc bnc" id="L570" title="All 2 branches missed.">            if (!(obj instanceof OffsetDeleteResponsePartition)) return false;</span>
+<span class="nc" id="L571">            OffsetDeleteResponsePartition other = (OffsetDeleteResponsePartition) obj;</span>
+<span class="nc bnc" id="L572" title="All 2 branches missed.">            if (partitionIndex != other.partitionIndex) return false;</span>
+<span class="nc bnc" id="L573" title="All 2 branches missed.">            if (errorCode != other.errorCode) return false;</span>
+<span class="nc" id="L574">            return MessageUtil.compareRawTaggedFields(_unknownTaggedFields, other._unknownTaggedFields);</span>
+        }
+        
+        @Override
+        public int hashCode() {
+<span class="fc" id="L579">            int hashCode = 0;</span>
+<span class="fc" id="L580">            hashCode = 31 * hashCode + partitionIndex;</span>
+<span class="fc" id="L581">            return hashCode;</span>
+        }
+        
+        @Override
+        public OffsetDeleteResponsePartition duplicate() {
+<span class="nc" id="L586">            OffsetDeleteResponsePartition _duplicate = new OffsetDeleteResponsePartition();</span>
+<span class="nc" id="L587">            _duplicate.partitionIndex = partitionIndex;</span>
+<span class="nc" id="L588">            _duplicate.errorCode = errorCode;</span>
+<span class="nc" id="L589">            return _duplicate;</span>
+        }
+        
+        @Override
+        public String toString() {
+<span class="fc" id="L594">            return &quot;OffsetDeleteResponsePartition(&quot;</span>
+                + &quot;partitionIndex=&quot; + partitionIndex
+                + &quot;, errorCode=&quot; + errorCode
+                + &quot;)&quot;;
+        }
+        
+        public int partitionIndex() {
+<span class="fc" id="L601">            return this.partitionIndex;</span>
+        }
+        
+        public short errorCode() {
+<span class="fc" id="L605">            return this.errorCode;</span>
+        }
+        
+        @Override
+        public int next() {
+<span class="fc" id="L610">            return this.next;</span>
+        }
+        
+        @Override
+        public int prev() {
+<span class="fc" id="L615">            return this.prev;</span>
+        }
+        
+        @Override
+        public List&lt;RawTaggedField&gt; unknownTaggedFields() {
+<span class="nc bnc" id="L620" title="All 2 branches missed.">            if (_unknownTaggedFields == null) {</span>
+<span class="nc" id="L621">                _unknownTaggedFields = new ArrayList&lt;&gt;(0);</span>
+            }
+<span class="nc" id="L623">            return _unknownTaggedFields;</span>
+        }
+        
+        public OffsetDeleteResponsePartition setPartitionIndex(int v) {
+<span class="fc" id="L627">            this.partitionIndex = v;</span>
+<span class="fc" id="L628">            return this;</span>
+        }
+        
+        public OffsetDeleteResponsePartition setErrorCode(short v) {
+<span class="fc" id="L632">            this.errorCode = v;</span>
+<span class="fc" id="L633">            return this;</span>
+        }
+        
+        @Override
+        public void setNext(int v) {
+<span class="fc" id="L638">            this.next = v;</span>
+<span class="fc" id="L639">        }</span>
+        
+        @Override
+        public void setPrev(int v) {
+<span class="fc" id="L643">            this.prev = v;</span>
+<span class="fc" id="L644">        }</span>
+    }
+    
+    public static class OffsetDeleteResponsePartitionCollection extends ImplicitLinkedHashMultiCollection&lt;OffsetDeleteResponsePartition&gt; {
+        public OffsetDeleteResponsePartitionCollection() {
+<span class="fc" id="L649">            super();</span>
+<span class="fc" id="L650">        }</span>
+        
+        public OffsetDeleteResponsePartitionCollection(int expectedNumElements) {
+<span class="fc" id="L653">            super(expectedNumElements);</span>
+<span class="fc" id="L654">        }</span>
+        
+        public OffsetDeleteResponsePartitionCollection(Iterator&lt;OffsetDeleteResponsePartition&gt; iterator) {
+<span class="fc" id="L657">            super(iterator);</span>
+<span class="fc" id="L658">        }</span>
+        
+        public OffsetDeleteResponsePartition find(int partitionIndex) {
+<span class="nc" id="L661">            OffsetDeleteResponsePartition _key = new OffsetDeleteResponsePartition();</span>
+<span class="nc" id="L662">            _key.setPartitionIndex(partitionIndex);</span>
+<span class="nc" id="L663">            return find(_key);</span>
+        }
+        
+        public List&lt;OffsetDeleteResponsePartition&gt; findAll(int partitionIndex) {
+<span class="nc" id="L667">            OffsetDeleteResponsePartition _key = new OffsetDeleteResponsePartition();</span>
+<span class="nc" id="L668">            _key.setPartitionIndex(partitionIndex);</span>
+<span class="nc" id="L669">            return findAll(_key);</span>
+        }
+        
+        public OffsetDeleteResponsePartitionCollection duplicate() {
+<span class="nc" id="L673">            OffsetDeleteResponsePartitionCollection _duplicate = new OffsetDeleteResponsePartitionCollection(size());</span>
+<span class="nc bnc" id="L674" title="All 2 branches missed.">            for (OffsetDeleteResponsePartition _element : this) {</span>
+<span class="nc" id="L675">                _duplicate.add(_element.duplicate());</span>
+<span class="nc" id="L676">            }</span>
+<span class="nc" id="L677">            return _duplicate;</span>
+        }
+    }
+    
+    public static class OffsetDeleteResponseTopicCollection extends ImplicitLinkedHashMultiCollection&lt;OffsetDeleteResponseTopic&gt; {
+        public OffsetDeleteResponseTopicCollection() {
+<span class="fc" id="L683">            super();</span>
+<span class="fc" id="L684">        }</span>
+        
+        public OffsetDeleteResponseTopicCollection(int expectedNumElements) {
+<span class="fc" id="L687">            super(expectedNumElements);</span>
+<span class="fc" id="L688">        }</span>
+        
+        public OffsetDeleteResponseTopicCollection(Iterator&lt;OffsetDeleteResponseTopic&gt; iterator) {
+<span class="fc" id="L691">            super(iterator);</span>
+<span class="fc" id="L692">        }</span>
+        
+        public OffsetDeleteResponseTopic find(String name) {
+<span class="nc" id="L695">            OffsetDeleteResponseTopic _key = new OffsetDeleteResponseTopic();</span>
+<span class="nc" id="L696">            _key.setName(name);</span>
+<span class="nc" id="L697">            return find(_key);</span>
+        }
+        
+        public List&lt;OffsetDeleteResponseTopic&gt; findAll(String name) {
+<span class="nc" id="L701">            OffsetDeleteResponseTopic _key = new OffsetDeleteResponseTopic();</span>
+<span class="nc" id="L702">            _key.setName(name);</span>
+<span class="nc" id="L703">            return findAll(_key);</span>
+        }
+        
+        public OffsetDeleteResponseTopicCollection duplicate() {
+<span class="nc" id="L707">            OffsetDeleteResponseTopicCollection _duplicate = new OffsetDeleteResponseTopicCollection(size());</span>
+<span class="nc bnc" id="L708" title="All 2 branches missed.">            for (OffsetDeleteResponseTopic _element : this) {</span>
+<span class="nc" id="L709">                _duplicate.add(_element.duplicate());</span>
+<span class="nc" id="L710">            }</span>
+<span class="nc" id="L711">            return _duplicate;</span>
+        }
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

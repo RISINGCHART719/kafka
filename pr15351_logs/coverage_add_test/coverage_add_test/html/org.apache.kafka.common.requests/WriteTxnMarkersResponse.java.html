@@ -1,0 +1,127 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>WriteTxnMarkersResponse.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common.requests</a> &gt; <span class="el_source">WriteTxnMarkersResponse.java</span></div><h1>WriteTxnMarkersResponse.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.common.requests;
+
+import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.message.WriteTxnMarkersResponseData;
+import org.apache.kafka.common.message.WriteTxnMarkersResponseData.WritableTxnMarkerPartitionResult;
+import org.apache.kafka.common.message.WriteTxnMarkersResponseData.WritableTxnMarkerResult;
+import org.apache.kafka.common.message.WriteTxnMarkersResponseData.WritableTxnMarkerTopicResult;
+import org.apache.kafka.common.protocol.ApiKeys;
+import org.apache.kafka.common.protocol.ByteBufferAccessor;
+import org.apache.kafka.common.protocol.Errors;
+
+import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * Possible error codes:
+ *
+ *   - {@link Errors#CORRUPT_MESSAGE}
+ *   - {@link Errors#INVALID_PRODUCER_EPOCH}
+ *   - {@link Errors#UNKNOWN_TOPIC_OR_PARTITION}
+ *   - {@link Errors#NOT_LEADER_OR_FOLLOWER}
+ *   - {@link Errors#MESSAGE_TOO_LARGE}
+ *   - {@link Errors#RECORD_LIST_TOO_LARGE}
+ *   - {@link Errors#NOT_ENOUGH_REPLICAS}
+ *   - {@link Errors#NOT_ENOUGH_REPLICAS_AFTER_APPEND}
+ *   - {@link Errors#INVALID_REQUIRED_ACKS}
+ *   - {@link Errors#TRANSACTION_COORDINATOR_FENCED}
+ *   - {@link Errors#REQUEST_TIMED_OUT}
+ *   - {@link Errors#CLUSTER_AUTHORIZATION_FAILED}
+ */
+public class WriteTxnMarkersResponse extends AbstractResponse {
+
+    private final WriteTxnMarkersResponseData data;
+
+    public WriteTxnMarkersResponse(Map&lt;Long, Map&lt;TopicPartition, Errors&gt;&gt; errors) {
+<span class="fc" id="L55">        super(ApiKeys.WRITE_TXN_MARKERS);</span>
+<span class="fc" id="L56">        List&lt;WritableTxnMarkerResult&gt; markers = new ArrayList&lt;&gt;();</span>
+<span class="fc bfc" id="L57" title="All 2 branches covered.">        for (Map.Entry&lt;Long, Map&lt;TopicPartition, Errors&gt;&gt; markerEntry : errors.entrySet()) {</span>
+<span class="fc" id="L58">            Map&lt;String, WritableTxnMarkerTopicResult&gt; responseTopicDataMap = new HashMap&lt;&gt;();</span>
+<span class="fc bfc" id="L59" title="All 2 branches covered.">            for (Map.Entry&lt;TopicPartition, Errors&gt; topicEntry : markerEntry.getValue().entrySet()) {</span>
+<span class="fc" id="L60">                TopicPartition topicPartition = topicEntry.getKey();</span>
+<span class="fc" id="L61">                String topicName = topicPartition.topic();</span>
+
+<span class="fc" id="L63">                WritableTxnMarkerTopicResult topic =</span>
+<span class="fc" id="L64">                    responseTopicDataMap.getOrDefault(topicName, new WritableTxnMarkerTopicResult().setName(topicName));</span>
+<span class="fc" id="L65">                topic.partitions().add(new WritableTxnMarkerPartitionResult()</span>
+<span class="fc" id="L66">                                           .setErrorCode(topicEntry.getValue().code())</span>
+<span class="fc" id="L67">                                           .setPartitionIndex(topicPartition.partition())</span>
+                );
+<span class="fc" id="L69">                responseTopicDataMap.put(topicName, topic);</span>
+<span class="fc" id="L70">            }</span>
+
+<span class="fc" id="L72">            markers.add(new WritableTxnMarkerResult()</span>
+<span class="fc" id="L73">                            .setProducerId(markerEntry.getKey())</span>
+<span class="fc" id="L74">                            .setTopics(new ArrayList&lt;&gt;(responseTopicDataMap.values()))</span>
+            );
+<span class="fc" id="L76">        }</span>
+<span class="fc" id="L77">        this.data = new WriteTxnMarkersResponseData()</span>
+<span class="fc" id="L78">                        .setMarkers(markers);</span>
+<span class="fc" id="L79">    }</span>
+
+    public WriteTxnMarkersResponse(WriteTxnMarkersResponseData data) {
+<span class="fc" id="L82">        super(ApiKeys.WRITE_TXN_MARKERS);</span>
+<span class="fc" id="L83">        this.data = data;</span>
+<span class="fc" id="L84">    }</span>
+
+    @Override
+    public WriteTxnMarkersResponseData data() {
+<span class="fc" id="L88">        return data;</span>
+    }
+
+    public Map&lt;Long, Map&lt;TopicPartition, Errors&gt;&gt; errorsByProducerId() {
+<span class="fc" id="L92">        Map&lt;Long, Map&lt;TopicPartition, Errors&gt;&gt; errors = new HashMap&lt;&gt;();</span>
+<span class="fc bfc" id="L93" title="All 2 branches covered.">        for (WritableTxnMarkerResult marker : data.markers()) {</span>
+<span class="fc" id="L94">            Map&lt;TopicPartition, Errors&gt; topicPartitionErrorsMap = new HashMap&lt;&gt;();</span>
+<span class="fc bfc" id="L95" title="All 2 branches covered.">            for (WritableTxnMarkerTopicResult topic : marker.topics()) {</span>
+<span class="fc bfc" id="L96" title="All 2 branches covered.">                for (WritableTxnMarkerPartitionResult partitionResult : topic.partitions()) {</span>
+<span class="fc" id="L97">                    topicPartitionErrorsMap.put(new TopicPartition(topic.name(), partitionResult.partitionIndex()),</span>
+<span class="fc" id="L98">                            Errors.forCode(partitionResult.errorCode()));</span>
+<span class="fc" id="L99">                }</span>
+<span class="fc" id="L100">            }</span>
+<span class="fc" id="L101">            errors.put(marker.producerId(), topicPartitionErrorsMap);</span>
+<span class="fc" id="L102">        }</span>
+<span class="fc" id="L103">        return errors;</span>
+    }
+
+    @Override
+    public int throttleTimeMs() {
+<span class="fc" id="L108">        return DEFAULT_THROTTLE_TIME;</span>
+    }
+
+    @Override
+    public Map&lt;Errors, Integer&gt; errorCounts() {
+<span class="fc" id="L113">        Map&lt;Errors, Integer&gt; errorCounts = new HashMap&lt;&gt;();</span>
+<span class="fc bfc" id="L114" title="All 2 branches covered.">        for (WritableTxnMarkerResult marker : data.markers()) {</span>
+<span class="fc bfc" id="L115" title="All 2 branches covered.">            for (WritableTxnMarkerTopicResult topic : marker.topics()) {</span>
+<span class="fc bfc" id="L116" title="All 2 branches covered.">                for (WritableTxnMarkerPartitionResult partitionResult : topic.partitions())</span>
+<span class="fc" id="L117">                    updateErrorCounts(errorCounts, Errors.forCode(partitionResult.errorCode()));</span>
+<span class="fc" id="L118">            }</span>
+<span class="fc" id="L119">        }</span>
+<span class="fc" id="L120">        return errorCounts;</span>
+    }
+
+    public static WriteTxnMarkersResponse parse(ByteBuffer buffer, short version) {
+<span class="fc" id="L124">        return new WriteTxnMarkersResponse(new WriteTxnMarkersResponseData(new ByteBufferAccessor(buffer), version));</span>
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

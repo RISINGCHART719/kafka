@@ -1,0 +1,184 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>PartitionLeaderStrategy.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.clients.admin.internals</a> &gt; <span class="el_source">PartitionLeaderStrategy.java</span></div><h1>PartitionLeaderStrategy.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.clients.admin.internals;
+
+import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.errors.InvalidTopicException;
+import org.apache.kafka.common.errors.TopicAuthorizationException;
+import org.apache.kafka.common.message.MetadataRequestData;
+import org.apache.kafka.common.message.MetadataResponseData;
+import org.apache.kafka.common.protocol.Errors;
+import org.apache.kafka.common.requests.AbstractResponse;
+import org.apache.kafka.common.requests.MetadataRequest;
+import org.apache.kafka.common.requests.MetadataResponse;
+import org.apache.kafka.common.utils.LogContext;
+import org.slf4j.Logger;
+
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.Set;
+import java.util.function.Function;
+
+/**
+ * Base driver implementation for APIs which target partition leaders.
+ */
+public class PartitionLeaderStrategy implements AdminApiLookupStrategy&lt;TopicPartition&gt; {
+<span class="fc" id="L41">    private static final ApiRequestScope SINGLE_REQUEST_SCOPE = new ApiRequestScope() {</span>
+    };
+
+    private final Logger log;
+
+<span class="fc" id="L46">    public PartitionLeaderStrategy(LogContext logContext) {</span>
+<span class="fc" id="L47">        this.log = logContext.logger(PartitionLeaderStrategy.class);</span>
+<span class="fc" id="L48">    }</span>
+
+    @Override
+    public ApiRequestScope lookupScope(TopicPartition key) {
+        // Metadata requests can group topic partitions arbitrarily, so they can all share
+        // the same request context
+<span class="fc" id="L54">        return SINGLE_REQUEST_SCOPE;</span>
+    }
+
+    @Override
+    public MetadataRequest.Builder buildRequest(Set&lt;TopicPartition&gt; partitions) {
+<span class="fc" id="L59">        MetadataRequestData request = new MetadataRequestData();</span>
+<span class="fc" id="L60">        request.setAllowAutoTopicCreation(false);</span>
+<span class="fc" id="L61">        partitions.stream().map(TopicPartition::topic).distinct().forEach(topic -&gt;</span>
+<span class="fc" id="L62">            request.topics().add(new MetadataRequestData.MetadataRequestTopic().setName(topic))</span>
+        );
+<span class="fc" id="L64">        return new MetadataRequest.Builder(request);</span>
+    }
+
+    private void handleTopicError(
+        String topic,
+        Errors topicError,
+        Set&lt;TopicPartition&gt; requestPartitions,
+        Map&lt;TopicPartition, Throwable&gt; failed
+    ) {
+<span class="fc bfc" id="L73" title="All 4 branches covered.">        switch (topicError) {</span>
+            case UNKNOWN_TOPIC_OR_PARTITION:
+            case LEADER_NOT_AVAILABLE:
+            case BROKER_NOT_AVAILABLE:
+<span class="fc" id="L77">                log.debug(&quot;Metadata request for topic {} returned topic-level error {}. Will retry&quot;,</span>
+                    topic, topicError);
+<span class="fc" id="L79">                break;</span>
+
+            case TOPIC_AUTHORIZATION_FAILED:
+<span class="fc" id="L82">                log.error(&quot;Received authorization failure for topic {} in `Metadata` response&quot;, topic,</span>
+<span class="fc" id="L83">                    topicError.exception());</span>
+<span class="fc" id="L84">                failAllPartitionsForTopic(topic, requestPartitions, failed, tp -&gt; new TopicAuthorizationException(</span>
+                    &quot;Failed to fetch metadata for partition &quot; + tp + &quot; due to topic authorization failure&quot;,
+<span class="fc" id="L86">                    Collections.singleton(topic)));</span>
+<span class="fc" id="L87">                break;</span>
+
+            case INVALID_TOPIC_EXCEPTION:
+<span class="fc" id="L90">                log.error(&quot;Received invalid topic error for topic {} in `Metadata` response&quot;, topic,</span>
+<span class="fc" id="L91">                    topicError.exception());</span>
+<span class="fc" id="L92">                failAllPartitionsForTopic(topic, requestPartitions, failed, tp -&gt; new InvalidTopicException(</span>
+                    &quot;Failed to fetch metadata for partition &quot; + tp + &quot; due to invalid topic `&quot; + topic + &quot;`&quot;,
+<span class="fc" id="L94">                    Collections.singleton(topic)));</span>
+<span class="fc" id="L95">                break;</span>
+
+            default:
+<span class="fc" id="L98">                log.error(&quot;Received unexpected error for topic {} in `Metadata` response&quot;, topic,</span>
+<span class="fc" id="L99">                    topicError.exception());</span>
+<span class="fc" id="L100">                failAllPartitionsForTopic(topic, requestPartitions, failed, tp -&gt; topicError.exception(</span>
+                    &quot;Failed to fetch metadata for partition &quot; + tp + &quot; due to unexpected error for topic `&quot; + topic + &quot;`&quot;));
+        }
+<span class="fc" id="L103">    }</span>
+
+    private void failAllPartitionsForTopic(
+        String topic,
+        Set&lt;TopicPartition&gt; partitions,
+        Map&lt;TopicPartition, Throwable&gt; failed,
+        Function&lt;TopicPartition, Throwable&gt; exceptionGenerator
+    ) {
+<span class="fc" id="L111">        partitions.stream().filter(tp -&gt; tp.topic().equals(topic)).forEach(tp -&gt; {</span>
+<span class="fc" id="L112">            failed.put(tp, exceptionGenerator.apply(tp));</span>
+<span class="fc" id="L113">        });</span>
+<span class="fc" id="L114">    }</span>
+
+    private void handlePartitionError(
+        TopicPartition topicPartition,
+        Errors partitionError,
+        Map&lt;TopicPartition, Throwable&gt; failed
+    ) {
+<span class="fc bfc" id="L121" title="All 2 branches covered.">        switch (partitionError) {</span>
+            case NOT_LEADER_OR_FOLLOWER:
+            case REPLICA_NOT_AVAILABLE:
+            case LEADER_NOT_AVAILABLE:
+            case BROKER_NOT_AVAILABLE:
+            case KAFKA_STORAGE_ERROR:
+<span class="fc" id="L127">                log.debug(&quot;Metadata request for partition {} returned partition-level error {}. Will retry&quot;,</span>
+                    topicPartition, partitionError);
+<span class="fc" id="L129">                break;</span>
+
+            default:
+<span class="fc" id="L132">                log.error(&quot;Received unexpected error for partition {} in `Metadata` response&quot;,</span>
+<span class="fc" id="L133">                    topicPartition, partitionError.exception());</span>
+<span class="fc" id="L134">                failed.put(topicPartition, partitionError.exception(</span>
+                    &quot;Unexpected error during metadata lookup for &quot; + topicPartition));
+        }
+<span class="fc" id="L137">    }</span>
+
+    @Override
+    public LookupResult&lt;TopicPartition&gt; handleResponse(
+        Set&lt;TopicPartition&gt; requestPartitions,
+        AbstractResponse abstractResponse
+    ) {
+<span class="fc" id="L144">        MetadataResponse response = (MetadataResponse) abstractResponse;</span>
+<span class="fc" id="L145">        Map&lt;TopicPartition, Throwable&gt; failed = new HashMap&lt;&gt;();</span>
+<span class="fc" id="L146">        Map&lt;TopicPartition, Integer&gt; mapped = new HashMap&lt;&gt;();</span>
+
+<span class="fc bfc" id="L148" title="All 2 branches covered.">        for (MetadataResponseData.MetadataResponseTopic topicMetadata : response.data().topics()) {</span>
+<span class="fc" id="L149">            String topic = topicMetadata.name();</span>
+<span class="fc" id="L150">            Errors topicError = Errors.forCode(topicMetadata.errorCode());</span>
+<span class="fc bfc" id="L151" title="All 2 branches covered.">            if (topicError != Errors.NONE) {</span>
+<span class="fc" id="L152">                handleTopicError(topic, topicError, requestPartitions, failed);</span>
+<span class="fc" id="L153">                continue;</span>
+            }
+
+<span class="fc bfc" id="L156" title="All 2 branches covered.">            for (MetadataResponseData.MetadataResponsePartition partitionMetadata : topicMetadata.partitions()) {</span>
+<span class="fc" id="L157">                TopicPartition topicPartition = new TopicPartition(topic, partitionMetadata.partitionIndex());</span>
+<span class="fc" id="L158">                Errors partitionError = Errors.forCode(partitionMetadata.errorCode());</span>
+
+<span class="fc bfc" id="L160" title="All 2 branches covered.">                if (!requestPartitions.contains(topicPartition)) {</span>
+                    // The `Metadata` response always returns all partitions for requested
+                    // topics, so we have to filter any that we are not interested in.
+<span class="fc" id="L163">                    continue;</span>
+                }
+
+<span class="fc bfc" id="L166" title="All 2 branches covered.">                if (partitionError != Errors.NONE) {</span>
+<span class="fc" id="L167">                    handlePartitionError(topicPartition, partitionError, failed);</span>
+<span class="fc" id="L168">                    continue;</span>
+                }
+
+<span class="fc" id="L171">                int leaderId = partitionMetadata.leaderId();</span>
+<span class="fc bfc" id="L172" title="All 2 branches covered.">                if (leaderId &gt;= 0) {</span>
+<span class="fc" id="L173">                    mapped.put(topicPartition, leaderId);</span>
+                } else {
+<span class="fc" id="L175">                    log.debug(&quot;Metadata request for {} returned no error, but the leader is unknown. Will retry&quot;,</span>
+                        topicPartition);
+                }
+<span class="fc" id="L178">            }</span>
+<span class="fc" id="L179">        }</span>
+<span class="fc" id="L180">        return new LookupResult&lt;&gt;(failed, mapped);</span>
+    }
+
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

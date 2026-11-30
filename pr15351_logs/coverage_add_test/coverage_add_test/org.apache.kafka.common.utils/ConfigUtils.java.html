@@ -1,0 +1,148 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>ConfigUtils.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common.utils</a> &gt; <span class="el_source">ConfigUtils.java</span></div><h1>ConfigUtils.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.kafka.common.utils;
+
+import org.apache.kafka.common.config.ConfigDef;
+import org.apache.kafka.common.config.ConfigDef.ConfigKey;
+import org.apache.kafka.common.config.ConfigDef.Type;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
+
+<span class="nc" id="L36">public class ConfigUtils {</span>
+
+<span class="fc" id="L38">    private static final Logger log = LoggerFactory.getLogger(ConfigUtils.class);</span>
+
+    /**
+     * Translates deprecated configurations into their non-deprecated equivalents
+     *
+     * This is a convenience method for {@link ConfigUtils#translateDeprecatedConfigs(Map, Map)}
+     * until we can use Java 9+ {@code Map.of(..)} and {@code Set.of(...)}
+     *
+     * @param configs the input configuration
+     * @param aliasGroups An array of arrays of synonyms.  Each synonym array begins with the non-deprecated synonym
+     *                    For example, new String[][] { { a, b }, { c, d, e} }
+     *                    would declare b as a deprecated synonym for a,
+     *                    and d and e as deprecated synonyms for c.
+     *                    The ordering of synonyms determines the order of precedence
+     *                    (e.g. the first synonym takes precedence over the second one)
+     * @return a new configuration map with deprecated  keys translated to their non-deprecated equivalents
+     */
+    public static &lt;T&gt; Map&lt;String, T&gt; translateDeprecatedConfigs(Map&lt;String, T&gt; configs, String[][] aliasGroups) {
+<span class="fc" id="L56">        return translateDeprecatedConfigs(configs, Stream.of(aliasGroups)</span>
+<span class="fc" id="L57">            .collect(Collectors.toMap(x -&gt; x[0], x -&gt; Stream.of(x).skip(1).collect(Collectors.toList()))));</span>
+    }
+
+    /**
+     * Translates deprecated configurations into their non-deprecated equivalents
+     *
+     * @param configs the input configuration
+     * @param aliasGroups A map of config to synonyms.  Each key is the non-deprecated synonym
+     *                    For example, Map.of(a , Set.of(b), c, Set.of(d, e))
+     *                    would declare b as a deprecated synonym for a,
+     *                    and d and e as deprecated synonyms for c.
+     *                    The ordering of synonyms determines the order of precedence
+     *                    (e.g. the first synonym takes precedence over the second one)
+     * @return a new configuration map with deprecated  keys translated to their non-deprecated equivalents
+     */
+    public static &lt;T&gt; Map&lt;String, T&gt; translateDeprecatedConfigs(Map&lt;String, T&gt; configs,
+                                                                Map&lt;String, List&lt;String&gt;&gt; aliasGroups) {
+<span class="fc" id="L74">        Set&lt;String&gt; aliasSet = Stream.concat(</span>
+<span class="fc" id="L75">            aliasGroups.keySet().stream(),</span>
+<span class="fc" id="L76">            aliasGroups.values().stream().flatMap(Collection::stream))</span>
+<span class="fc" id="L77">            .collect(Collectors.toSet());</span>
+
+        // pass through all configurations without aliases
+<span class="fc" id="L80">        Map&lt;String, T&gt; newConfigs = configs.entrySet().stream()</span>
+<span class="fc bfc" id="L81" title="All 2 branches covered.">            .filter(e -&gt; !aliasSet.contains(e.getKey()))</span>
+            // filter out null values
+<span class="fc" id="L83">            .filter(e -&gt; Objects.nonNull(e.getValue()))</span>
+<span class="fc" id="L84">            .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));</span>
+
+<span class="fc" id="L86">        aliasGroups.forEach((target, aliases) -&gt; {</span>
+<span class="fc" id="L87">            List&lt;String&gt; deprecated = aliases.stream()</span>
+<span class="fc" id="L88">                .filter(configs::containsKey)</span>
+<span class="fc" id="L89">                .collect(Collectors.toList());</span>
+
+<span class="fc bfc" id="L91" title="All 2 branches covered.">            if (deprecated.isEmpty()) {</span>
+                // No deprecated key(s) found.
+<span class="fc bfc" id="L93" title="All 2 branches covered.">                if (configs.containsKey(target)) {</span>
+<span class="fc" id="L94">                    newConfigs.put(target, configs.get(target));</span>
+                }
+<span class="fc" id="L96">                return;</span>
+            }
+
+<span class="fc" id="L99">            String aliasString = String.join(&quot;, &quot;, deprecated);</span>
+
+<span class="fc bfc" id="L101" title="All 2 branches covered.">            if (configs.containsKey(target)) {</span>
+                // Ignore the deprecated key(s) because the actual key was set.
+<span class="fc" id="L103">                log.error(target + &quot; was configured, as well as the deprecated alias(es) &quot; +</span>
+                          aliasString + &quot;.  Using the value of &quot; + target);
+<span class="fc" id="L105">                newConfigs.put(target, configs.get(target));</span>
+<span class="fc bfc" id="L106" title="All 2 branches covered.">            } else if (deprecated.size() &gt; 1) {</span>
+<span class="fc" id="L107">                log.error(&quot;The configuration keys &quot; + aliasString + &quot; are deprecated and may be &quot; +</span>
+                          &quot;removed in the future.  Additionally, this configuration is ambigous because &quot; +
+                          &quot;these configuration keys are all aliases for &quot; + target + &quot;.  Please update &quot; +
+                          &quot;your configuration to have only &quot; + target + &quot; set.&quot;);
+<span class="fc" id="L111">                newConfigs.put(target, configs.get(deprecated.get(0)));</span>
+            } else {
+<span class="fc" id="L113">                log.warn(&quot;Configuration key &quot; + deprecated.get(0) + &quot; is deprecated and may be removed &quot; +</span>
+                         &quot;in the future.  Please update your configuration to use &quot; + target + &quot; instead.&quot;);
+<span class="fc" id="L115">                newConfigs.put(target, configs.get(deprecated.get(0)));</span>
+            }
+<span class="fc" id="L117">        });</span>
+
+<span class="fc" id="L119">        return newConfigs;</span>
+    }
+
+    public static String configMapToRedactedString(Map&lt;String, Object&gt; map, ConfigDef configDef) {
+<span class="fc" id="L123">        StringBuilder bld = new StringBuilder(&quot;{&quot;);</span>
+<span class="fc" id="L124">        List&lt;String&gt; keys = new ArrayList&lt;&gt;(map.keySet());</span>
+<span class="fc" id="L125">        Collections.sort(keys);</span>
+<span class="fc" id="L126">        String prefix = &quot;&quot;;</span>
+<span class="fc bfc" id="L127" title="All 2 branches covered.">        for (String key : keys) {</span>
+<span class="fc" id="L128">            bld.append(prefix).append(key).append(&quot;=&quot;);</span>
+<span class="fc" id="L129">            ConfigKey configKey = configDef.configKeys().get(key);</span>
+<span class="fc bfc" id="L130" title="All 4 branches covered.">            if (configKey == null || configKey.type().isSensitive()) {</span>
+<span class="fc" id="L131">                bld.append(&quot;(redacted)&quot;);</span>
+            } else {
+<span class="fc" id="L133">                Object value = map.get(key);</span>
+<span class="fc bfc" id="L134" title="All 2 branches covered.">                if (value == null) {</span>
+<span class="fc" id="L135">                    bld.append(&quot;null&quot;);</span>
+<span class="fc bfc" id="L136" title="All 2 branches covered.">                } else if (configKey.type() == Type.STRING) {</span>
+<span class="fc" id="L137">                    bld.append(&quot;\&quot;&quot;).append(value).append(&quot;\&quot;&quot;);</span>
+                } else {
+<span class="fc" id="L139">                    bld.append(value);</span>
+                }
+            }
+<span class="fc" id="L142">            prefix = &quot;, &quot;;</span>
+<span class="fc" id="L143">        }</span>
+<span class="fc" id="L144">        bld.append(&quot;}&quot;);</span>
+<span class="fc" id="L145">        return bld.toString();</span>
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

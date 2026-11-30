@@ -1,0 +1,498 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>MetadataResponse.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common.requests</a> &gt; <span class="el_source">MetadataResponse.java</span></div><h1>MetadataResponse.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.common.requests;
+
+import org.apache.kafka.common.Cluster;
+import org.apache.kafka.common.Node;
+import org.apache.kafka.common.PartitionInfo;
+import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.Uuid;
+import org.apache.kafka.common.message.MetadataResponseData;
+import org.apache.kafka.common.message.MetadataResponseData.MetadataResponseBroker;
+import org.apache.kafka.common.message.MetadataResponseData.MetadataResponsePartition;
+import org.apache.kafka.common.message.MetadataResponseData.MetadataResponseTopic;
+import org.apache.kafka.common.protocol.ApiKeys;
+import org.apache.kafka.common.protocol.ByteBufferAccessor;
+import org.apache.kafka.common.protocol.Errors;
+import org.apache.kafka.common.utils.Utils;
+
+import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
+import java.util.function.Function;
+import java.util.stream.Collectors;
+
+/**
+ * Possible topic-level error codes:
+ *  UnknownTopic (3)
+ *  LeaderNotAvailable (5)
+ *  InvalidTopic (17)
+ *  TopicAuthorizationFailed (29)
+
+ * Possible partition-level error codes:
+ *  LeaderNotAvailable (5)
+ *  ReplicaNotAvailable (9)
+ */
+public class MetadataResponse extends AbstractResponse {
+    public static final int NO_CONTROLLER_ID = -1;
+    public static final int NO_LEADER_ID = -1;
+    public static final int AUTHORIZED_OPERATIONS_OMITTED = Integer.MIN_VALUE;
+
+    private final MetadataResponseData data;
+    private volatile Holder holder;
+    private final boolean hasReliableLeaderEpochs;
+
+    public MetadataResponse(MetadataResponseData data, short version) {
+<span class="fc" id="L68">        this(data, hasReliableLeaderEpochs(version));</span>
+<span class="fc" id="L69">    }</span>
+
+    MetadataResponse(MetadataResponseData data, boolean hasReliableLeaderEpochs) {
+<span class="fc" id="L72">        super(ApiKeys.METADATA);</span>
+<span class="fc" id="L73">        this.data = data;</span>
+<span class="fc" id="L74">        this.hasReliableLeaderEpochs = hasReliableLeaderEpochs;</span>
+<span class="fc" id="L75">    }</span>
+
+    @Override
+    public MetadataResponseData data() {
+<span class="fc" id="L79">        return data;</span>
+    }
+
+    @Override
+    public int throttleTimeMs() {
+<span class="fc" id="L84">        return data.throttleTimeMs();</span>
+    }
+
+    /**
+     * Get a map of the topics which had metadata errors
+     * @return the map
+     */
+    public Map&lt;String, Errors&gt; errors() {
+<span class="fc" id="L92">        Map&lt;String, Errors&gt; errors = new HashMap&lt;&gt;();</span>
+<span class="fc bfc" id="L93" title="All 2 branches covered.">        for (MetadataResponseTopic metadata : data.topics()) {</span>
+<span class="fc bfc" id="L94" title="All 2 branches covered.">            if (metadata.errorCode() != Errors.NONE.code())</span>
+<span class="fc" id="L95">                errors.put(metadata.name(), Errors.forCode(metadata.errorCode()));</span>
+<span class="fc" id="L96">        }</span>
+<span class="fc" id="L97">        return errors;</span>
+    }
+
+    @Override
+    public Map&lt;Errors, Integer&gt; errorCounts() {
+<span class="fc" id="L102">        Map&lt;Errors, Integer&gt; errorCounts = new HashMap&lt;&gt;();</span>
+<span class="fc" id="L103">        data.topics().forEach(metadata -&gt; {</span>
+<span class="fc" id="L104">            metadata.partitions().forEach(p -&gt; updateErrorCounts(errorCounts, Errors.forCode(p.errorCode())));</span>
+<span class="fc" id="L105">            updateErrorCounts(errorCounts, Errors.forCode(metadata.errorCode()));</span>
+<span class="fc" id="L106">        });</span>
+<span class="fc" id="L107">        return errorCounts;</span>
+    }
+
+    /**
+     * Returns the set of topics with the specified error
+     */
+    public Set&lt;String&gt; topicsByError(Errors error) {
+<span class="fc" id="L114">        Set&lt;String&gt; errorTopics = new HashSet&lt;&gt;();</span>
+<span class="fc bfc" id="L115" title="All 2 branches covered.">        for (MetadataResponseTopic metadata : data.topics()) {</span>
+<span class="fc bfc" id="L116" title="All 2 branches covered.">            if (metadata.errorCode() == error.code())</span>
+<span class="fc" id="L117">                errorTopics.add(metadata.name());</span>
+<span class="fc" id="L118">        }</span>
+<span class="fc" id="L119">        return errorTopics;</span>
+    }
+
+    /**
+     * Get a snapshot of the cluster metadata from this response
+     * @return the cluster snapshot
+     */
+    public Cluster buildCluster() {
+<span class="fc" id="L127">        Set&lt;String&gt; internalTopics = new HashSet&lt;&gt;();</span>
+<span class="fc" id="L128">        List&lt;PartitionInfo&gt; partitions = new ArrayList&lt;&gt;();</span>
+<span class="fc" id="L129">        Map&lt;String, Uuid&gt; topicIds = new HashMap&lt;&gt;();</span>
+
+<span class="fc bfc" id="L131" title="All 2 branches covered.">        for (TopicMetadata metadata : topicMetadata()) {</span>
+<span class="fc bfc" id="L132" title="All 2 branches covered.">            if (metadata.error == Errors.NONE) {</span>
+<span class="pc bpc" id="L133" title="1 of 2 branches missed.">                if (metadata.isInternal)</span>
+<span class="nc" id="L134">                    internalTopics.add(metadata.topic);</span>
+<span class="pc bpc" id="L135" title="2 of 4 branches missed.">                if (metadata.topicId() != null &amp;&amp; metadata.topicId() != Uuid.ZERO_UUID) {</span>
+<span class="nc" id="L136">                    topicIds.put(metadata.topic, metadata.topicId());</span>
+                }
+<span class="fc bfc" id="L138" title="All 2 branches covered.">                for (PartitionMetadata partitionMetadata : metadata.partitionMetadata) {</span>
+<span class="fc" id="L139">                    partitions.add(toPartitionInfo(partitionMetadata, holder().brokers));</span>
+<span class="fc" id="L140">                }</span>
+            }
+<span class="fc" id="L142">        }</span>
+<span class="fc" id="L143">        return new Cluster(data.clusterId(), brokers(), partitions, topicsByError(Errors.TOPIC_AUTHORIZATION_FAILED),</span>
+<span class="fc" id="L144">                topicsByError(Errors.INVALID_TOPIC_EXCEPTION), internalTopics, controller(), topicIds);</span>
+    }
+
+    public static PartitionInfo toPartitionInfo(PartitionMetadata metadata, Map&lt;Integer, Node&gt; nodesById) {
+<span class="fc" id="L148">        return new PartitionInfo(metadata.topic(),</span>
+<span class="fc" id="L149">                metadata.partition(),</span>
+<span class="fc" id="L150">                metadata.leaderId.map(nodesById::get).orElse(null),</span>
+<span class="fc" id="L151">                convertToNodeArray(metadata.replicaIds, nodesById),</span>
+<span class="fc" id="L152">                convertToNodeArray(metadata.inSyncReplicaIds, nodesById),</span>
+<span class="fc" id="L153">                convertToNodeArray(metadata.offlineReplicaIds, nodesById));</span>
+    }
+
+    private static Node[] convertToNodeArray(List&lt;Integer&gt; replicaIds, Map&lt;Integer, Node&gt; nodesById) {
+<span class="fc" id="L157">        return replicaIds.stream().map(replicaId -&gt; {</span>
+<span class="fc" id="L158">            Node node = nodesById.get(replicaId);</span>
+<span class="fc bfc" id="L159" title="All 2 branches covered.">            if (node == null)</span>
+<span class="fc" id="L160">                return new Node(replicaId, &quot;&quot;, -1);</span>
+<span class="fc" id="L161">            return node;</span>
+<span class="fc" id="L162">        }).toArray(Node[]::new);</span>
+    }
+
+    /**
+     * Returns a 32-bit bitfield to represent authorized operations for this topic.
+     */
+    public Optional&lt;Integer&gt; topicAuthorizedOperations(String topicName) {
+<span class="fc" id="L169">        MetadataResponseTopic topic = data.topics().find(topicName);</span>
+<span class="pc bpc" id="L170" title="1 of 2 branches missed.">        if (topic == null)</span>
+<span class="nc" id="L171">            return Optional.empty();</span>
+        else
+<span class="fc" id="L173">            return Optional.of(topic.topicAuthorizedOperations());</span>
+    }
+
+    /**
+     * Returns a 32-bit bitfield to represent authorized operations for this cluster.
+     */
+    public int clusterAuthorizedOperations() {
+<span class="fc" id="L180">        return data.clusterAuthorizedOperations();</span>
+    }
+
+    private Holder holder() {
+<span class="fc bfc" id="L184" title="All 2 branches covered.">        if (holder == null) {</span>
+<span class="fc" id="L185">            synchronized (data) {</span>
+<span class="pc bpc" id="L186" title="1 of 2 branches missed.">                if (holder == null)</span>
+<span class="fc" id="L187">                    holder = new Holder(data);</span>
+<span class="fc" id="L188">            }</span>
+        }
+<span class="fc" id="L190">        return holder;</span>
+    }
+
+    /**
+     * Get all brokers returned in metadata response
+     * @return the brokers
+     */
+    public Collection&lt;Node&gt; brokers() {
+<span class="fc" id="L198">        return holder().brokers.values();</span>
+    }
+
+    public Map&lt;Integer, Node&gt; brokersById() {
+<span class="fc" id="L202">        return holder().brokers;</span>
+    }
+
+    /**
+     * Get all topic metadata returned in the metadata response
+     * @return the topicMetadata
+     */
+    public Collection&lt;TopicMetadata&gt; topicMetadata() {
+<span class="fc" id="L210">        return holder().topicMetadata;</span>
+    }
+
+    /**
+     * The controller node returned in metadata response
+     * @return the controller node or null if it doesn't exist
+     */
+    public Node controller() {
+<span class="fc" id="L218">        return holder().controller;</span>
+    }
+
+    /**
+     * The cluster identifier returned in the metadata response.
+     * @return cluster identifier if it is present in the response, null otherwise.
+     */
+    public String clusterId() {
+<span class="fc" id="L226">        return this.data.clusterId();</span>
+    }
+
+    /**
+     * Check whether the leader epochs returned from the response can be relied on
+     * for epoch validation in Fetch, ListOffsets, and OffsetsForLeaderEpoch requests.
+     * If not, then the client will not retain the leader epochs and hence will not
+     * forward them in requests.
+     *
+     * @return true if the epoch can be used for validation
+     */
+    public boolean hasReliableLeaderEpochs() {
+<span class="fc" id="L238">        return hasReliableLeaderEpochs;</span>
+    }
+
+    // Prior to Kafka version 2.4 (which coincides with Metadata version 9), the broker
+    // does not propagate leader epoch information accurately while a reassignment is in
+    // progress. Relying on a stale epoch can lead to FENCED_LEADER_EPOCH errors which
+    // can prevent consumption throughout the course of a reassignment. It is safer in
+    // this case to revert to the behavior in previous protocol versions which checks
+    // leader status only.
+    private static boolean hasReliableLeaderEpochs(short version) {
+<span class="fc bfc" id="L248" title="All 2 branches covered.">        return version &gt;= 9;</span>
+    }
+
+    public static MetadataResponse parse(ByteBuffer buffer, short version) {
+<span class="fc" id="L252">        return new MetadataResponse(new MetadataResponseData(new ByteBufferAccessor(buffer), version),</span>
+<span class="fc" id="L253">            hasReliableLeaderEpochs(version));</span>
+    }
+
+    public static class TopicMetadata {
+        private final Errors error;
+        private final String topic;
+        private final Uuid topicId;
+        private final boolean isInternal;
+        private final List&lt;PartitionMetadata&gt; partitionMetadata;
+        private int authorizedOperations;
+
+        public TopicMetadata(Errors error,
+                             String topic,
+                             Uuid topicId,
+                             boolean isInternal,
+                             List&lt;PartitionMetadata&gt; partitionMetadata,
+<span class="fc" id="L269">                             int authorizedOperations) {</span>
+<span class="fc" id="L270">            this.error = error;</span>
+<span class="fc" id="L271">            this.topic = topic;</span>
+<span class="fc" id="L272">            this.topicId = topicId;</span>
+<span class="fc" id="L273">            this.isInternal = isInternal;</span>
+<span class="fc" id="L274">            this.partitionMetadata = partitionMetadata;</span>
+<span class="fc" id="L275">            this.authorizedOperations = authorizedOperations;</span>
+<span class="fc" id="L276">        }</span>
+
+        public TopicMetadata(Errors error,
+                             String topic,
+                             boolean isInternal,
+                             List&lt;PartitionMetadata&gt; partitionMetadata) {
+<span class="fc" id="L282">            this(error, topic, Uuid.ZERO_UUID, isInternal, partitionMetadata, AUTHORIZED_OPERATIONS_OMITTED);</span>
+<span class="fc" id="L283">        }</span>
+
+<span class="fc" id="L285">        private static final List&lt;PartitionMetadata&gt; EMPTY_PARTITION_METADATA = Collections.emptyList();</span>
+
+        public TopicMetadata(Errors error,
+                             String topic,
+                             boolean isInternal) {
+<span class="nc" id="L290">            this(error, topic, isInternal, EMPTY_PARTITION_METADATA);</span>
+<span class="nc" id="L291">        }</span>
+
+        public Errors error() {
+<span class="fc" id="L294">            return error;</span>
+        }
+
+        public String topic() {
+<span class="fc" id="L298">            return topic;</span>
+        }
+
+        public Uuid topicId() {
+<span class="fc" id="L302">            return topicId;</span>
+        }
+
+        public boolean isInternal() {
+<span class="fc" id="L306">            return isInternal;</span>
+        }
+
+        public List&lt;PartitionMetadata&gt; partitionMetadata() {
+<span class="fc" id="L310">            return partitionMetadata;</span>
+        }
+
+        public void authorizedOperations(int authorizedOperations) {
+<span class="nc" id="L314">            this.authorizedOperations = authorizedOperations;</span>
+<span class="nc" id="L315">        }</span>
+
+        public int authorizedOperations() {
+<span class="fc" id="L318">            return authorizedOperations;</span>
+        }
+
+        @Override
+        public boolean equals(final Object o) {
+<span class="nc bnc" id="L323" title="All 2 branches missed.">            if (this == o) return true;</span>
+<span class="nc bnc" id="L324" title="All 4 branches missed.">            if (o == null || getClass() != o.getClass()) return false;</span>
+<span class="nc" id="L325">            final TopicMetadata that = (TopicMetadata) o;</span>
+<span class="nc bnc" id="L326" title="All 4 branches missed.">            return isInternal == that.isInternal &amp;&amp;</span>
+                error == that.error &amp;&amp;
+<span class="nc bnc" id="L328" title="All 2 branches missed.">                Objects.equals(topic, that.topic) &amp;&amp;</span>
+<span class="nc bnc" id="L329" title="All 2 branches missed.">                Objects.equals(topicId, that.topicId) &amp;&amp;</span>
+<span class="nc bnc" id="L330" title="All 2 branches missed.">                Objects.equals(partitionMetadata, that.partitionMetadata) &amp;&amp;</span>
+<span class="nc bnc" id="L331" title="All 2 branches missed.">                Objects.equals(authorizedOperations, that.authorizedOperations);</span>
+        }
+
+        @Override
+        public int hashCode() {
+<span class="nc" id="L336">            return Objects.hash(error, topic, isInternal, partitionMetadata, authorizedOperations);</span>
+        }
+
+        @Override
+        public String toString() {
+<span class="nc" id="L341">            return &quot;TopicMetadata{&quot; +</span>
+                &quot;error=&quot; + error +
+                &quot;, topic='&quot; + topic + '\'' +
+                &quot;, topicId='&quot; + topicId + '\'' +
+                &quot;, isInternal=&quot; + isInternal +
+                &quot;, partitionMetadata=&quot; + partitionMetadata +
+                &quot;, authorizedOperations=&quot; + authorizedOperations +
+                '}';
+        }
+    }
+
+    // This is used to describe per-partition state in the MetadataResponse
+    public static class PartitionMetadata {
+        public final TopicPartition topicPartition;
+        public final Errors error;
+        public final Optional&lt;Integer&gt; leaderId;
+        public final Optional&lt;Integer&gt; leaderEpoch;
+        public final List&lt;Integer&gt; replicaIds;
+        public final List&lt;Integer&gt; inSyncReplicaIds;
+        public final List&lt;Integer&gt; offlineReplicaIds;
+
+        public PartitionMetadata(Errors error,
+                                 TopicPartition topicPartition,
+                                 Optional&lt;Integer&gt; leaderId,
+                                 Optional&lt;Integer&gt; leaderEpoch,
+                                 List&lt;Integer&gt; replicaIds,
+                                 List&lt;Integer&gt; inSyncReplicaIds,
+<span class="fc" id="L368">                                 List&lt;Integer&gt; offlineReplicaIds) {</span>
+<span class="fc" id="L369">            this.error = error;</span>
+<span class="fc" id="L370">            this.topicPartition = topicPartition;</span>
+<span class="fc" id="L371">            this.leaderId = leaderId;</span>
+<span class="fc" id="L372">            this.leaderEpoch = leaderEpoch;</span>
+<span class="fc" id="L373">            this.replicaIds = replicaIds;</span>
+<span class="fc" id="L374">            this.inSyncReplicaIds = inSyncReplicaIds;</span>
+<span class="fc" id="L375">            this.offlineReplicaIds = offlineReplicaIds;</span>
+<span class="fc" id="L376">        }</span>
+
+        public int partition() {
+<span class="fc" id="L379">            return topicPartition.partition();</span>
+        }
+
+        public String topic() {
+<span class="fc" id="L383">            return topicPartition.topic();</span>
+        }
+
+        public PartitionMetadata withoutLeaderEpoch() {
+<span class="fc" id="L387">            return new PartitionMetadata(error,</span>
+                    topicPartition,
+                    leaderId,
+<span class="fc" id="L390">                    Optional.empty(),</span>
+                    replicaIds,
+                    inSyncReplicaIds,
+                    offlineReplicaIds);
+        }
+
+        @Override
+        public String toString() {
+<span class="nc" id="L398">            return &quot;PartitionMetadata(&quot; +</span>
+                    &quot;error=&quot; + error +
+                    &quot;, partition=&quot; + topicPartition +
+                    &quot;, leader=&quot; + leaderId +
+                    &quot;, leaderEpoch=&quot; + leaderEpoch +
+<span class="nc" id="L403">                    &quot;, replicas=&quot; + Utils.join(replicaIds, &quot;,&quot;) +</span>
+<span class="nc" id="L404">                    &quot;, isr=&quot; + Utils.join(inSyncReplicaIds, &quot;,&quot;) +</span>
+<span class="nc" id="L405">                    &quot;, offlineReplicas=&quot; + Utils.join(offlineReplicaIds, &quot;,&quot;) + ')';</span>
+        }
+    }
+
+    private static class Holder {
+        private final Map&lt;Integer, Node&gt; brokers;
+        private final Node controller;
+        private final Collection&lt;TopicMetadata&gt; topicMetadata;
+
+<span class="fc" id="L414">        Holder(MetadataResponseData data) {</span>
+<span class="fc" id="L415">            this.brokers = Collections.unmodifiableMap(createBrokers(data));</span>
+<span class="fc" id="L416">            this.topicMetadata = createTopicMetadata(data);</span>
+<span class="fc" id="L417">            this.controller = brokers.get(data.controllerId());</span>
+<span class="fc" id="L418">        }</span>
+
+        private Map&lt;Integer, Node&gt; createBrokers(MetadataResponseData data) {
+<span class="fc" id="L421">            return data.brokers().valuesList().stream().map(b -&gt; new Node(b.nodeId(), b.host(), b.port(), b.rack()))</span>
+<span class="fc" id="L422">                    .collect(Collectors.toMap(Node::id, Function.identity()));</span>
+        }
+
+        private Collection&lt;TopicMetadata&gt; createTopicMetadata(MetadataResponseData data) {
+<span class="fc" id="L426">            List&lt;TopicMetadata&gt; topicMetadataList = new ArrayList&lt;&gt;();</span>
+<span class="fc bfc" id="L427" title="All 2 branches covered.">            for (MetadataResponseTopic topicMetadata : data.topics()) {</span>
+<span class="fc" id="L428">                Errors topicError = Errors.forCode(topicMetadata.errorCode());</span>
+<span class="fc" id="L429">                String topic = topicMetadata.name();</span>
+<span class="fc" id="L430">                Uuid topicId = topicMetadata.topicId();</span>
+<span class="fc" id="L431">                boolean isInternal = topicMetadata.isInternal();</span>
+<span class="fc" id="L432">                List&lt;PartitionMetadata&gt; partitionMetadataList = new ArrayList&lt;&gt;();</span>
+
+<span class="fc bfc" id="L434" title="All 2 branches covered.">                for (MetadataResponsePartition partitionMetadata : topicMetadata.partitions()) {</span>
+<span class="fc" id="L435">                    Errors partitionError = Errors.forCode(partitionMetadata.errorCode());</span>
+<span class="fc" id="L436">                    int partitionIndex = partitionMetadata.partitionIndex();</span>
+
+<span class="fc" id="L438">                    int leaderId = partitionMetadata.leaderId();</span>
+<span class="fc bfc" id="L439" title="All 2 branches covered.">                    Optional&lt;Integer&gt; leaderIdOpt = leaderId &lt; 0 ? Optional.empty() : Optional.of(leaderId);</span>
+
+<span class="fc" id="L441">                    Optional&lt;Integer&gt; leaderEpoch = RequestUtils.getLeaderEpoch(partitionMetadata.leaderEpoch());</span>
+<span class="fc" id="L442">                    TopicPartition topicPartition = new TopicPartition(topic, partitionIndex);</span>
+<span class="fc" id="L443">                    partitionMetadataList.add(new PartitionMetadata(partitionError, topicPartition, leaderIdOpt,</span>
+<span class="fc" id="L444">                            leaderEpoch, partitionMetadata.replicaNodes(), partitionMetadata.isrNodes(),</span>
+<span class="fc" id="L445">                            partitionMetadata.offlineReplicas()));</span>
+<span class="fc" id="L446">                }</span>
+
+<span class="fc" id="L448">                topicMetadataList.add(new TopicMetadata(topicError, topic, topicId, isInternal, partitionMetadataList,</span>
+<span class="fc" id="L449">                        topicMetadata.topicAuthorizedOperations()));</span>
+<span class="fc" id="L450">            }</span>
+<span class="fc" id="L451">            return topicMetadataList;</span>
+        }
+
+    }
+
+    public static MetadataResponse prepareResponse(short version,
+                                                   int throttleTimeMs,
+                                                   Collection&lt;Node&gt; brokers,
+                                                   String clusterId,
+                                                   int controllerId,
+                                                   List&lt;MetadataResponseTopic&gt; topics,
+                                                   int clusterAuthorizedOperations) {
+<span class="fc" id="L463">        return prepareResponse(hasReliableLeaderEpochs(version), throttleTimeMs, brokers, clusterId, controllerId,</span>
+                topics, clusterAuthorizedOperations);
+    }
+
+    // Visible for testing
+    public static MetadataResponse prepareResponse(boolean hasReliableEpoch,
+                                                   int throttleTimeMs,
+                                                   Collection&lt;Node&gt; brokers,
+                                                   String clusterId,
+                                                   int controllerId,
+                                                   List&lt;MetadataResponseTopic&gt; topics,
+                                                   int clusterAuthorizedOperations) {
+<span class="fc" id="L475">        MetadataResponseData responseData = new MetadataResponseData();</span>
+<span class="fc" id="L476">        responseData.setThrottleTimeMs(throttleTimeMs);</span>
+<span class="fc" id="L477">        brokers.forEach(broker -&gt;</span>
+<span class="fc" id="L478">            responseData.brokers().add(new MetadataResponseBroker()</span>
+<span class="fc" id="L479">                .setNodeId(broker.id())</span>
+<span class="fc" id="L480">                .setHost(broker.host())</span>
+<span class="fc" id="L481">                .setPort(broker.port())</span>
+<span class="fc" id="L482">                .setRack(broker.rack()))</span>
+        );
+
+<span class="fc" id="L485">        responseData.setClusterId(clusterId);</span>
+<span class="fc" id="L486">        responseData.setControllerId(controllerId);</span>
+<span class="fc" id="L487">        responseData.setClusterAuthorizedOperations(clusterAuthorizedOperations);</span>
+
+<span class="fc" id="L489">        topics.forEach(topicMetadata -&gt; responseData.topics().add(topicMetadata));</span>
+<span class="fc" id="L490">        return new MetadataResponse(responseData, hasReliableEpoch);</span>
+    }
+
+    @Override
+    public boolean shouldClientThrottle(short version) {
+<span class="nc bnc" id="L495" title="All 2 branches missed.">        return version &gt;= 6;</span>
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

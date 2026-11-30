@@ -1,0 +1,529 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>ListTransactionsResponseData.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common.message</a> &gt; <span class="el_source">ListTransactionsResponseData.java</span></div><h1>ListTransactionsResponseData.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+// THIS CODE IS AUTOMATICALLY GENERATED.  DO NOT EDIT.
+
+package org.apache.kafka.common.message;
+
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+import org.apache.kafka.common.errors.UnsupportedVersionException;
+import org.apache.kafka.common.protocol.ApiMessage;
+import org.apache.kafka.common.protocol.Message;
+import org.apache.kafka.common.protocol.MessageSizeAccumulator;
+import org.apache.kafka.common.protocol.MessageUtil;
+import org.apache.kafka.common.protocol.ObjectSerializationCache;
+import org.apache.kafka.common.protocol.Readable;
+import org.apache.kafka.common.protocol.Writable;
+import org.apache.kafka.common.protocol.types.CompactArrayOf;
+import org.apache.kafka.common.protocol.types.Field;
+import org.apache.kafka.common.protocol.types.RawTaggedField;
+import org.apache.kafka.common.protocol.types.RawTaggedFieldWriter;
+import org.apache.kafka.common.protocol.types.Schema;
+import org.apache.kafka.common.protocol.types.Type;
+import org.apache.kafka.common.utils.ByteUtils;
+
+import static org.apache.kafka.common.protocol.types.Field.TaggedFieldsSection;
+
+
+public class ListTransactionsResponseData implements ApiMessage {
+    int throttleTimeMs;
+    short errorCode;
+    List&lt;String&gt; unknownStateFilters;
+    List&lt;TransactionState&gt; transactionStates;
+    private List&lt;RawTaggedField&gt; _unknownTaggedFields;
+    
+<span class="fc" id="L51">    public static final Schema SCHEMA_0 =</span>
+        new Schema(
+            new Field(&quot;throttle_time_ms&quot;, Type.INT32, &quot;The duration in milliseconds for which the request was throttled due to a quota violation, or zero if the request did not violate any quota.&quot;),
+            new Field(&quot;error_code&quot;, Type.INT16, &quot;&quot;),
+            new Field(&quot;unknown_state_filters&quot;, new CompactArrayOf(Type.COMPACT_STRING), &quot;Set of state filters provided in the request which were unknown to the transaction coordinator&quot;),
+            new Field(&quot;transaction_states&quot;, new CompactArrayOf(TransactionState.SCHEMA_0), &quot;&quot;),
+<span class="fc" id="L57">            TaggedFieldsSection.of(</span>
+            )
+        );
+    
+<span class="fc" id="L61">    public static final Schema[] SCHEMAS = new Schema[] {</span>
+        SCHEMA_0
+    };
+    
+    public static final short LOWEST_SUPPORTED_VERSION = 0;
+    public static final short HIGHEST_SUPPORTED_VERSION = 0;
+    
+<span class="fc" id="L68">    public ListTransactionsResponseData(Readable _readable, short _version) {</span>
+<span class="fc" id="L69">        read(_readable, _version);</span>
+<span class="fc" id="L70">    }</span>
+    
+<span class="fc" id="L72">    public ListTransactionsResponseData() {</span>
+<span class="fc" id="L73">        this.throttleTimeMs = 0;</span>
+<span class="fc" id="L74">        this.errorCode = (short) 0;</span>
+<span class="fc" id="L75">        this.unknownStateFilters = new ArrayList&lt;String&gt;(0);</span>
+<span class="fc" id="L76">        this.transactionStates = new ArrayList&lt;TransactionState&gt;(0);</span>
+<span class="fc" id="L77">    }</span>
+    
+    @Override
+    public short apiKey() {
+<span class="nc" id="L81">        return 66;</span>
+    }
+    
+    @Override
+    public short lowestSupportedVersion() {
+<span class="nc" id="L86">        return 0;</span>
+    }
+    
+    @Override
+    public short highestSupportedVersion() {
+<span class="fc" id="L91">        return 0;</span>
+    }
+    
+    @Override
+    public void read(Readable _readable, short _version) {
+<span class="fc" id="L96">        this.throttleTimeMs = _readable.readInt();</span>
+<span class="fc" id="L97">        this.errorCode = _readable.readShort();</span>
+        {
+            int arrayLength;
+<span class="fc" id="L100">            arrayLength = _readable.readUnsignedVarint() - 1;</span>
+<span class="pc bpc" id="L101" title="1 of 2 branches missed.">            if (arrayLength &lt; 0) {</span>
+<span class="nc" id="L102">                throw new RuntimeException(&quot;non-nullable field unknownStateFilters was serialized as null&quot;);</span>
+            } else {
+<span class="fc" id="L104">                ArrayList&lt;String&gt; newCollection = new ArrayList&lt;&gt;(arrayLength);</span>
+<span class="pc bpc" id="L105" title="1 of 2 branches missed.">                for (int i = 0; i &lt; arrayLength; i++) {</span>
+                    int length;
+<span class="nc" id="L107">                    length = _readable.readUnsignedVarint() - 1;</span>
+<span class="nc bnc" id="L108" title="All 2 branches missed.">                    if (length &lt; 0) {</span>
+<span class="nc" id="L109">                        throw new RuntimeException(&quot;non-nullable field unknownStateFilters element was serialized as null&quot;);</span>
+<span class="nc bnc" id="L110" title="All 2 branches missed.">                    } else if (length &gt; 0x7fff) {</span>
+<span class="nc" id="L111">                        throw new RuntimeException(&quot;string field unknownStateFilters element had invalid length &quot; + length);</span>
+                    } else {
+<span class="nc" id="L113">                        newCollection.add(_readable.readString(length));</span>
+                    }
+                }
+<span class="fc" id="L116">                this.unknownStateFilters = newCollection;</span>
+            }
+        }
+        {
+            int arrayLength;
+<span class="fc" id="L121">            arrayLength = _readable.readUnsignedVarint() - 1;</span>
+<span class="pc bpc" id="L122" title="1 of 2 branches missed.">            if (arrayLength &lt; 0) {</span>
+<span class="nc" id="L123">                throw new RuntimeException(&quot;non-nullable field transactionStates was serialized as null&quot;);</span>
+            } else {
+<span class="fc" id="L125">                ArrayList&lt;TransactionState&gt; newCollection = new ArrayList&lt;&gt;(arrayLength);</span>
+<span class="fc bfc" id="L126" title="All 2 branches covered.">                for (int i = 0; i &lt; arrayLength; i++) {</span>
+<span class="fc" id="L127">                    newCollection.add(new TransactionState(_readable, _version));</span>
+                }
+<span class="fc" id="L129">                this.transactionStates = newCollection;</span>
+            }
+        }
+<span class="fc" id="L132">        this._unknownTaggedFields = null;</span>
+<span class="fc" id="L133">        int _numTaggedFields = _readable.readUnsignedVarint();</span>
+<span class="pc bpc" id="L134" title="1 of 2 branches missed.">        for (int _i = 0; _i &lt; _numTaggedFields; _i++) {</span>
+<span class="nc" id="L135">            int _tag = _readable.readUnsignedVarint();</span>
+<span class="nc" id="L136">            int _size = _readable.readUnsignedVarint();</span>
+<span class="nc" id="L137">            switch (_tag) {</span>
+                default:
+<span class="nc" id="L139">                    this._unknownTaggedFields = _readable.readUnknownTaggedField(this._unknownTaggedFields, _tag, _size);</span>
+                    break;
+            }
+        }
+<span class="fc" id="L143">    }</span>
+    
+    @Override
+    public void write(Writable _writable, ObjectSerializationCache _cache, short _version) {
+<span class="fc" id="L147">        doWrite(_writable, _cache, _version);</span>
+<span class="fc" id="L148">    }</span>
+    
+    public void doWrite(Writable _writable, ObjectSerializationCache _cache, short _version) {
+<span class="fc" id="L151">        int _numTaggedFields = 0;</span>
+<span class="fc" id="L152">        _writable.writeInt(throttleTimeMs);</span>
+<span class="fc" id="L153">        _writable.writeShort(errorCode);</span>
+<span class="fc" id="L154">        _writable.writeUnsignedVarint(unknownStateFilters.size() + 1);</span>
+<span class="pc bpc" id="L155" title="1 of 2 branches missed.">        for (String unknownStateFiltersElement : unknownStateFilters) {</span>
+            {
+<span class="nc" id="L157">                byte[] _stringBytes = _cache.getSerializedValue(unknownStateFiltersElement);</span>
+<span class="nc" id="L158">                _writable.writeUnsignedVarint(_stringBytes.length + 1);</span>
+<span class="nc" id="L159">                _writable.writeByteArray(_stringBytes);</span>
+            }
+<span class="nc" id="L161">        }</span>
+<span class="fc" id="L162">        _writable.writeUnsignedVarint(transactionStates.size() + 1);</span>
+<span class="fc bfc" id="L163" title="All 2 branches covered.">        for (TransactionState transactionStatesElement : transactionStates) {</span>
+<span class="fc" id="L164">            transactionStatesElement.write(_writable, _cache, _version);</span>
+<span class="fc" id="L165">        }</span>
+<span class="fc" id="L166">        RawTaggedFieldWriter _rawWriter = RawTaggedFieldWriter.forFields(_unknownTaggedFields);</span>
+<span class="fc" id="L167">        _numTaggedFields += _rawWriter.numFields();</span>
+<span class="fc" id="L168">        _writable.writeUnsignedVarint(_numTaggedFields);</span>
+<span class="fc" id="L169">        _rawWriter.writeRawTags(_writable, Integer.MAX_VALUE);</span>
+<span class="fc" id="L170">    }</span>
+    
+    @Override
+    public void addSize(MessageSizeAccumulator _size, ObjectSerializationCache _cache, short _version) {
+<span class="fc" id="L174">        int _numTaggedFields = 0;</span>
+<span class="fc" id="L175">        _size.addBytes(4);</span>
+<span class="fc" id="L176">        _size.addBytes(2);</span>
+        {
+<span class="fc" id="L178">            _size.addBytes(ByteUtils.sizeOfUnsignedVarint(unknownStateFilters.size() + 1));</span>
+<span class="pc bpc" id="L179" title="1 of 2 branches missed.">            for (String unknownStateFiltersElement : unknownStateFilters) {</span>
+<span class="nc" id="L180">                byte[] _stringBytes = unknownStateFiltersElement.getBytes(StandardCharsets.UTF_8);</span>
+<span class="nc bnc" id="L181" title="All 2 branches missed.">                if (_stringBytes.length &gt; 0x7fff) {</span>
+<span class="nc" id="L182">                    throw new RuntimeException(&quot;'unknownStateFiltersElement' field is too long to be serialized&quot;);</span>
+                }
+<span class="nc" id="L184">                _cache.cacheSerializedValue(unknownStateFiltersElement, _stringBytes);</span>
+<span class="nc" id="L185">                _size.addBytes(_stringBytes.length + ByteUtils.sizeOfUnsignedVarint(_stringBytes.length + 1));</span>
+<span class="nc" id="L186">            }</span>
+        }
+        {
+<span class="fc" id="L189">            _size.addBytes(ByteUtils.sizeOfUnsignedVarint(transactionStates.size() + 1));</span>
+<span class="fc bfc" id="L190" title="All 2 branches covered.">            for (TransactionState transactionStatesElement : transactionStates) {</span>
+<span class="fc" id="L191">                transactionStatesElement.addSize(_size, _cache, _version);</span>
+<span class="fc" id="L192">            }</span>
+        }
+<span class="pc bpc" id="L194" title="1 of 2 branches missed.">        if (_unknownTaggedFields != null) {</span>
+<span class="nc" id="L195">            _numTaggedFields += _unknownTaggedFields.size();</span>
+<span class="nc bnc" id="L196" title="All 2 branches missed.">            for (RawTaggedField _field : _unknownTaggedFields) {</span>
+<span class="nc" id="L197">                _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_field.tag()));</span>
+<span class="nc" id="L198">                _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_field.size()));</span>
+<span class="nc" id="L199">                _size.addBytes(_field.size());</span>
+<span class="nc" id="L200">            }</span>
+        }
+<span class="fc" id="L202">        _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_numTaggedFields));</span>
+<span class="fc" id="L203">    }</span>
+    
+    @Override
+    public boolean equals(Object obj) {
+<span class="nc bnc" id="L207" title="All 2 branches missed.">        if (!(obj instanceof ListTransactionsResponseData)) return false;</span>
+<span class="nc" id="L208">        ListTransactionsResponseData other = (ListTransactionsResponseData) obj;</span>
+<span class="nc bnc" id="L209" title="All 2 branches missed.">        if (throttleTimeMs != other.throttleTimeMs) return false;</span>
+<span class="nc bnc" id="L210" title="All 2 branches missed.">        if (errorCode != other.errorCode) return false;</span>
+<span class="nc bnc" id="L211" title="All 2 branches missed.">        if (this.unknownStateFilters == null) {</span>
+<span class="nc bnc" id="L212" title="All 2 branches missed.">            if (other.unknownStateFilters != null) return false;</span>
+        } else {
+<span class="nc bnc" id="L214" title="All 2 branches missed.">            if (!this.unknownStateFilters.equals(other.unknownStateFilters)) return false;</span>
+        }
+<span class="nc bnc" id="L216" title="All 2 branches missed.">        if (this.transactionStates == null) {</span>
+<span class="nc bnc" id="L217" title="All 2 branches missed.">            if (other.transactionStates != null) return false;</span>
+        } else {
+<span class="nc bnc" id="L219" title="All 2 branches missed.">            if (!this.transactionStates.equals(other.transactionStates)) return false;</span>
+        }
+<span class="nc" id="L221">        return MessageUtil.compareRawTaggedFields(_unknownTaggedFields, other._unknownTaggedFields);</span>
+    }
+    
+    @Override
+    public int hashCode() {
+<span class="nc" id="L226">        int hashCode = 0;</span>
+<span class="nc" id="L227">        hashCode = 31 * hashCode + throttleTimeMs;</span>
+<span class="nc" id="L228">        hashCode = 31 * hashCode + errorCode;</span>
+<span class="nc bnc" id="L229" title="All 2 branches missed.">        hashCode = 31 * hashCode + (unknownStateFilters == null ? 0 : unknownStateFilters.hashCode());</span>
+<span class="nc bnc" id="L230" title="All 2 branches missed.">        hashCode = 31 * hashCode + (transactionStates == null ? 0 : transactionStates.hashCode());</span>
+<span class="nc" id="L231">        return hashCode;</span>
+    }
+    
+    @Override
+    public ListTransactionsResponseData duplicate() {
+<span class="nc" id="L236">        ListTransactionsResponseData _duplicate = new ListTransactionsResponseData();</span>
+<span class="nc" id="L237">        _duplicate.throttleTimeMs = throttleTimeMs;</span>
+<span class="nc" id="L238">        _duplicate.errorCode = errorCode;</span>
+<span class="nc" id="L239">        ArrayList&lt;String&gt; newUnknownStateFilters = new ArrayList&lt;String&gt;(unknownStateFilters.size());</span>
+<span class="nc bnc" id="L240" title="All 2 branches missed.">        for (String _element : unknownStateFilters) {</span>
+<span class="nc" id="L241">            newUnknownStateFilters.add(_element);</span>
+<span class="nc" id="L242">        }</span>
+<span class="nc" id="L243">        _duplicate.unknownStateFilters = newUnknownStateFilters;</span>
+<span class="nc" id="L244">        ArrayList&lt;TransactionState&gt; newTransactionStates = new ArrayList&lt;TransactionState&gt;(transactionStates.size());</span>
+<span class="nc bnc" id="L245" title="All 2 branches missed.">        for (TransactionState _element : transactionStates) {</span>
+<span class="nc" id="L246">            newTransactionStates.add(_element.duplicate());</span>
+<span class="nc" id="L247">        }</span>
+<span class="nc" id="L248">        _duplicate.transactionStates = newTransactionStates;</span>
+<span class="nc" id="L249">        return _duplicate;</span>
+    }
+    
+    @Override
+    public String toString() {
+<span class="fc" id="L254">        return &quot;ListTransactionsResponseData(&quot;</span>
+            + &quot;throttleTimeMs=&quot; + throttleTimeMs
+            + &quot;, errorCode=&quot; + errorCode
+<span class="fc" id="L257">            + &quot;, unknownStateFilters=&quot; + MessageUtil.deepToString(unknownStateFilters.iterator())</span>
+<span class="fc" id="L258">            + &quot;, transactionStates=&quot; + MessageUtil.deepToString(transactionStates.iterator())</span>
+            + &quot;)&quot;;
+    }
+    
+    public int throttleTimeMs() {
+<span class="nc" id="L263">        return this.throttleTimeMs;</span>
+    }
+    
+    public short errorCode() {
+<span class="fc" id="L267">        return this.errorCode;</span>
+    }
+    
+    public List&lt;String&gt; unknownStateFilters() {
+<span class="nc" id="L271">        return this.unknownStateFilters;</span>
+    }
+    
+    public List&lt;TransactionState&gt; transactionStates() {
+<span class="fc" id="L275">        return this.transactionStates;</span>
+    }
+    
+    @Override
+    public List&lt;RawTaggedField&gt; unknownTaggedFields() {
+<span class="nc bnc" id="L280" title="All 2 branches missed.">        if (_unknownTaggedFields == null) {</span>
+<span class="nc" id="L281">            _unknownTaggedFields = new ArrayList&lt;&gt;(0);</span>
+        }
+<span class="nc" id="L283">        return _unknownTaggedFields;</span>
+    }
+    
+    public ListTransactionsResponseData setThrottleTimeMs(int v) {
+<span class="fc" id="L287">        this.throttleTimeMs = v;</span>
+<span class="fc" id="L288">        return this;</span>
+    }
+    
+    public ListTransactionsResponseData setErrorCode(short v) {
+<span class="fc" id="L292">        this.errorCode = v;</span>
+<span class="fc" id="L293">        return this;</span>
+    }
+    
+    public ListTransactionsResponseData setUnknownStateFilters(List&lt;String&gt; v) {
+<span class="nc" id="L297">        this.unknownStateFilters = v;</span>
+<span class="nc" id="L298">        return this;</span>
+    }
+    
+    public ListTransactionsResponseData setTransactionStates(List&lt;TransactionState&gt; v) {
+<span class="fc" id="L302">        this.transactionStates = v;</span>
+<span class="fc" id="L303">        return this;</span>
+    }
+    
+    public static class TransactionState implements Message {
+        String transactionalId;
+        long producerId;
+        String transactionState;
+        private List&lt;RawTaggedField&gt; _unknownTaggedFields;
+        
+<span class="fc" id="L312">        public static final Schema SCHEMA_0 =</span>
+            new Schema(
+                new Field(&quot;transactional_id&quot;, Type.COMPACT_STRING, &quot;&quot;),
+                new Field(&quot;producer_id&quot;, Type.INT64, &quot;&quot;),
+                new Field(&quot;transaction_state&quot;, Type.COMPACT_STRING, &quot;The current transaction state of the producer&quot;),
+<span class="fc" id="L317">                TaggedFieldsSection.of(</span>
+                )
+            );
+        
+<span class="fc" id="L321">        public static final Schema[] SCHEMAS = new Schema[] {</span>
+            SCHEMA_0
+        };
+        
+        public static final short LOWEST_SUPPORTED_VERSION = 0;
+        public static final short HIGHEST_SUPPORTED_VERSION = 0;
+        
+<span class="fc" id="L328">        public TransactionState(Readable _readable, short _version) {</span>
+<span class="fc" id="L329">            read(_readable, _version);</span>
+<span class="fc" id="L330">        }</span>
+        
+<span class="fc" id="L332">        public TransactionState() {</span>
+<span class="fc" id="L333">            this.transactionalId = &quot;&quot;;</span>
+<span class="fc" id="L334">            this.producerId = 0L;</span>
+<span class="fc" id="L335">            this.transactionState = &quot;&quot;;</span>
+<span class="fc" id="L336">        }</span>
+        
+        
+        @Override
+        public short lowestSupportedVersion() {
+<span class="nc" id="L341">            return 0;</span>
+        }
+        
+        @Override
+        public short highestSupportedVersion() {
+<span class="nc" id="L346">            return 0;</span>
+        }
+        
+        @Override
+        public void read(Readable _readable, short _version) {
+<span class="pc bpc" id="L351" title="1 of 2 branches missed.">            if (_version &gt; 0) {</span>
+<span class="nc" id="L352">                throw new UnsupportedVersionException(&quot;Can't read version &quot; + _version + &quot; of TransactionState&quot;);</span>
+            }
+            {
+                int length;
+<span class="fc" id="L356">                length = _readable.readUnsignedVarint() - 1;</span>
+<span class="pc bpc" id="L357" title="1 of 2 branches missed.">                if (length &lt; 0) {</span>
+<span class="nc" id="L358">                    throw new RuntimeException(&quot;non-nullable field transactionalId was serialized as null&quot;);</span>
+<span class="pc bpc" id="L359" title="1 of 2 branches missed.">                } else if (length &gt; 0x7fff) {</span>
+<span class="nc" id="L360">                    throw new RuntimeException(&quot;string field transactionalId had invalid length &quot; + length);</span>
+                } else {
+<span class="fc" id="L362">                    this.transactionalId = _readable.readString(length);</span>
+                }
+            }
+<span class="fc" id="L365">            this.producerId = _readable.readLong();</span>
+            {
+                int length;
+<span class="fc" id="L368">                length = _readable.readUnsignedVarint() - 1;</span>
+<span class="pc bpc" id="L369" title="1 of 2 branches missed.">                if (length &lt; 0) {</span>
+<span class="nc" id="L370">                    throw new RuntimeException(&quot;non-nullable field transactionState was serialized as null&quot;);</span>
+<span class="pc bpc" id="L371" title="1 of 2 branches missed.">                } else if (length &gt; 0x7fff) {</span>
+<span class="nc" id="L372">                    throw new RuntimeException(&quot;string field transactionState had invalid length &quot; + length);</span>
+                } else {
+<span class="fc" id="L374">                    this.transactionState = _readable.readString(length);</span>
+                }
+            }
+<span class="fc" id="L377">            this._unknownTaggedFields = null;</span>
+<span class="fc" id="L378">            int _numTaggedFields = _readable.readUnsignedVarint();</span>
+<span class="pc bpc" id="L379" title="1 of 2 branches missed.">            for (int _i = 0; _i &lt; _numTaggedFields; _i++) {</span>
+<span class="nc" id="L380">                int _tag = _readable.readUnsignedVarint();</span>
+<span class="nc" id="L381">                int _size = _readable.readUnsignedVarint();</span>
+<span class="nc" id="L382">                switch (_tag) {</span>
+                    default:
+<span class="nc" id="L384">                        this._unknownTaggedFields = _readable.readUnknownTaggedField(this._unknownTaggedFields, _tag, _size);</span>
+                        break;
+                }
+            }
+<span class="fc" id="L388">        }</span>
+        
+        @Override
+        public void write(Writable _writable, ObjectSerializationCache _cache, short _version) {
+<span class="fc" id="L392">            doWrite(_writable, _cache, _version);</span>
+<span class="fc" id="L393">        }</span>
+        
+        public void doWrite(Writable _writable, ObjectSerializationCache _cache, short _version) {
+<span class="fc" id="L396">            int _numTaggedFields = 0;</span>
+            {
+<span class="fc" id="L398">                byte[] _stringBytes = _cache.getSerializedValue(transactionalId);</span>
+<span class="fc" id="L399">                _writable.writeUnsignedVarint(_stringBytes.length + 1);</span>
+<span class="fc" id="L400">                _writable.writeByteArray(_stringBytes);</span>
+            }
+<span class="fc" id="L402">            _writable.writeLong(producerId);</span>
+            {
+<span class="fc" id="L404">                byte[] _stringBytes = _cache.getSerializedValue(transactionState);</span>
+<span class="fc" id="L405">                _writable.writeUnsignedVarint(_stringBytes.length + 1);</span>
+<span class="fc" id="L406">                _writable.writeByteArray(_stringBytes);</span>
+            }
+<span class="fc" id="L408">            RawTaggedFieldWriter _rawWriter = RawTaggedFieldWriter.forFields(_unknownTaggedFields);</span>
+<span class="fc" id="L409">            _numTaggedFields += _rawWriter.numFields();</span>
+<span class="fc" id="L410">            _writable.writeUnsignedVarint(_numTaggedFields);</span>
+<span class="fc" id="L411">            _rawWriter.writeRawTags(_writable, Integer.MAX_VALUE);</span>
+<span class="fc" id="L412">        }</span>
+        
+        @Override
+        public void addSize(MessageSizeAccumulator _size, ObjectSerializationCache _cache, short _version) {
+<span class="fc" id="L416">            int _numTaggedFields = 0;</span>
+<span class="pc bpc" id="L417" title="1 of 2 branches missed.">            if (_version &gt; 0) {</span>
+<span class="nc" id="L418">                throw new UnsupportedVersionException(&quot;Can't size version &quot; + _version + &quot; of TransactionState&quot;);</span>
+            }
+            {
+<span class="fc" id="L421">                byte[] _stringBytes = transactionalId.getBytes(StandardCharsets.UTF_8);</span>
+<span class="pc bpc" id="L422" title="1 of 2 branches missed.">                if (_stringBytes.length &gt; 0x7fff) {</span>
+<span class="nc" id="L423">                    throw new RuntimeException(&quot;'transactionalId' field is too long to be serialized&quot;);</span>
+                }
+<span class="fc" id="L425">                _cache.cacheSerializedValue(transactionalId, _stringBytes);</span>
+<span class="fc" id="L426">                _size.addBytes(_stringBytes.length + ByteUtils.sizeOfUnsignedVarint(_stringBytes.length + 1));</span>
+            }
+<span class="fc" id="L428">            _size.addBytes(8);</span>
+            {
+<span class="fc" id="L430">                byte[] _stringBytes = transactionState.getBytes(StandardCharsets.UTF_8);</span>
+<span class="pc bpc" id="L431" title="1 of 2 branches missed.">                if (_stringBytes.length &gt; 0x7fff) {</span>
+<span class="nc" id="L432">                    throw new RuntimeException(&quot;'transactionState' field is too long to be serialized&quot;);</span>
+                }
+<span class="fc" id="L434">                _cache.cacheSerializedValue(transactionState, _stringBytes);</span>
+<span class="fc" id="L435">                _size.addBytes(_stringBytes.length + ByteUtils.sizeOfUnsignedVarint(_stringBytes.length + 1));</span>
+            }
+<span class="pc bpc" id="L437" title="1 of 2 branches missed.">            if (_unknownTaggedFields != null) {</span>
+<span class="nc" id="L438">                _numTaggedFields += _unknownTaggedFields.size();</span>
+<span class="nc bnc" id="L439" title="All 2 branches missed.">                for (RawTaggedField _field : _unknownTaggedFields) {</span>
+<span class="nc" id="L440">                    _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_field.tag()));</span>
+<span class="nc" id="L441">                    _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_field.size()));</span>
+<span class="nc" id="L442">                    _size.addBytes(_field.size());</span>
+<span class="nc" id="L443">                }</span>
+            }
+<span class="fc" id="L445">            _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_numTaggedFields));</span>
+<span class="fc" id="L446">        }</span>
+        
+        @Override
+        public boolean equals(Object obj) {
+<span class="nc bnc" id="L450" title="All 2 branches missed.">            if (!(obj instanceof TransactionState)) return false;</span>
+<span class="nc" id="L451">            TransactionState other = (TransactionState) obj;</span>
+<span class="nc bnc" id="L452" title="All 2 branches missed.">            if (this.transactionalId == null) {</span>
+<span class="nc bnc" id="L453" title="All 2 branches missed.">                if (other.transactionalId != null) return false;</span>
+            } else {
+<span class="nc bnc" id="L455" title="All 2 branches missed.">                if (!this.transactionalId.equals(other.transactionalId)) return false;</span>
+            }
+<span class="nc bnc" id="L457" title="All 2 branches missed.">            if (producerId != other.producerId) return false;</span>
+<span class="nc bnc" id="L458" title="All 2 branches missed.">            if (this.transactionState == null) {</span>
+<span class="nc bnc" id="L459" title="All 2 branches missed.">                if (other.transactionState != null) return false;</span>
+            } else {
+<span class="nc bnc" id="L461" title="All 2 branches missed.">                if (!this.transactionState.equals(other.transactionState)) return false;</span>
+            }
+<span class="nc" id="L463">            return MessageUtil.compareRawTaggedFields(_unknownTaggedFields, other._unknownTaggedFields);</span>
+        }
+        
+        @Override
+        public int hashCode() {
+<span class="nc" id="L468">            int hashCode = 0;</span>
+<span class="nc bnc" id="L469" title="All 2 branches missed.">            hashCode = 31 * hashCode + (transactionalId == null ? 0 : transactionalId.hashCode());</span>
+<span class="nc" id="L470">            hashCode = 31 * hashCode + ((int) (producerId &gt;&gt; 32) ^ (int) producerId);</span>
+<span class="nc bnc" id="L471" title="All 2 branches missed.">            hashCode = 31 * hashCode + (transactionState == null ? 0 : transactionState.hashCode());</span>
+<span class="nc" id="L472">            return hashCode;</span>
+        }
+        
+        @Override
+        public TransactionState duplicate() {
+<span class="nc" id="L477">            TransactionState _duplicate = new TransactionState();</span>
+<span class="nc" id="L478">            _duplicate.transactionalId = transactionalId;</span>
+<span class="nc" id="L479">            _duplicate.producerId = producerId;</span>
+<span class="nc" id="L480">            _duplicate.transactionState = transactionState;</span>
+<span class="nc" id="L481">            return _duplicate;</span>
+        }
+        
+        @Override
+        public String toString() {
+<span class="fc" id="L486">            return &quot;TransactionState(&quot;</span>
+<span class="pc bpc" id="L487" title="1 of 2 branches missed.">                + &quot;transactionalId=&quot; + ((transactionalId == null) ? &quot;null&quot; : &quot;'&quot; + transactionalId.toString() + &quot;'&quot;)</span>
+                + &quot;, producerId=&quot; + producerId
+<span class="pc bpc" id="L489" title="1 of 2 branches missed.">                + &quot;, transactionState=&quot; + ((transactionState == null) ? &quot;null&quot; : &quot;'&quot; + transactionState.toString() + &quot;'&quot;)</span>
+                + &quot;)&quot;;
+        }
+        
+        public String transactionalId() {
+<span class="fc" id="L494">            return this.transactionalId;</span>
+        }
+        
+        public long producerId() {
+<span class="fc" id="L498">            return this.producerId;</span>
+        }
+        
+        public String transactionState() {
+<span class="fc" id="L502">            return this.transactionState;</span>
+        }
+        
+        @Override
+        public List&lt;RawTaggedField&gt; unknownTaggedFields() {
+<span class="nc bnc" id="L507" title="All 2 branches missed.">            if (_unknownTaggedFields == null) {</span>
+<span class="nc" id="L508">                _unknownTaggedFields = new ArrayList&lt;&gt;(0);</span>
+            }
+<span class="nc" id="L510">            return _unknownTaggedFields;</span>
+        }
+        
+        public TransactionState setTransactionalId(String v) {
+<span class="fc" id="L514">            this.transactionalId = v;</span>
+<span class="fc" id="L515">            return this;</span>
+        }
+        
+        public TransactionState setProducerId(long v) {
+<span class="fc" id="L519">            this.producerId = v;</span>
+<span class="fc" id="L520">            return this;</span>
+        }
+        
+        public TransactionState setTransactionState(String v) {
+<span class="fc" id="L524">            this.transactionState = v;</span>
+<span class="fc" id="L525">            return this;</span>
+        }
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

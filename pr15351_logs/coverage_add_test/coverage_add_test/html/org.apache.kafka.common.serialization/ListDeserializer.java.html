@@ -1,0 +1,192 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>ListDeserializer.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common.serialization</a> &gt; <span class="el_source">ListDeserializer.java</span></div><h1>ListDeserializer.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.common.serialization;
+
+import static org.apache.kafka.common.serialization.Serdes.ListSerde.SerializationStrategy;
+import static org.apache.kafka.common.utils.Utils.mkEntry;
+import static org.apache.kafka.common.utils.Utils.mkMap;
+
+import java.io.ByteArrayInputStream;
+import java.io.DataInputStream;
+import java.io.IOException;
+import java.lang.reflect.Constructor;
+import java.lang.reflect.InvocationTargetException;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import org.apache.kafka.clients.CommonClientConfigs;
+import org.apache.kafka.common.KafkaException;
+import org.apache.kafka.common.config.ConfigException;
+import org.apache.kafka.common.errors.SerializationException;
+import org.apache.kafka.common.serialization.Serdes.ListSerde;
+import org.apache.kafka.common.utils.Utils;
+
+public class ListDeserializer&lt;Inner&gt; implements Deserializer&lt;List&lt;Inner&gt;&gt; {
+
+<span class="fc" id="L40">    private static final Map&lt;Class&lt;? extends Deserializer&lt;?&gt;&gt;, Integer&gt; FIXED_LENGTH_DESERIALIZERS = mkMap(</span>
+<span class="fc" id="L41">        mkEntry(ShortDeserializer.class, Short.BYTES),</span>
+<span class="fc" id="L42">        mkEntry(IntegerDeserializer.class, Integer.BYTES),</span>
+<span class="fc" id="L43">        mkEntry(FloatDeserializer.class, Float.BYTES),</span>
+<span class="fc" id="L44">        mkEntry(LongDeserializer.class, Long.BYTES),</span>
+<span class="fc" id="L45">        mkEntry(DoubleDeserializer.class, Double.BYTES),</span>
+<span class="fc" id="L46">        mkEntry(UUIDDeserializer.class, 36)</span>
+    );
+
+    private Deserializer&lt;Inner&gt; inner;
+    private Class&lt;?&gt; listClass;
+    private Integer primitiveSize;
+
+<span class="fc" id="L53">    public ListDeserializer() {}</span>
+
+<span class="fc" id="L55">    public &lt;L extends List&lt;Inner&gt;&gt; ListDeserializer(Class&lt;L&gt; listClass, Deserializer&lt;Inner&gt; inner) {</span>
+<span class="pc bpc" id="L56" title="2 of 4 branches missed.">        if (listClass == null || inner == null) {</span>
+<span class="nc" id="L57">            throw new IllegalArgumentException(&quot;ListDeserializer requires both \&quot;listClass\&quot; and \&quot;innerDeserializer\&quot; parameters to be provided during initialization&quot;);</span>
+        }
+<span class="fc" id="L59">        this.listClass = listClass;</span>
+<span class="fc" id="L60">        this.inner = inner;</span>
+<span class="fc" id="L61">        this.primitiveSize = FIXED_LENGTH_DESERIALIZERS.get(inner.getClass());</span>
+<span class="fc" id="L62">    }</span>
+
+    public Deserializer&lt;Inner&gt; innerDeserializer() {
+<span class="fc" id="L65">        return inner;</span>
+    }
+
+    @Override
+    public void configure(Map&lt;String, ?&gt; configs, boolean isKey) {
+<span class="pc bpc" id="L70" title="1 of 4 branches missed.">        if (listClass != null || inner != null) {</span>
+<span class="fc" id="L71">            throw new ConfigException(&quot;List deserializer was already initialized using a non-default constructor&quot;);</span>
+        }
+<span class="fc" id="L73">        configureListClass(configs, isKey);</span>
+<span class="fc" id="L74">        configureInnerSerde(configs, isKey);</span>
+<span class="fc" id="L75">    }</span>
+
+    private void configureListClass(Map&lt;String, ?&gt; configs, boolean isKey) {
+<span class="fc bfc" id="L78" title="All 2 branches covered.">        String listTypePropertyName = isKey ? CommonClientConfigs.DEFAULT_LIST_KEY_SERDE_TYPE_CLASS : CommonClientConfigs.DEFAULT_LIST_VALUE_SERDE_TYPE_CLASS;</span>
+<span class="fc" id="L79">        final Object listClassOrName = configs.get(listTypePropertyName);</span>
+<span class="fc bfc" id="L80" title="All 2 branches covered.">        if (listClassOrName == null) {</span>
+<span class="fc" id="L81">            throw new ConfigException(&quot;Not able to determine the list class because it was neither passed via the constructor nor set in the config.&quot;);</span>
+        }
+        try {
+<span class="fc bfc" id="L84" title="All 2 branches covered.">            if (listClassOrName instanceof String) {</span>
+<span class="fc" id="L85">                listClass = Utils.loadClass((String) listClassOrName, Object.class);</span>
+<span class="fc bfc" id="L86" title="All 2 branches covered.">            } else if (listClassOrName instanceof Class) {</span>
+<span class="fc" id="L87">                listClass = (Class&lt;?&gt;) listClassOrName;</span>
+            } else {
+<span class="fc" id="L89">                throw new KafkaException(&quot;Could not determine the list class instance using \&quot;&quot; + listTypePropertyName + &quot;\&quot; property.&quot;);</span>
+            }
+<span class="fc" id="L91">        } catch (final ClassNotFoundException e) {</span>
+<span class="fc" id="L92">            throw new ConfigException(listTypePropertyName, listClassOrName, &quot;Deserializer's list class \&quot;&quot; + listClassOrName + &quot;\&quot; could not be found.&quot;);</span>
+<span class="fc" id="L93">        }</span>
+<span class="fc" id="L94">    }</span>
+
+    @SuppressWarnings(&quot;unchecked&quot;)
+    private void configureInnerSerde(Map&lt;String, ?&gt; configs, boolean isKey) {
+<span class="fc bfc" id="L98" title="All 2 branches covered.">        String innerSerdePropertyName = isKey ? CommonClientConfigs.DEFAULT_LIST_KEY_SERDE_INNER_CLASS : CommonClientConfigs.DEFAULT_LIST_VALUE_SERDE_INNER_CLASS;</span>
+<span class="fc" id="L99">        final Object innerSerdeClassOrName = configs.get(innerSerdePropertyName);</span>
+<span class="fc bfc" id="L100" title="All 2 branches covered.">        if (innerSerdeClassOrName == null) {</span>
+<span class="fc" id="L101">            throw new ConfigException(&quot;Not able to determine the inner serde class because it was neither passed via the constructor nor set in the config.&quot;);</span>
+        }
+        try {
+<span class="fc bfc" id="L104" title="All 2 branches covered.">            if (innerSerdeClassOrName instanceof String) {</span>
+<span class="fc" id="L105">                inner = Utils.newInstance((String) innerSerdeClassOrName, Serde.class).deserializer();</span>
+<span class="fc bfc" id="L106" title="All 2 branches covered.">            } else if (innerSerdeClassOrName instanceof Class) {</span>
+<span class="fc" id="L107">                inner = (Deserializer&lt;Inner&gt;) ((Serde) Utils.newInstance((Class) innerSerdeClassOrName)).deserializer();</span>
+            } else {
+<span class="fc" id="L109">                throw new KafkaException(&quot;Could not determine the inner serde class instance using \&quot;&quot; + innerSerdePropertyName + &quot;\&quot; property.&quot;);</span>
+            }
+<span class="fc" id="L111">            inner.configure(configs, isKey);</span>
+<span class="fc" id="L112">            primitiveSize = FIXED_LENGTH_DESERIALIZERS.get(inner.getClass());</span>
+<span class="fc" id="L113">        } catch (final ClassNotFoundException e) {</span>
+<span class="fc" id="L114">            throw new ConfigException(innerSerdePropertyName, innerSerdeClassOrName, &quot;Deserializer's inner serde class \&quot;&quot; + innerSerdeClassOrName + &quot;\&quot; could not be found.&quot;);</span>
+<span class="fc" id="L115">        }</span>
+<span class="fc" id="L116">    }</span>
+
+    @SuppressWarnings(&quot;unchecked&quot;)
+    private List&lt;Inner&gt; createListInstance(int listSize) {
+        try {
+            Constructor&lt;List&lt;Inner&gt;&gt; listConstructor;
+            try {
+<span class="fc" id="L123">                listConstructor = (Constructor&lt;List&lt;Inner&gt;&gt;) listClass.getConstructor(Integer.TYPE);</span>
+<span class="fc" id="L124">                return listConstructor.newInstance(listSize);</span>
+<span class="fc" id="L125">            } catch (NoSuchMethodException e) {</span>
+<span class="fc" id="L126">                listConstructor = (Constructor&lt;List&lt;Inner&gt;&gt;) listClass.getConstructor();</span>
+<span class="fc" id="L127">                return listConstructor.newInstance();</span>
+            }
+<span class="nc" id="L129">        } catch (InstantiationException | IllegalAccessException | NoSuchMethodException |</span>
+                IllegalArgumentException | InvocationTargetException e) {
+<span class="nc" id="L131">            throw new KafkaException(&quot;Could not construct a list instance of \&quot;&quot; + listClass.getCanonicalName() + &quot;\&quot;&quot;, e);</span>
+        }
+    }
+
+    private SerializationStrategy parseSerializationStrategyFlag(final int serializationStrategyFlag) throws IOException {
+<span class="pc bpc" id="L136" title="2 of 4 branches missed.">        if (serializationStrategyFlag &lt; 0 || serializationStrategyFlag &gt;= SerializationStrategy.VALUES.length) {</span>
+<span class="nc" id="L137">            throw new SerializationException(&quot;Invalid serialization strategy flag value&quot;);</span>
+        }
+<span class="fc" id="L139">        return SerializationStrategy.VALUES[serializationStrategyFlag];</span>
+    }
+
+    private List&lt;Integer&gt; deserializeNullIndexList(final DataInputStream dis) throws IOException {
+<span class="fc" id="L143">        int nullIndexListSize = dis.readInt();</span>
+<span class="fc" id="L144">        List&lt;Integer&gt; nullIndexList = new ArrayList&lt;&gt;(nullIndexListSize);</span>
+<span class="fc bfc" id="L145" title="All 2 branches covered.">        while (nullIndexListSize != 0) {</span>
+<span class="fc" id="L146">            nullIndexList.add(dis.readInt());</span>
+<span class="fc" id="L147">            nullIndexListSize--;</span>
+        }
+<span class="fc" id="L149">        return nullIndexList;</span>
+    }
+
+    @Override
+    public List&lt;Inner&gt; deserialize(String topic, byte[] data) {
+<span class="fc bfc" id="L154" title="All 2 branches covered.">        if (data == null) {</span>
+<span class="fc" id="L155">            return null;</span>
+        }
+<span class="fc" id="L157">        try (final DataInputStream dis = new DataInputStream(new ByteArrayInputStream(data))) {</span>
+<span class="fc" id="L158">            SerializationStrategy serStrategy = parseSerializationStrategyFlag(dis.readByte());</span>
+<span class="fc" id="L159">            List&lt;Integer&gt; nullIndexList = null;</span>
+<span class="fc bfc" id="L160" title="All 2 branches covered.">            if (serStrategy == SerializationStrategy.CONSTANT_SIZE) {</span>
+                // In CONSTANT_SIZE strategy, indexes of null entries are decoded from a null index list
+<span class="fc" id="L162">                nullIndexList = deserializeNullIndexList(dis);</span>
+            }
+<span class="fc" id="L164">            final int size = dis.readInt();</span>
+<span class="fc" id="L165">            List&lt;Inner&gt; deserializedList = createListInstance(size);</span>
+<span class="fc bfc" id="L166" title="All 2 branches covered.">            for (int i = 0; i &lt; size; i++) {</span>
+<span class="fc bfc" id="L167" title="All 2 branches covered.">                int entrySize = serStrategy == SerializationStrategy.CONSTANT_SIZE ? primitiveSize : dis.readInt();</span>
+<span class="fc bfc" id="L168" title="All 6 branches covered.">                if (entrySize == ListSerde.NULL_ENTRY_VALUE || (nullIndexList != null &amp;&amp; nullIndexList.contains(i))) {</span>
+<span class="fc" id="L169">                    deserializedList.add(null);</span>
+<span class="fc" id="L170">                    continue;</span>
+                }
+<span class="fc" id="L172">                byte[] payload = new byte[entrySize];</span>
+<span class="pc bpc" id="L173" title="1 of 2 branches missed.">                if (dis.read(payload) == -1) {</span>
+<span class="nc" id="L174">                    throw new SerializationException(&quot;End of the stream was reached prematurely&quot;);</span>
+                }
+<span class="fc" id="L176">                deserializedList.add(inner.deserialize(topic, payload));</span>
+            }
+<span class="fc" id="L178">            return deserializedList;</span>
+<span class="nc" id="L179">        } catch (IOException e) {</span>
+<span class="nc" id="L180">            throw new KafkaException(&quot;Unable to deserialize into a List&quot;, e);</span>
+        }
+    }
+
+    @Override
+    public void close() {
+<span class="nc bnc" id="L186" title="All 2 branches missed.">        if (inner != null) {</span>
+<span class="nc" id="L187">            inner.close();</span>
+        }
+<span class="nc" id="L189">    }</span>
+
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

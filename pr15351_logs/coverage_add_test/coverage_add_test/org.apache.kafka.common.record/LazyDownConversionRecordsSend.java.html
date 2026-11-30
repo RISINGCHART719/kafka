@@ -1,0 +1,107 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>LazyDownConversionRecordsSend.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common.record</a> &gt; <span class="el_source">LazyDownConversionRecordsSend.java</span></div><h1>LazyDownConversionRecordsSend.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.common.record;
+
+import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.errors.UnsupportedCompressionTypeException;
+import org.apache.kafka.common.network.TransferableChannel;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.util.Iterator;
+
+/**
+ * Encapsulation for {@link RecordsSend} for {@link LazyDownConversionRecords}. Records are down-converted in batches and
+ * on-demand when {@link #writeTo} method is called.
+ */
+public final class LazyDownConversionRecordsSend extends RecordsSend&lt;LazyDownConversionRecords&gt; {
+<span class="fc" id="L35">    private static final Logger log = LoggerFactory.getLogger(LazyDownConversionRecordsSend.class);</span>
+    private static final int MAX_READ_SIZE = 128 * 1024;
+    static final int MIN_OVERFLOW_MESSAGE_LENGTH = Records.LOG_OVERHEAD;
+
+    private RecordConversionStats recordConversionStats;
+    private RecordsSend convertedRecordsWriter;
+    private Iterator&lt;ConvertedRecords&lt;?&gt;&gt; convertedRecordsIterator;
+
+    public LazyDownConversionRecordsSend(LazyDownConversionRecords records) {
+<span class="fc" id="L44">        super(records, records.sizeInBytes());</span>
+<span class="fc" id="L45">        convertedRecordsWriter = null;</span>
+<span class="fc" id="L46">        recordConversionStats = new RecordConversionStats();</span>
+<span class="fc" id="L47">        convertedRecordsIterator = records().iterator(MAX_READ_SIZE);</span>
+<span class="fc" id="L48">    }</span>
+
+    private MemoryRecords buildOverflowBatch(int remaining) {
+        // We do not have any records left to down-convert. Construct an overflow message for the length remaining.
+        // This message will be ignored by the consumer because its length will be past the length of maximum
+        // possible response size.
+        // DefaultRecordBatch =&gt;
+        //      BaseOffset =&gt; Int64
+        //      Length =&gt; Int32
+        //      ...
+<span class="fc" id="L58">        ByteBuffer overflowMessageBatch = ByteBuffer.allocate(</span>
+<span class="fc" id="L59">                Math.max(MIN_OVERFLOW_MESSAGE_LENGTH, Math.min(remaining + 1, MAX_READ_SIZE)));</span>
+<span class="fc" id="L60">        overflowMessageBatch.putLong(-1L);</span>
+
+        // Fill in the length of the overflow batch. A valid batch must be at least as long as the minimum batch
+        // overhead.
+<span class="fc" id="L64">        overflowMessageBatch.putInt(Math.max(remaining + 1, DefaultRecordBatch.RECORD_BATCH_OVERHEAD));</span>
+<span class="fc" id="L65">        log.debug(&quot;Constructed overflow message batch for partition {} with length={}&quot;, topicPartition(), remaining);</span>
+<span class="fc" id="L66">        return MemoryRecords.readableRecords(overflowMessageBatch);</span>
+    }
+
+    @Override
+    public long writeTo(TransferableChannel channel, long previouslyWritten, int remaining) throws IOException {
+<span class="pc bpc" id="L71" title="1 of 4 branches missed.">        if (convertedRecordsWriter == null || convertedRecordsWriter.completed()) {</span>
+            MemoryRecords convertedRecords;
+
+            try {
+                // Check if we have more chunks left to down-convert
+<span class="fc bfc" id="L76" title="All 2 branches covered.">                if (convertedRecordsIterator.hasNext()) {</span>
+                    // Get next chunk of down-converted messages
+<span class="fc" id="L78">                    ConvertedRecords&lt;?&gt; recordsAndStats = convertedRecordsIterator.next();</span>
+<span class="fc" id="L79">                    convertedRecords = (MemoryRecords) recordsAndStats.records();</span>
+<span class="fc" id="L80">                    recordConversionStats.add(recordsAndStats.recordConversionStats());</span>
+<span class="fc" id="L81">                    log.debug(&quot;Down-converted records for partition {} with length={}&quot;, topicPartition(), convertedRecords.sizeInBytes());</span>
+<span class="fc" id="L82">                } else {</span>
+<span class="fc" id="L83">                    convertedRecords = buildOverflowBatch(remaining);</span>
+                }
+<span class="nc" id="L85">            } catch (UnsupportedCompressionTypeException e) {</span>
+                // We have encountered a compression type which does not support down-conversion (e.g. zstd).
+                // Since we have already sent at least one batch and we have committed to the fetch size, we
+                // send an overflow batch. The consumer will read the first few records and then fetch from the
+                // offset of the batch which has the unsupported compression type. At that time, we will
+                // send back the UNSUPPORTED_COMPRESSION_TYPE erro which will allow the consumer to fail gracefully.
+<span class="nc" id="L91">                convertedRecords = buildOverflowBatch(remaining);</span>
+<span class="fc" id="L92">            }</span>
+
+<span class="fc" id="L94">            convertedRecordsWriter = new DefaultRecordsSend&lt;&gt;(convertedRecords, Math.min(convertedRecords.sizeInBytes(), remaining));</span>
+        }
+<span class="fc" id="L96">        return convertedRecordsWriter.writeTo(channel);</span>
+    }
+
+    public RecordConversionStats recordConversionStats() {
+<span class="nc" id="L100">        return recordConversionStats;</span>
+    }
+
+    public TopicPartition topicPartition() {
+<span class="fc" id="L104">        return records().topicPartition();</span>
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

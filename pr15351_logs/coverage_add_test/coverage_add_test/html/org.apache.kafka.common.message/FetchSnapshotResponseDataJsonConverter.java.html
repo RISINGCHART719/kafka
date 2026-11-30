@@ -1,0 +1,250 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>FetchSnapshotResponseDataJsonConverter.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common.message</a> &gt; <span class="el_source">FetchSnapshotResponseDataJsonConverter.java</span></div><h1>FetchSnapshotResponseDataJsonConverter.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+// THIS CODE IS AUTOMATICALLY GENERATED.  DO NOT EDIT.
+
+package org.apache.kafka.common.message;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.BinaryNode;
+import com.fasterxml.jackson.databind.node.IntNode;
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+import com.fasterxml.jackson.databind.node.LongNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.fasterxml.jackson.databind.node.ShortNode;
+import com.fasterxml.jackson.databind.node.TextNode;
+import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import org.apache.kafka.common.protocol.MessageUtil;
+import org.apache.kafka.common.record.MemoryRecords;
+
+import static org.apache.kafka.common.message.FetchSnapshotResponseData.*;
+
+<span class="nc" id="L38">public class FetchSnapshotResponseDataJsonConverter {</span>
+    public static FetchSnapshotResponseData read(JsonNode _node, short _version) {
+<span class="nc" id="L40">        FetchSnapshotResponseData _object = new FetchSnapshotResponseData();</span>
+<span class="nc" id="L41">        JsonNode _throttleTimeMsNode = _node.get(&quot;throttleTimeMs&quot;);</span>
+<span class="nc bnc" id="L42" title="All 2 branches missed.">        if (_throttleTimeMsNode == null) {</span>
+<span class="nc" id="L43">            throw new RuntimeException(&quot;FetchSnapshotResponseData: unable to locate field 'throttleTimeMs', which is mandatory in version &quot; + _version);</span>
+        } else {
+<span class="nc" id="L45">            _object.throttleTimeMs = MessageUtil.jsonNodeToInt(_throttleTimeMsNode, &quot;FetchSnapshotResponseData&quot;);</span>
+        }
+<span class="nc" id="L47">        JsonNode _errorCodeNode = _node.get(&quot;errorCode&quot;);</span>
+<span class="nc bnc" id="L48" title="All 2 branches missed.">        if (_errorCodeNode == null) {</span>
+<span class="nc" id="L49">            throw new RuntimeException(&quot;FetchSnapshotResponseData: unable to locate field 'errorCode', which is mandatory in version &quot; + _version);</span>
+        } else {
+<span class="nc" id="L51">            _object.errorCode = MessageUtil.jsonNodeToShort(_errorCodeNode, &quot;FetchSnapshotResponseData&quot;);</span>
+        }
+<span class="nc" id="L53">        JsonNode _topicsNode = _node.get(&quot;topics&quot;);</span>
+<span class="nc bnc" id="L54" title="All 2 branches missed.">        if (_topicsNode == null) {</span>
+<span class="nc" id="L55">            throw new RuntimeException(&quot;FetchSnapshotResponseData: unable to locate field 'topics', which is mandatory in version &quot; + _version);</span>
+        } else {
+<span class="nc bnc" id="L57" title="All 2 branches missed.">            if (!_topicsNode.isArray()) {</span>
+<span class="nc" id="L58">                throw new RuntimeException(&quot;FetchSnapshotResponseData expected a JSON array, but got &quot; + _node.getNodeType());</span>
+            }
+<span class="nc" id="L60">            ArrayList&lt;TopicSnapshot&gt; _collection = new ArrayList&lt;TopicSnapshot&gt;(_topicsNode.size());</span>
+<span class="nc" id="L61">            _object.topics = _collection;</span>
+<span class="nc bnc" id="L62" title="All 2 branches missed.">            for (JsonNode _element : _topicsNode) {</span>
+<span class="nc" id="L63">                _collection.add(TopicSnapshotJsonConverter.read(_element, _version));</span>
+<span class="nc" id="L64">            }</span>
+        }
+<span class="nc" id="L66">        return _object;</span>
+    }
+    public static JsonNode write(FetchSnapshotResponseData _object, short _version, boolean _serializeRecords) {
+<span class="nc" id="L69">        ObjectNode _node = new ObjectNode(JsonNodeFactory.instance);</span>
+<span class="nc" id="L70">        _node.set(&quot;throttleTimeMs&quot;, new IntNode(_object.throttleTimeMs));</span>
+<span class="nc" id="L71">        _node.set(&quot;errorCode&quot;, new ShortNode(_object.errorCode));</span>
+<span class="nc" id="L72">        ArrayNode _topicsArray = new ArrayNode(JsonNodeFactory.instance);</span>
+<span class="nc bnc" id="L73" title="All 2 branches missed.">        for (TopicSnapshot _element : _object.topics) {</span>
+<span class="nc" id="L74">            _topicsArray.add(TopicSnapshotJsonConverter.write(_element, _version, _serializeRecords));</span>
+<span class="nc" id="L75">        }</span>
+<span class="nc" id="L76">        _node.set(&quot;topics&quot;, _topicsArray);</span>
+<span class="nc" id="L77">        return _node;</span>
+    }
+    public static JsonNode write(FetchSnapshotResponseData _object, short _version) {
+<span class="nc" id="L80">        return write(_object, _version, true);</span>
+    }
+    
+<span class="nc" id="L83">    public static class LeaderIdAndEpochJsonConverter {</span>
+        public static LeaderIdAndEpoch read(JsonNode _node, short _version) {
+<span class="nc" id="L85">            LeaderIdAndEpoch _object = new LeaderIdAndEpoch();</span>
+<span class="nc" id="L86">            JsonNode _leaderIdNode = _node.get(&quot;leaderId&quot;);</span>
+<span class="nc bnc" id="L87" title="All 2 branches missed.">            if (_leaderIdNode == null) {</span>
+<span class="nc" id="L88">                throw new RuntimeException(&quot;LeaderIdAndEpoch: unable to locate field 'leaderId', which is mandatory in version &quot; + _version);</span>
+            } else {
+<span class="nc" id="L90">                _object.leaderId = MessageUtil.jsonNodeToInt(_leaderIdNode, &quot;LeaderIdAndEpoch&quot;);</span>
+            }
+<span class="nc" id="L92">            JsonNode _leaderEpochNode = _node.get(&quot;leaderEpoch&quot;);</span>
+<span class="nc bnc" id="L93" title="All 2 branches missed.">            if (_leaderEpochNode == null) {</span>
+<span class="nc" id="L94">                throw new RuntimeException(&quot;LeaderIdAndEpoch: unable to locate field 'leaderEpoch', which is mandatory in version &quot; + _version);</span>
+            } else {
+<span class="nc" id="L96">                _object.leaderEpoch = MessageUtil.jsonNodeToInt(_leaderEpochNode, &quot;LeaderIdAndEpoch&quot;);</span>
+            }
+<span class="nc" id="L98">            return _object;</span>
+        }
+        public static JsonNode write(LeaderIdAndEpoch _object, short _version, boolean _serializeRecords) {
+<span class="nc" id="L101">            ObjectNode _node = new ObjectNode(JsonNodeFactory.instance);</span>
+<span class="nc" id="L102">            _node.set(&quot;leaderId&quot;, new IntNode(_object.leaderId));</span>
+<span class="nc" id="L103">            _node.set(&quot;leaderEpoch&quot;, new IntNode(_object.leaderEpoch));</span>
+<span class="nc" id="L104">            return _node;</span>
+        }
+        public static JsonNode write(LeaderIdAndEpoch _object, short _version) {
+<span class="nc" id="L107">            return write(_object, _version, true);</span>
+        }
+    }
+    
+<span class="nc" id="L111">    public static class PartitionSnapshotJsonConverter {</span>
+        public static PartitionSnapshot read(JsonNode _node, short _version) {
+<span class="nc" id="L113">            PartitionSnapshot _object = new PartitionSnapshot();</span>
+<span class="nc" id="L114">            JsonNode _indexNode = _node.get(&quot;index&quot;);</span>
+<span class="nc bnc" id="L115" title="All 2 branches missed.">            if (_indexNode == null) {</span>
+<span class="nc" id="L116">                throw new RuntimeException(&quot;PartitionSnapshot: unable to locate field 'index', which is mandatory in version &quot; + _version);</span>
+            } else {
+<span class="nc" id="L118">                _object.index = MessageUtil.jsonNodeToInt(_indexNode, &quot;PartitionSnapshot&quot;);</span>
+            }
+<span class="nc" id="L120">            JsonNode _errorCodeNode = _node.get(&quot;errorCode&quot;);</span>
+<span class="nc bnc" id="L121" title="All 2 branches missed.">            if (_errorCodeNode == null) {</span>
+<span class="nc" id="L122">                throw new RuntimeException(&quot;PartitionSnapshot: unable to locate field 'errorCode', which is mandatory in version &quot; + _version);</span>
+            } else {
+<span class="nc" id="L124">                _object.errorCode = MessageUtil.jsonNodeToShort(_errorCodeNode, &quot;PartitionSnapshot&quot;);</span>
+            }
+<span class="nc" id="L126">            JsonNode _snapshotIdNode = _node.get(&quot;snapshotId&quot;);</span>
+<span class="nc bnc" id="L127" title="All 2 branches missed.">            if (_snapshotIdNode == null) {</span>
+<span class="nc" id="L128">                throw new RuntimeException(&quot;PartitionSnapshot: unable to locate field 'snapshotId', which is mandatory in version &quot; + _version);</span>
+            } else {
+<span class="nc" id="L130">                _object.snapshotId = SnapshotIdJsonConverter.read(_snapshotIdNode, _version);</span>
+            }
+<span class="nc" id="L132">            JsonNode _currentLeaderNode = _node.get(&quot;currentLeader&quot;);</span>
+<span class="nc bnc" id="L133" title="All 2 branches missed.">            if (_currentLeaderNode == null) {</span>
+<span class="nc" id="L134">                _object.currentLeader = new LeaderIdAndEpoch();</span>
+            } else {
+<span class="nc" id="L136">                _object.currentLeader = LeaderIdAndEpochJsonConverter.read(_currentLeaderNode, _version);</span>
+            }
+<span class="nc" id="L138">            JsonNode _sizeNode = _node.get(&quot;size&quot;);</span>
+<span class="nc bnc" id="L139" title="All 2 branches missed.">            if (_sizeNode == null) {</span>
+<span class="nc" id="L140">                throw new RuntimeException(&quot;PartitionSnapshot: unable to locate field 'size', which is mandatory in version &quot; + _version);</span>
+            } else {
+<span class="nc" id="L142">                _object.size = MessageUtil.jsonNodeToLong(_sizeNode, &quot;PartitionSnapshot&quot;);</span>
+            }
+<span class="nc" id="L144">            JsonNode _positionNode = _node.get(&quot;position&quot;);</span>
+<span class="nc bnc" id="L145" title="All 2 branches missed.">            if (_positionNode == null) {</span>
+<span class="nc" id="L146">                throw new RuntimeException(&quot;PartitionSnapshot: unable to locate field 'position', which is mandatory in version &quot; + _version);</span>
+            } else {
+<span class="nc" id="L148">                _object.position = MessageUtil.jsonNodeToLong(_positionNode, &quot;PartitionSnapshot&quot;);</span>
+            }
+<span class="nc" id="L150">            JsonNode _unalignedRecordsNode = _node.get(&quot;unalignedRecords&quot;);</span>
+<span class="nc bnc" id="L151" title="All 2 branches missed.">            if (_unalignedRecordsNode == null) {</span>
+<span class="nc" id="L152">                throw new RuntimeException(&quot;PartitionSnapshot: unable to locate field 'unalignedRecords', which is mandatory in version &quot; + _version);</span>
+            } else {
+<span class="nc" id="L154">                _object.unalignedRecords = MemoryRecords.readableRecords(ByteBuffer.wrap(MessageUtil.jsonNodeToBinary(_unalignedRecordsNode, &quot;PartitionSnapshot&quot;)));</span>
+            }
+<span class="nc" id="L156">            return _object;</span>
+        }
+        public static JsonNode write(PartitionSnapshot _object, short _version, boolean _serializeRecords) {
+<span class="nc" id="L159">            ObjectNode _node = new ObjectNode(JsonNodeFactory.instance);</span>
+<span class="nc" id="L160">            _node.set(&quot;index&quot;, new IntNode(_object.index));</span>
+<span class="nc" id="L161">            _node.set(&quot;errorCode&quot;, new ShortNode(_object.errorCode));</span>
+<span class="nc" id="L162">            _node.set(&quot;snapshotId&quot;, SnapshotIdJsonConverter.write(_object.snapshotId, _version, _serializeRecords));</span>
+<span class="nc bnc" id="L163" title="All 2 branches missed.">            if (!_object.currentLeader.equals(new LeaderIdAndEpoch())) {</span>
+<span class="nc" id="L164">                _node.set(&quot;currentLeader&quot;, LeaderIdAndEpochJsonConverter.write(_object.currentLeader, _version, _serializeRecords));</span>
+            }
+<span class="nc" id="L166">            _node.set(&quot;size&quot;, new LongNode(_object.size));</span>
+<span class="nc" id="L167">            _node.set(&quot;position&quot;, new LongNode(_object.position));</span>
+<span class="nc bnc" id="L168" title="All 2 branches missed.">            if (_serializeRecords) {</span>
+<span class="nc" id="L169">                _node.set(&quot;unalignedRecords&quot;, new BinaryNode(new byte[]{}));</span>
+            } else {
+<span class="nc" id="L171">                _node.set(&quot;unalignedRecordsSizeInBytes&quot;, new IntNode(_object.unalignedRecords.sizeInBytes()));</span>
+            }
+<span class="nc" id="L173">            return _node;</span>
+        }
+        public static JsonNode write(PartitionSnapshot _object, short _version) {
+<span class="nc" id="L176">            return write(_object, _version, true);</span>
+        }
+    }
+    
+<span class="nc" id="L180">    public static class SnapshotIdJsonConverter {</span>
+        public static SnapshotId read(JsonNode _node, short _version) {
+<span class="nc" id="L182">            SnapshotId _object = new SnapshotId();</span>
+<span class="nc" id="L183">            JsonNode _endOffsetNode = _node.get(&quot;endOffset&quot;);</span>
+<span class="nc bnc" id="L184" title="All 2 branches missed.">            if (_endOffsetNode == null) {</span>
+<span class="nc" id="L185">                throw new RuntimeException(&quot;SnapshotId: unable to locate field 'endOffset', which is mandatory in version &quot; + _version);</span>
+            } else {
+<span class="nc" id="L187">                _object.endOffset = MessageUtil.jsonNodeToLong(_endOffsetNode, &quot;SnapshotId&quot;);</span>
+            }
+<span class="nc" id="L189">            JsonNode _epochNode = _node.get(&quot;epoch&quot;);</span>
+<span class="nc bnc" id="L190" title="All 2 branches missed.">            if (_epochNode == null) {</span>
+<span class="nc" id="L191">                throw new RuntimeException(&quot;SnapshotId: unable to locate field 'epoch', which is mandatory in version &quot; + _version);</span>
+            } else {
+<span class="nc" id="L193">                _object.epoch = MessageUtil.jsonNodeToInt(_epochNode, &quot;SnapshotId&quot;);</span>
+            }
+<span class="nc" id="L195">            return _object;</span>
+        }
+        public static JsonNode write(SnapshotId _object, short _version, boolean _serializeRecords) {
+<span class="nc" id="L198">            ObjectNode _node = new ObjectNode(JsonNodeFactory.instance);</span>
+<span class="nc" id="L199">            _node.set(&quot;endOffset&quot;, new LongNode(_object.endOffset));</span>
+<span class="nc" id="L200">            _node.set(&quot;epoch&quot;, new IntNode(_object.epoch));</span>
+<span class="nc" id="L201">            return _node;</span>
+        }
+        public static JsonNode write(SnapshotId _object, short _version) {
+<span class="nc" id="L204">            return write(_object, _version, true);</span>
+        }
+    }
+    
+<span class="nc" id="L208">    public static class TopicSnapshotJsonConverter {</span>
+        public static TopicSnapshot read(JsonNode _node, short _version) {
+<span class="nc" id="L210">            TopicSnapshot _object = new TopicSnapshot();</span>
+<span class="nc" id="L211">            JsonNode _nameNode = _node.get(&quot;name&quot;);</span>
+<span class="nc bnc" id="L212" title="All 2 branches missed.">            if (_nameNode == null) {</span>
+<span class="nc" id="L213">                throw new RuntimeException(&quot;TopicSnapshot: unable to locate field 'name', which is mandatory in version &quot; + _version);</span>
+            } else {
+<span class="nc bnc" id="L215" title="All 2 branches missed.">                if (!_nameNode.isTextual()) {</span>
+<span class="nc" id="L216">                    throw new RuntimeException(&quot;TopicSnapshot expected a string type, but got &quot; + _node.getNodeType());</span>
+                }
+<span class="nc" id="L218">                _object.name = _nameNode.asText();</span>
+            }
+<span class="nc" id="L220">            JsonNode _partitionsNode = _node.get(&quot;partitions&quot;);</span>
+<span class="nc bnc" id="L221" title="All 2 branches missed.">            if (_partitionsNode == null) {</span>
+<span class="nc" id="L222">                throw new RuntimeException(&quot;TopicSnapshot: unable to locate field 'partitions', which is mandatory in version &quot; + _version);</span>
+            } else {
+<span class="nc bnc" id="L224" title="All 2 branches missed.">                if (!_partitionsNode.isArray()) {</span>
+<span class="nc" id="L225">                    throw new RuntimeException(&quot;TopicSnapshot expected a JSON array, but got &quot; + _node.getNodeType());</span>
+                }
+<span class="nc" id="L227">                ArrayList&lt;PartitionSnapshot&gt; _collection = new ArrayList&lt;PartitionSnapshot&gt;(_partitionsNode.size());</span>
+<span class="nc" id="L228">                _object.partitions = _collection;</span>
+<span class="nc bnc" id="L229" title="All 2 branches missed.">                for (JsonNode _element : _partitionsNode) {</span>
+<span class="nc" id="L230">                    _collection.add(PartitionSnapshotJsonConverter.read(_element, _version));</span>
+<span class="nc" id="L231">                }</span>
+            }
+<span class="nc" id="L233">            return _object;</span>
+        }
+        public static JsonNode write(TopicSnapshot _object, short _version, boolean _serializeRecords) {
+<span class="nc" id="L236">            ObjectNode _node = new ObjectNode(JsonNodeFactory.instance);</span>
+<span class="nc" id="L237">            _node.set(&quot;name&quot;, new TextNode(_object.name));</span>
+<span class="nc" id="L238">            ArrayNode _partitionsArray = new ArrayNode(JsonNodeFactory.instance);</span>
+<span class="nc bnc" id="L239" title="All 2 branches missed.">            for (PartitionSnapshot _element : _object.partitions) {</span>
+<span class="nc" id="L240">                _partitionsArray.add(PartitionSnapshotJsonConverter.write(_element, _version, _serializeRecords));</span>
+<span class="nc" id="L241">            }</span>
+<span class="nc" id="L242">            _node.set(&quot;partitions&quot;, _partitionsArray);</span>
+<span class="nc" id="L243">            return _node;</span>
+        }
+        public static JsonNode write(TopicSnapshot _object, short _version) {
+<span class="nc" id="L246">            return write(_object, _version, true);</span>
+        }
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

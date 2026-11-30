@@ -1,0 +1,324 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>AbstractRequest.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common.requests</a> &gt; <span class="el_source">AbstractRequest.java</span></div><h1>AbstractRequest.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.common.requests;
+
+import org.apache.kafka.common.errors.UnsupportedVersionException;
+import org.apache.kafka.common.network.Send;
+import org.apache.kafka.common.protocol.ApiKeys;
+import org.apache.kafka.common.protocol.Errors;
+import org.apache.kafka.common.protocol.MessageUtil;
+import org.apache.kafka.common.protocol.ObjectSerializationCache;
+import org.apache.kafka.common.protocol.SendBuilder;
+
+import java.nio.ByteBuffer;
+import java.util.Map;
+
+public abstract class AbstractRequest implements AbstractRequestResponse {
+
+    public static abstract class Builder&lt;T extends AbstractRequest&gt; {
+        private final ApiKeys apiKey;
+        private final short oldestAllowedVersion;
+        private final short latestAllowedVersion;
+
+        /**
+         * Construct a new builder which allows any supported version
+         */
+        public Builder(ApiKeys apiKey) {
+<span class="fc" id="L41">            this(apiKey, apiKey.oldestVersion(), apiKey.latestVersion());</span>
+<span class="fc" id="L42">        }</span>
+
+        /**
+         * Construct a new builder which allows only a specific version
+         */
+        public Builder(ApiKeys apiKey, short allowedVersion) {
+<span class="fc" id="L48">            this(apiKey, allowedVersion, allowedVersion);</span>
+<span class="fc" id="L49">        }</span>
+
+        /**
+         * Construct a new builder which allows an inclusive range of versions
+         */
+<span class="fc" id="L54">        public Builder(ApiKeys apiKey, short oldestAllowedVersion, short latestAllowedVersion) {</span>
+<span class="fc" id="L55">            this.apiKey = apiKey;</span>
+<span class="fc" id="L56">            this.oldestAllowedVersion = oldestAllowedVersion;</span>
+<span class="fc" id="L57">            this.latestAllowedVersion = latestAllowedVersion;</span>
+<span class="fc" id="L58">        }</span>
+
+        public ApiKeys apiKey() {
+<span class="fc" id="L61">            return apiKey;</span>
+        }
+
+        public short oldestAllowedVersion() {
+<span class="fc" id="L65">            return oldestAllowedVersion;</span>
+        }
+
+        public short latestAllowedVersion() {
+<span class="fc" id="L69">            return latestAllowedVersion;</span>
+        }
+
+        public T build() {
+<span class="fc" id="L73">            return build(latestAllowedVersion());</span>
+        }
+
+        public abstract T build(short version);
+    }
+
+    private final short version;
+    private final ApiKeys apiKey;
+
+<span class="fc" id="L82">    public AbstractRequest(ApiKeys apiKey, short version) {</span>
+<span class="fc bfc" id="L83" title="All 2 branches covered.">        if (!apiKey.isVersionSupported(version))</span>
+<span class="fc" id="L84">            throw new UnsupportedVersionException(&quot;The &quot; + apiKey + &quot; protocol does not support version &quot; + version);</span>
+<span class="fc" id="L85">        this.version = version;</span>
+<span class="fc" id="L86">        this.apiKey = apiKey;</span>
+<span class="fc" id="L87">    }</span>
+
+    /**
+     * Get the version of this AbstractRequest object.
+     */
+    public short version() {
+<span class="fc" id="L93">        return version;</span>
+    }
+
+    public ApiKeys apiKey() {
+<span class="fc" id="L97">        return apiKey;</span>
+    }
+
+    public final Send toSend(RequestHeader header) {
+<span class="fc" id="L101">        return SendBuilder.buildRequestSend(header, data());</span>
+    }
+
+    /**
+     * Serializes header and body without prefixing with size (unlike `toSend`, which does include a size prefix).
+     */
+    public final ByteBuffer serializeWithHeader(RequestHeader header) {
+<span class="fc bfc" id="L108" title="All 2 branches covered.">        if (header.apiKey() != apiKey) {</span>
+<span class="fc" id="L109">            throw new IllegalArgumentException(&quot;Could not build request &quot; + apiKey + &quot; with header api key &quot; + header.apiKey());</span>
+        }
+<span class="fc bfc" id="L111" title="All 2 branches covered.">        if (header.apiVersion() != version) {</span>
+<span class="fc" id="L112">            throw new IllegalArgumentException(&quot;Could not build request version &quot; + version + &quot; with header version &quot; + header.apiVersion());</span>
+        }
+<span class="fc" id="L114">        return RequestUtils.serialize(header.data(), header.headerVersion(), data(), version);</span>
+    }
+
+    // Visible for testing
+    public final ByteBuffer serialize() {
+<span class="fc" id="L119">        return MessageUtil.toByteBuffer(data(), version);</span>
+    }
+
+    // Visible for testing
+    final int sizeInBytes() {
+<span class="fc" id="L124">        return data().size(new ObjectSerializationCache(), version);</span>
+    }
+
+    public String toString(boolean verbose) {
+<span class="fc" id="L128">        return data().toString();</span>
+    }
+
+    @Override
+    public final String toString() {
+<span class="fc" id="L133">        return toString(true);</span>
+    }
+
+    /**
+     * Get an error response for a request
+     */
+    public AbstractResponse getErrorResponse(Throwable e) {
+<span class="fc" id="L140">        return getErrorResponse(AbstractResponse.DEFAULT_THROTTLE_TIME, e);</span>
+    }
+
+    /**
+     * Get an error response for a request with specified throttle time in the response if applicable
+     */
+    public abstract AbstractResponse getErrorResponse(int throttleTimeMs, Throwable e);
+
+    /**
+     * Get the error counts corresponding to an error response. This is overridden for requests
+     * where response may be null (e.g produce with acks=0).
+     */
+    public Map&lt;Errors, Integer&gt; errorCounts(Throwable e) {
+<span class="nc" id="L153">        AbstractResponse response = getErrorResponse(0, e);</span>
+<span class="nc bnc" id="L154" title="All 2 branches missed.">        if (response == null)</span>
+<span class="nc" id="L155">            throw new IllegalStateException(&quot;Error counts could not be obtained for request &quot; + this);</span>
+        else
+<span class="nc" id="L157">            return response.errorCounts();</span>
+    }
+
+    /**
+     * Factory method for getting a request object based on ApiKey ID and a version
+     */
+    public static RequestAndSize parseRequest(ApiKeys apiKey, short apiVersion, ByteBuffer buffer) {
+<span class="fc" id="L164">        int bufferSize = buffer.remaining();</span>
+<span class="fc" id="L165">        return new RequestAndSize(doParseRequest(apiKey, apiVersion, buffer), bufferSize);</span>
+    }
+
+    private static AbstractRequest doParseRequest(ApiKeys apiKey, short apiVersion, ByteBuffer buffer) {
+<span class="pc bpc" id="L169" title="20 of 75 branches missed.">        switch (apiKey) {</span>
+            case PRODUCE:
+<span class="fc" id="L171">                return ProduceRequest.parse(buffer, apiVersion);</span>
+            case FETCH:
+<span class="fc" id="L173">                return FetchRequest.parse(buffer, apiVersion);</span>
+            case LIST_OFFSETS:
+<span class="fc" id="L175">                return ListOffsetsRequest.parse(buffer, apiVersion);</span>
+            case METADATA:
+<span class="fc" id="L177">                return MetadataRequest.parse(buffer, apiVersion);</span>
+            case OFFSET_COMMIT:
+<span class="fc" id="L179">                return OffsetCommitRequest.parse(buffer, apiVersion);</span>
+            case OFFSET_FETCH:
+<span class="fc" id="L181">                return OffsetFetchRequest.parse(buffer, apiVersion);</span>
+            case FIND_COORDINATOR:
+<span class="fc" id="L183">                return FindCoordinatorRequest.parse(buffer, apiVersion);</span>
+            case JOIN_GROUP:
+<span class="fc" id="L185">                return JoinGroupRequest.parse(buffer, apiVersion);</span>
+            case HEARTBEAT:
+<span class="fc" id="L187">                return HeartbeatRequest.parse(buffer, apiVersion);</span>
+            case LEAVE_GROUP:
+<span class="fc" id="L189">                return LeaveGroupRequest.parse(buffer, apiVersion);</span>
+            case SYNC_GROUP:
+<span class="fc" id="L191">                return SyncGroupRequest.parse(buffer, apiVersion);</span>
+            case STOP_REPLICA:
+<span class="fc" id="L193">                return StopReplicaRequest.parse(buffer, apiVersion);</span>
+            case CONTROLLED_SHUTDOWN:
+<span class="fc" id="L195">                return ControlledShutdownRequest.parse(buffer, apiVersion);</span>
+            case UPDATE_METADATA:
+<span class="fc" id="L197">                return UpdateMetadataRequest.parse(buffer, apiVersion);</span>
+            case LEADER_AND_ISR:
+<span class="fc" id="L199">                return LeaderAndIsrRequest.parse(buffer, apiVersion);</span>
+            case DESCRIBE_GROUPS:
+<span class="fc" id="L201">                return DescribeGroupsRequest.parse(buffer, apiVersion);</span>
+            case LIST_GROUPS:
+<span class="fc" id="L203">                return ListGroupsRequest.parse(buffer, apiVersion);</span>
+            case SASL_HANDSHAKE:
+<span class="fc" id="L205">                return SaslHandshakeRequest.parse(buffer, apiVersion);</span>
+            case API_VERSIONS:
+<span class="fc" id="L207">                return ApiVersionsRequest.parse(buffer, apiVersion);</span>
+            case CREATE_TOPICS:
+<span class="fc" id="L209">                return CreateTopicsRequest.parse(buffer, apiVersion);</span>
+            case DELETE_TOPICS:
+<span class="fc" id="L211">                return DeleteTopicsRequest.parse(buffer, apiVersion);</span>
+            case DELETE_RECORDS:
+<span class="nc" id="L213">                return DeleteRecordsRequest.parse(buffer, apiVersion);</span>
+            case INIT_PRODUCER_ID:
+<span class="fc" id="L215">                return InitProducerIdRequest.parse(buffer, apiVersion);</span>
+            case OFFSET_FOR_LEADER_EPOCH:
+<span class="fc" id="L217">                return OffsetsForLeaderEpochRequest.parse(buffer, apiVersion);</span>
+            case ADD_PARTITIONS_TO_TXN:
+<span class="fc" id="L219">                return AddPartitionsToTxnRequest.parse(buffer, apiVersion);</span>
+            case ADD_OFFSETS_TO_TXN:
+<span class="fc" id="L221">                return AddOffsetsToTxnRequest.parse(buffer, apiVersion);</span>
+            case END_TXN:
+<span class="fc" id="L223">                return EndTxnRequest.parse(buffer, apiVersion);</span>
+            case WRITE_TXN_MARKERS:
+<span class="fc" id="L225">                return WriteTxnMarkersRequest.parse(buffer, apiVersion);</span>
+            case TXN_OFFSET_COMMIT:
+<span class="fc" id="L227">                return TxnOffsetCommitRequest.parse(buffer, apiVersion);</span>
+            case DESCRIBE_ACLS:
+<span class="fc" id="L229">                return DescribeAclsRequest.parse(buffer, apiVersion);</span>
+            case CREATE_ACLS:
+<span class="fc" id="L231">                return CreateAclsRequest.parse(buffer, apiVersion);</span>
+            case DELETE_ACLS:
+<span class="fc" id="L233">                return DeleteAclsRequest.parse(buffer, apiVersion);</span>
+            case DESCRIBE_CONFIGS:
+<span class="fc" id="L235">                return DescribeConfigsRequest.parse(buffer, apiVersion);</span>
+            case ALTER_CONFIGS:
+<span class="fc" id="L237">                return AlterConfigsRequest.parse(buffer, apiVersion);</span>
+            case ALTER_REPLICA_LOG_DIRS:
+<span class="fc" id="L239">                return AlterReplicaLogDirsRequest.parse(buffer, apiVersion);</span>
+            case DESCRIBE_LOG_DIRS:
+<span class="nc" id="L241">                return DescribeLogDirsRequest.parse(buffer, apiVersion);</span>
+            case SASL_AUTHENTICATE:
+<span class="fc" id="L243">                return SaslAuthenticateRequest.parse(buffer, apiVersion);</span>
+            case CREATE_PARTITIONS:
+<span class="fc" id="L245">                return CreatePartitionsRequest.parse(buffer, apiVersion);</span>
+            case CREATE_DELEGATION_TOKEN:
+<span class="fc" id="L247">                return CreateDelegationTokenRequest.parse(buffer, apiVersion);</span>
+            case RENEW_DELEGATION_TOKEN:
+<span class="fc" id="L249">                return RenewDelegationTokenRequest.parse(buffer, apiVersion);</span>
+            case EXPIRE_DELEGATION_TOKEN:
+<span class="fc" id="L251">                return ExpireDelegationTokenRequest.parse(buffer, apiVersion);</span>
+            case DESCRIBE_DELEGATION_TOKEN:
+<span class="fc" id="L253">                return DescribeDelegationTokenRequest.parse(buffer, apiVersion);</span>
+            case DELETE_GROUPS:
+<span class="fc" id="L255">                return DeleteGroupsRequest.parse(buffer, apiVersion);</span>
+            case ELECT_LEADERS:
+<span class="fc" id="L257">                return ElectLeadersRequest.parse(buffer, apiVersion);</span>
+            case INCREMENTAL_ALTER_CONFIGS:
+<span class="fc" id="L259">                return IncrementalAlterConfigsRequest.parse(buffer, apiVersion);</span>
+            case ALTER_PARTITION_REASSIGNMENTS:
+<span class="fc" id="L261">                return AlterPartitionReassignmentsRequest.parse(buffer, apiVersion);</span>
+            case LIST_PARTITION_REASSIGNMENTS:
+<span class="fc" id="L263">                return ListPartitionReassignmentsRequest.parse(buffer, apiVersion);</span>
+            case OFFSET_DELETE:
+<span class="fc" id="L265">                return OffsetDeleteRequest.parse(buffer, apiVersion);</span>
+            case DESCRIBE_CLIENT_QUOTAS:
+<span class="fc" id="L267">                return DescribeClientQuotasRequest.parse(buffer, apiVersion);</span>
+            case ALTER_CLIENT_QUOTAS:
+<span class="fc" id="L269">                return AlterClientQuotasRequest.parse(buffer, apiVersion);</span>
+            case DESCRIBE_USER_SCRAM_CREDENTIALS:
+<span class="nc" id="L271">                return DescribeUserScramCredentialsRequest.parse(buffer, apiVersion);</span>
+            case ALTER_USER_SCRAM_CREDENTIALS:
+<span class="nc" id="L273">                return AlterUserScramCredentialsRequest.parse(buffer, apiVersion);</span>
+            case VOTE:
+<span class="nc" id="L275">                return VoteRequest.parse(buffer, apiVersion);</span>
+            case BEGIN_QUORUM_EPOCH:
+<span class="nc" id="L277">                return BeginQuorumEpochRequest.parse(buffer, apiVersion);</span>
+            case END_QUORUM_EPOCH:
+<span class="nc" id="L279">                return EndQuorumEpochRequest.parse(buffer, apiVersion);</span>
+            case DESCRIBE_QUORUM:
+<span class="nc" id="L281">                return DescribeQuorumRequest.parse(buffer, apiVersion);</span>
+            case ALTER_ISR:
+<span class="nc" id="L283">                return AlterIsrRequest.parse(buffer, apiVersion);</span>
+            case UPDATE_FEATURES:
+<span class="nc" id="L285">                return UpdateFeaturesRequest.parse(buffer, apiVersion);</span>
+            case ENVELOPE:
+<span class="nc" id="L287">                return EnvelopeRequest.parse(buffer, apiVersion);</span>
+            case FETCH_SNAPSHOT:
+<span class="nc" id="L289">                return FetchSnapshotRequest.parse(buffer, apiVersion);</span>
+            case DESCRIBE_CLUSTER:
+<span class="fc" id="L291">                return DescribeClusterRequest.parse(buffer, apiVersion);</span>
+            case DESCRIBE_PRODUCERS:
+<span class="fc" id="L293">                return DescribeProducersRequest.parse(buffer, apiVersion);</span>
+            case BROKER_REGISTRATION:
+<span class="fc" id="L295">                return BrokerRegistrationRequest.parse(buffer, apiVersion);</span>
+            case BROKER_HEARTBEAT:
+<span class="fc" id="L297">                return BrokerHeartbeatRequest.parse(buffer, apiVersion);</span>
+            case UNREGISTER_BROKER:
+<span class="fc" id="L299">                return UnregisterBrokerRequest.parse(buffer, apiVersion);</span>
+            case DESCRIBE_TRANSACTIONS:
+<span class="fc" id="L301">                return DescribeTransactionsRequest.parse(buffer, apiVersion);</span>
+            case LIST_TRANSACTIONS:
+<span class="fc" id="L303">                return ListTransactionsRequest.parse(buffer, apiVersion);</span>
+            case ALLOCATE_PRODUCER_IDS:
+<span class="nc" id="L305">                return AllocateProducerIdsRequest.parse(buffer, apiVersion);</span>
+            case LI_CONTROLLED_SHUTDOWN_SKIP_SAFETY_CHECK:
+<span class="nc" id="L307">                return LiControlledShutdownSkipSafetyCheckRequest.parse(buffer, apiVersion);</span>
+            case LI_COMBINED_CONTROL:
+<span class="nc" id="L309">                return LiCombinedControlRequest.parse(buffer, apiVersion);</span>
+            case LI_MOVE_CONTROLLER:
+<span class="nc" id="L311">                return LiMoveControllerRequest.parse(buffer, apiVersion);</span>
+            case LI_CREATE_FEDERATED_TOPIC_ZNODES:
+<span class="nc" id="L313">                return LiCreateFederatedTopicZnodesRequest.parse(buffer, apiVersion);</span>
+            case LI_DELETE_FEDERATED_TOPIC_ZNODES:
+<span class="nc" id="L315">                return LiDeleteFederatedTopicZnodesRequest.parse(buffer, apiVersion);</span>
+            case LI_LIST_FEDERATED_TOPIC_ZNODES:
+<span class="nc" id="L317">                return LiListFederatedTopicZnodesRequest.parse(buffer, apiVersion);</span>
+            default:
+<span class="nc" id="L319">                throw new AssertionError(String.format(&quot;ApiKey %s is not currently handled in `parseRequest`, the &quot; +</span>
+                        &quot;code should be updated to do so.&quot;, apiKey));
+        }
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

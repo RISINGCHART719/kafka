@@ -1,0 +1,119 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>DescribeClientQuotasResponse.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common.requests</a> &gt; <span class="el_source">DescribeClientQuotasResponse.java</span></div><h1>DescribeClientQuotasResponse.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.common.requests;
+
+import org.apache.kafka.common.internals.KafkaFutureImpl;
+import org.apache.kafka.common.message.DescribeClientQuotasResponseData;
+import org.apache.kafka.common.message.DescribeClientQuotasResponseData.EntityData;
+import org.apache.kafka.common.message.DescribeClientQuotasResponseData.EntryData;
+import org.apache.kafka.common.message.DescribeClientQuotasResponseData.ValueData;
+import org.apache.kafka.common.protocol.ApiKeys;
+import org.apache.kafka.common.protocol.ByteBufferAccessor;
+import org.apache.kafka.common.protocol.Errors;
+import org.apache.kafka.common.quota.ClientQuotaEntity;
+
+import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+public class DescribeClientQuotasResponse extends AbstractResponse {
+
+    private final DescribeClientQuotasResponseData data;
+
+    public DescribeClientQuotasResponse(DescribeClientQuotasResponseData data) {
+<span class="fc" id="L40">        super(ApiKeys.DESCRIBE_CLIENT_QUOTAS);</span>
+<span class="fc" id="L41">        this.data = data;</span>
+<span class="fc" id="L42">    }</span>
+
+    public void complete(KafkaFutureImpl&lt;Map&lt;ClientQuotaEntity, Map&lt;String, Double&gt;&gt;&gt; future) {
+<span class="fc" id="L45">        Errors error = Errors.forCode(data.errorCode());</span>
+<span class="pc bpc" id="L46" title="1 of 2 branches missed.">        if (error != Errors.NONE) {</span>
+<span class="nc" id="L47">            future.completeExceptionally(error.exception(data.errorMessage()));</span>
+<span class="nc" id="L48">            return;</span>
+        }
+
+<span class="fc" id="L51">        Map&lt;ClientQuotaEntity, Map&lt;String, Double&gt;&gt; result = new HashMap&lt;&gt;(data.entries().size());</span>
+<span class="fc bfc" id="L52" title="All 2 branches covered.">        for (EntryData entries : data.entries()) {</span>
+<span class="fc" id="L53">            Map&lt;String, String&gt; entity = new HashMap&lt;&gt;(entries.entity().size());</span>
+<span class="fc bfc" id="L54" title="All 2 branches covered.">            for (EntityData entityData : entries.entity()) {</span>
+<span class="fc" id="L55">                entity.put(entityData.entityType(), entityData.entityName());</span>
+<span class="fc" id="L56">            }</span>
+
+<span class="fc" id="L58">            Map&lt;String, Double&gt; values = new HashMap&lt;&gt;(entries.values().size());</span>
+<span class="fc bfc" id="L59" title="All 2 branches covered.">            for (ValueData valueData : entries.values()) {</span>
+<span class="fc" id="L60">                values.put(valueData.key(), valueData.value());</span>
+<span class="fc" id="L61">            }</span>
+
+<span class="fc" id="L63">            result.put(new ClientQuotaEntity(entity), values);</span>
+<span class="fc" id="L64">        }</span>
+<span class="fc" id="L65">        future.complete(result);</span>
+<span class="fc" id="L66">    }</span>
+
+    @Override
+    public int throttleTimeMs() {
+<span class="nc" id="L70">        return data.throttleTimeMs();</span>
+    }
+
+    @Override
+    public DescribeClientQuotasResponseData data() {
+<span class="fc" id="L75">        return data;</span>
+    }
+
+    @Override
+    public Map&lt;Errors, Integer&gt; errorCounts() {
+<span class="fc" id="L80">        return errorCounts(Errors.forCode(data.errorCode()));</span>
+    }
+
+    public static DescribeClientQuotasResponse parse(ByteBuffer buffer, short version) {
+<span class="fc" id="L84">        return new DescribeClientQuotasResponse(new DescribeClientQuotasResponseData(new ByteBufferAccessor(buffer), version));</span>
+    }
+
+    public static DescribeClientQuotasResponse fromQuotaEntities(Map&lt;ClientQuotaEntity, Map&lt;String, Double&gt;&gt; entities,
+                                                                 int throttleTimeMs) {
+<span class="fc" id="L89">        List&lt;EntryData&gt; entries = new ArrayList&lt;&gt;(entities.size());</span>
+<span class="fc bfc" id="L90" title="All 2 branches covered.">        for (Map.Entry&lt;ClientQuotaEntity, Map&lt;String, Double&gt;&gt; entry : entities.entrySet()) {</span>
+<span class="fc" id="L91">            ClientQuotaEntity quotaEntity = entry.getKey();</span>
+<span class="fc" id="L92">            List&lt;EntityData&gt; entityData = new ArrayList&lt;&gt;(quotaEntity.entries().size());</span>
+<span class="fc bfc" id="L93" title="All 2 branches covered.">            for (Map.Entry&lt;String, String&gt; entityEntry : quotaEntity.entries().entrySet()) {</span>
+<span class="fc" id="L94">                entityData.add(new EntityData()</span>
+<span class="fc" id="L95">                        .setEntityType(entityEntry.getKey())</span>
+<span class="fc" id="L96">                        .setEntityName(entityEntry.getValue()));</span>
+<span class="fc" id="L97">            }</span>
+
+<span class="fc" id="L99">            Map&lt;String, Double&gt; quotaValues = entry.getValue();</span>
+<span class="fc" id="L100">            List&lt;ValueData&gt; valueData = new ArrayList&lt;&gt;(quotaValues.size());</span>
+<span class="fc bfc" id="L101" title="All 2 branches covered.">            for (Map.Entry&lt;String, Double&gt; valuesEntry : entry.getValue().entrySet()) {</span>
+<span class="fc" id="L102">                valueData.add(new ValueData()</span>
+<span class="fc" id="L103">                        .setKey(valuesEntry.getKey())</span>
+<span class="fc" id="L104">                        .setValue(valuesEntry.getValue()));</span>
+<span class="fc" id="L105">            }</span>
+
+<span class="fc" id="L107">            entries.add(new EntryData()</span>
+<span class="fc" id="L108">                    .setEntity(entityData)</span>
+<span class="fc" id="L109">                    .setValues(valueData));</span>
+<span class="fc" id="L110">        }</span>
+
+<span class="fc" id="L112">        return new DescribeClientQuotasResponse(new DescribeClientQuotasResponseData()</span>
+<span class="fc" id="L113">            .setThrottleTimeMs(throttleTimeMs)</span>
+<span class="fc" id="L114">            .setErrorCode((short) 0)</span>
+<span class="fc" id="L115">            .setErrorMessage(null)</span>
+<span class="fc" id="L116">            .setEntries(entries));</span>
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

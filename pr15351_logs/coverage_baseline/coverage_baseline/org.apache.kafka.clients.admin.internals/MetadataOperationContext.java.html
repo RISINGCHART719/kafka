@@ -1,0 +1,98 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>MetadataOperationContext.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.clients.admin.internals</a> &gt; <span class="el_source">MetadataOperationContext.java</span></div><h1>MetadataOperationContext.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.kafka.clients.admin.internals;
+
+import java.util.Collection;
+import java.util.Map;
+import java.util.Optional;
+
+import org.apache.kafka.clients.admin.AbstractOptions;
+import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.errors.InvalidMetadataException;
+import org.apache.kafka.common.internals.KafkaFutureImpl;
+import org.apache.kafka.common.protocol.Errors;
+import org.apache.kafka.common.requests.MetadataResponse;
+import org.apache.kafka.common.requests.MetadataResponse.PartitionMetadata;
+import org.apache.kafka.common.requests.MetadataResponse.TopicMetadata;
+
+/**
+ * Context class to encapsulate parameters of a call to fetch and use cluster metadata.
+ * Some of the parameters are provided at construction and are immutable whereas others are provided
+ * as &quot;Call&quot; are completed and values are available.
+ *
+ * @param &lt;T&gt; The type of return value of the KafkaFuture
+ * @param &lt;O&gt; The type of configuration option.
+ */
+public final class MetadataOperationContext&lt;T, O extends AbstractOptions&lt;O&gt;&gt; {
+    final private Collection&lt;String&gt; topics;
+    final private O options;
+    final private long deadline;
+    final private Map&lt;TopicPartition, KafkaFutureImpl&lt;T&gt;&gt; futures;
+    private Optional&lt;MetadataResponse&gt; response;
+
+    public MetadataOperationContext(Collection&lt;String&gt; topics,
+                                    O options,
+                                    long deadline,
+<span class="fc" id="L51">                                    Map&lt;TopicPartition, KafkaFutureImpl&lt;T&gt;&gt; futures) {</span>
+<span class="fc" id="L52">        this.topics = topics;</span>
+<span class="fc" id="L53">        this.options = options;</span>
+<span class="fc" id="L54">        this.deadline = deadline;</span>
+<span class="fc" id="L55">        this.futures = futures;</span>
+<span class="fc" id="L56">        this.response = Optional.empty();</span>
+<span class="fc" id="L57">    }</span>
+
+    public void setResponse(Optional&lt;MetadataResponse&gt; response) {
+<span class="fc" id="L60">        this.response = response;</span>
+<span class="fc" id="L61">    }</span>
+
+    public Optional&lt;MetadataResponse&gt; response() {
+<span class="fc" id="L64">        return response;</span>
+    }
+
+    public O options() {
+<span class="fc" id="L68">        return options;</span>
+    }
+
+    public long deadline() {
+<span class="fc" id="L72">        return deadline;</span>
+    }
+
+    public Map&lt;TopicPartition, KafkaFutureImpl&lt;T&gt;&gt; futures() {
+<span class="nc" id="L76">        return futures;</span>
+    }
+
+    public Collection&lt;String&gt; topics() {
+<span class="fc" id="L80">        return topics;</span>
+    }
+
+    public static void handleMetadataErrors(MetadataResponse response) {
+<span class="fc bfc" id="L84" title="All 2 branches covered.">        for (TopicMetadata tm : response.topicMetadata()) {</span>
+<span class="fc bfc" id="L85" title="All 2 branches covered.">            if (shouldRefreshMetadata(tm.error())) throw tm.error().exception();</span>
+<span class="fc bfc" id="L86" title="All 2 branches covered.">            for (PartitionMetadata pm : tm.partitionMetadata()) {</span>
+<span class="pc bpc" id="L87" title="1 of 2 branches missed.">                if (shouldRefreshMetadata(pm.error)) {</span>
+<span class="nc" id="L88">                    throw pm.error.exception();</span>
+                }
+<span class="fc" id="L90">            }</span>
+<span class="fc" id="L91">        }</span>
+<span class="fc" id="L92">    }</span>
+
+    public static boolean shouldRefreshMetadata(Errors error) {
+<span class="fc" id="L95">        return error.exception() instanceof InvalidMetadataException;</span>
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

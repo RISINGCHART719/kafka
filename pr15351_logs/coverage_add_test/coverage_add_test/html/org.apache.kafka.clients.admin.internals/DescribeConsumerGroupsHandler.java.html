@@ -1,0 +1,206 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>DescribeConsumerGroupsHandler.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.clients.admin.internals</a> &gt; <span class="el_source">DescribeConsumerGroupsHandler.java</span></div><h1>DescribeConsumerGroupsHandler.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.clients.admin.internals;
+
+import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.stream.Collectors;
+
+import org.apache.kafka.clients.admin.ConsumerGroupDescription;
+import org.apache.kafka.clients.admin.MemberAssignment;
+import org.apache.kafka.clients.admin.MemberDescription;
+import org.apache.kafka.clients.consumer.ConsumerPartitionAssignor.Assignment;
+import org.apache.kafka.clients.consumer.internals.ConsumerProtocol;
+import org.apache.kafka.common.ConsumerGroupState;
+import org.apache.kafka.common.Node;
+import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.acl.AclOperation;
+import org.apache.kafka.common.message.DescribeGroupsRequestData;
+import org.apache.kafka.common.message.DescribeGroupsResponseData.DescribedGroup;
+import org.apache.kafka.common.message.DescribeGroupsResponseData.DescribedGroupMember;
+import org.apache.kafka.common.protocol.Errors;
+import org.apache.kafka.common.requests.AbstractResponse;
+import org.apache.kafka.common.requests.DescribeGroupsRequest;
+import org.apache.kafka.common.requests.DescribeGroupsResponse;
+import org.apache.kafka.common.requests.FindCoordinatorRequest;
+import org.apache.kafka.common.requests.MetadataResponse;
+import org.apache.kafka.common.requests.FindCoordinatorRequest.CoordinatorType;
+import org.apache.kafka.common.utils.LogContext;
+import org.apache.kafka.common.utils.Utils;
+import org.slf4j.Logger;
+
+public class DescribeConsumerGroupsHandler implements AdminApiHandler&lt;CoordinatorKey, ConsumerGroupDescription&gt; {
+
+    private final boolean includeAuthorizedOperations;
+    private final Logger log;
+    private final AdminApiLookupStrategy&lt;CoordinatorKey&gt; lookupStrategy;
+
+    public DescribeConsumerGroupsHandler(
+        boolean includeAuthorizedOperations,
+        LogContext logContext
+<span class="fc" id="L63">    ) {</span>
+<span class="fc" id="L64">        this.includeAuthorizedOperations = includeAuthorizedOperations;</span>
+<span class="fc" id="L65">        this.log = logContext.logger(DescribeConsumerGroupsHandler.class);</span>
+<span class="fc" id="L66">        this.lookupStrategy = new CoordinatorStrategy(CoordinatorType.GROUP, logContext);</span>
+<span class="fc" id="L67">    }</span>
+
+    private static Set&lt;CoordinatorKey&gt; buildKeySet(Collection&lt;String&gt; groupIds) {
+<span class="fc" id="L70">        return groupIds.stream()</span>
+<span class="fc" id="L71">            .map(CoordinatorKey::byGroupId)</span>
+<span class="fc" id="L72">            .collect(Collectors.toSet());</span>
+    }
+
+    public static AdminApiFuture.SimpleAdminApiFuture&lt;CoordinatorKey, ConsumerGroupDescription&gt; newFuture(
+        Collection&lt;String&gt; groupIds
+    ) {
+<span class="fc" id="L78">        return AdminApiFuture.forKeys(buildKeySet(groupIds));</span>
+    }
+
+    @Override
+    public String apiName() {
+<span class="fc" id="L83">        return &quot;describeGroups&quot;;</span>
+    }
+
+    @Override
+    public AdminApiLookupStrategy&lt;CoordinatorKey&gt; lookupStrategy() {
+<span class="fc" id="L88">        return lookupStrategy;</span>
+    }
+
+    @Override
+    public DescribeGroupsRequest.Builder buildRequest(int coordinatorId, Set&lt;CoordinatorKey&gt; keys) {
+<span class="fc" id="L93">        List&lt;String&gt; groupIds = keys.stream().map(key -&gt; {</span>
+<span class="fc bfc" id="L94" title="All 2 branches covered.">            if (key.type != FindCoordinatorRequest.CoordinatorType.GROUP) {</span>
+<span class="fc" id="L95">                throw new IllegalArgumentException(&quot;Invalid transaction coordinator key &quot; + key +</span>
+                    &quot; when building `DescribeGroups` request&quot;);
+            }
+<span class="fc" id="L98">            return key.idValue;</span>
+<span class="fc" id="L99">        }).collect(Collectors.toList());</span>
+<span class="fc" id="L100">        DescribeGroupsRequestData data = new DescribeGroupsRequestData()</span>
+<span class="fc" id="L101">                .setGroups(groupIds)</span>
+<span class="fc" id="L102">                .setIncludeAuthorizedOperations(includeAuthorizedOperations);</span>
+<span class="fc" id="L103">        return new DescribeGroupsRequest.Builder(data);</span>
+    }
+
+    @Override
+    public ApiResult&lt;CoordinatorKey, ConsumerGroupDescription&gt; handleResponse(
+        Node coordinator,
+        Set&lt;CoordinatorKey&gt; groupIds,
+        AbstractResponse abstractResponse
+    ) {
+<span class="fc" id="L112">        final DescribeGroupsResponse response = (DescribeGroupsResponse) abstractResponse;</span>
+<span class="fc" id="L113">        final Map&lt;CoordinatorKey, ConsumerGroupDescription&gt; completed = new HashMap&lt;&gt;();</span>
+<span class="fc" id="L114">        final Map&lt;CoordinatorKey, Throwable&gt; failed = new HashMap&lt;&gt;();</span>
+<span class="fc" id="L115">        final Set&lt;CoordinatorKey&gt; groupsToUnmap = new HashSet&lt;&gt;();</span>
+
+<span class="fc bfc" id="L117" title="All 2 branches covered.">        for (DescribedGroup describedGroup : response.data().groups()) {</span>
+<span class="fc" id="L118">            CoordinatorKey groupIdKey = CoordinatorKey.byGroupId(describedGroup.groupId());</span>
+<span class="fc" id="L119">            Errors error = Errors.forCode(describedGroup.errorCode());</span>
+<span class="fc bfc" id="L120" title="All 2 branches covered.">            if (error != Errors.NONE) {</span>
+<span class="fc" id="L121">                handleError(groupIdKey, error, failed, groupsToUnmap);</span>
+<span class="fc" id="L122">                continue;</span>
+            }
+<span class="fc" id="L124">            final String protocolType = describedGroup.protocolType();</span>
+<span class="fc bfc" id="L125" title="All 4 branches covered.">            if (protocolType.equals(ConsumerProtocol.PROTOCOL_TYPE) || protocolType.isEmpty()) {</span>
+<span class="fc" id="L126">                final List&lt;DescribedGroupMember&gt; members = describedGroup.members();</span>
+<span class="fc" id="L127">                final List&lt;MemberDescription&gt; memberDescriptions = new ArrayList&lt;&gt;(members.size());</span>
+<span class="fc" id="L128">                final Set&lt;AclOperation&gt; authorizedOperations = validAclOperations(describedGroup.authorizedOperations());</span>
+<span class="fc bfc" id="L129" title="All 2 branches covered.">                for (DescribedGroupMember groupMember : members) {</span>
+<span class="fc" id="L130">                    Set&lt;TopicPartition&gt; partitions = Collections.emptySet();</span>
+<span class="pc bpc" id="L131" title="1 of 2 branches missed.">                    if (groupMember.memberAssignment().length &gt; 0) {</span>
+<span class="fc" id="L132">                        final Assignment assignment = ConsumerProtocol.</span>
+<span class="fc" id="L133">                            deserializeAssignment(ByteBuffer.wrap(groupMember.memberAssignment()));</span>
+<span class="fc" id="L134">                        partitions = new HashSet&lt;&gt;(assignment.partitions());</span>
+                    }
+<span class="fc" id="L136">                    final MemberDescription memberDescription = new MemberDescription(</span>
+<span class="fc" id="L137">                            groupMember.memberId(),</span>
+<span class="fc" id="L138">                            Optional.ofNullable(groupMember.groupInstanceId()),</span>
+<span class="fc" id="L139">                            groupMember.clientId(),</span>
+<span class="fc" id="L140">                            groupMember.clientHost(),</span>
+                            new MemberAssignment(partitions));
+<span class="fc" id="L142">                    memberDescriptions.add(memberDescription);</span>
+<span class="fc" id="L143">                }</span>
+<span class="fc" id="L144">                final ConsumerGroupDescription consumerGroupDescription =</span>
+<span class="fc" id="L145">                    new ConsumerGroupDescription(groupIdKey.idValue, protocolType.isEmpty(),</span>
+                        memberDescriptions,
+<span class="fc" id="L147">                        describedGroup.protocolData(),</span>
+<span class="fc" id="L148">                        ConsumerGroupState.parse(describedGroup.groupState()),</span>
+                        coordinator,
+                        authorizedOperations);
+<span class="fc" id="L151">                completed.put(groupIdKey, consumerGroupDescription);</span>
+<span class="fc" id="L152">            } else {</span>
+<span class="fc" id="L153">                failed.put(groupIdKey, new IllegalArgumentException(</span>
+<span class="fc" id="L154">                    String.format(&quot;GroupId %s is not a consumer group (%s).&quot;,</span>
+                        groupIdKey.idValue, protocolType)));
+            }
+<span class="fc" id="L157">        }</span>
+
+<span class="fc" id="L159">        return new ApiResult&lt;&gt;(completed, failed, new ArrayList&lt;&gt;(groupsToUnmap));</span>
+    }
+
+    private void handleError(
+        CoordinatorKey groupId,
+        Errors error,
+        Map&lt;CoordinatorKey, Throwable&gt; failed,
+        Set&lt;CoordinatorKey&gt; groupsToUnmap
+    ) {
+<span class="fc bfc" id="L168" title="All 4 branches covered.">        switch (error) {</span>
+            case GROUP_AUTHORIZATION_FAILED:
+<span class="fc" id="L170">                log.debug(&quot;`DescribeGroups` request for group id {} failed due to error {}&quot;, groupId.idValue, error);</span>
+<span class="fc" id="L171">                failed.put(groupId, error.exception());</span>
+<span class="fc" id="L172">                break;</span>
+            case COORDINATOR_LOAD_IN_PROGRESS:
+                // If the coordinator is in the middle of loading, then we just need to retry
+<span class="fc" id="L175">                log.debug(&quot;`DescribeGroups` request for group id {} failed because the coordinator &quot; +</span>
+                    &quot;is still in the process of loading state. Will retry&quot;, groupId.idValue);
+<span class="fc" id="L177">                break;</span>
+            case COORDINATOR_NOT_AVAILABLE:
+            case NOT_COORDINATOR:
+                // If the coordinator is unavailable or there was a coordinator change, then we unmap
+                // the key so that we retry the `FindCoordinator` request
+<span class="fc" id="L182">                log.debug(&quot;`DescribeGroups` request for group id {} returned error {}. &quot; +</span>
+                    &quot;Will attempt to find the coordinator again and retry&quot;, groupId.idValue, error);
+<span class="fc" id="L184">                groupsToUnmap.add(groupId);</span>
+<span class="fc" id="L185">                break;</span>
+            default:
+<span class="fc" id="L187">                log.error(&quot;`DescribeGroups` request for group id {} failed due to unexpected error {}&quot;, groupId.idValue, error);</span>
+<span class="fc" id="L188">                failed.put(groupId, error.exception());</span>
+        }
+<span class="fc" id="L190">    }</span>
+
+    private Set&lt;AclOperation&gt; validAclOperations(final int authorizedOperations) {
+<span class="fc bfc" id="L193" title="All 2 branches covered.">        if (authorizedOperations == MetadataResponse.AUTHORIZED_OPERATIONS_OMITTED) {</span>
+<span class="fc" id="L194">            return null;</span>
+        }
+<span class="fc" id="L196">        return Utils.from32BitField(authorizedOperations)</span>
+<span class="fc" id="L197">            .stream()</span>
+<span class="fc" id="L198">            .map(AclOperation::fromCode)</span>
+<span class="pc bnc" id="L199" title="All 6 branches missed.">            .filter(operation -&gt; operation != AclOperation.UNKNOWN</span>
+                &amp;&amp; operation != AclOperation.ALL
+                &amp;&amp; operation != AclOperation.ANY)
+<span class="fc" id="L202">            .collect(Collectors.toSet());</span>
+    }
+
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

@@ -1,0 +1,90 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>ResponseHeader.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common.requests</a> &gt; <span class="el_source">ResponseHeader.java</span></div><h1>ResponseHeader.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.common.requests;
+
+import org.apache.kafka.common.message.ResponseHeaderData;
+import org.apache.kafka.common.protocol.ByteBufferAccessor;
+import org.apache.kafka.common.protocol.ObjectSerializationCache;
+
+import java.nio.ByteBuffer;
+import java.util.Objects;
+
+/**
+ * A response header in the kafka protocol.
+ */
+public class ResponseHeader implements AbstractRequestResponse {
+    private final ResponseHeaderData data;
+    private final short headerVersion;
+
+    public ResponseHeader(int correlationId, short headerVersion) {
+<span class="fc" id="L34">        this(new ResponseHeaderData().setCorrelationId(correlationId), headerVersion);</span>
+<span class="fc" id="L35">    }</span>
+
+<span class="fc" id="L37">    public ResponseHeader(ResponseHeaderData data, short headerVersion) {</span>
+<span class="fc" id="L38">        this.data = data;</span>
+<span class="fc" id="L39">        this.headerVersion = headerVersion;</span>
+<span class="fc" id="L40">    }</span>
+
+    public int size(ObjectSerializationCache serializationCache) {
+<span class="fc" id="L43">        return data().size(serializationCache, headerVersion);</span>
+    }
+
+    public int correlationId() {
+<span class="fc" id="L47">        return this.data.correlationId();</span>
+    }
+
+    public short headerVersion() {
+<span class="fc" id="L51">        return headerVersion;</span>
+    }
+
+    public ResponseHeaderData data() {
+<span class="fc" id="L55">        return data;</span>
+    }
+
+    public void write(ByteBuffer buffer, ObjectSerializationCache serializationCache) {
+<span class="fc" id="L59">        data.write(new ByteBufferAccessor(buffer), serializationCache, headerVersion);</span>
+<span class="fc" id="L60">    }</span>
+
+    @Override
+    public String toString() {
+<span class="nc" id="L64">        return &quot;ResponseHeader(&quot;</span>
+<span class="nc" id="L65">            + &quot;correlationId=&quot; + data.correlationId()</span>
+            + &quot;, headerVersion=&quot; + headerVersion
+            + &quot;)&quot;;
+    }
+
+    public static ResponseHeader parse(ByteBuffer buffer, short headerVersion) {
+<span class="fc" id="L71">        return new ResponseHeader(</span>
+            new ResponseHeaderData(new ByteBufferAccessor(buffer), headerVersion),
+                headerVersion);
+    }
+
+    @Override
+    public boolean equals(Object o) {
+<span class="pc bpc" id="L78" title="1 of 2 branches missed.">        if (this == o) return true;</span>
+<span class="pc bpc" id="L79" title="2 of 4 branches missed.">        if (o == null || getClass() != o.getClass()) return false;</span>
+<span class="fc" id="L80">        ResponseHeader that = (ResponseHeader) o;</span>
+<span class="pc bpc" id="L81" title="1 of 2 branches missed.">        return headerVersion == that.headerVersion &amp;&amp;</span>
+<span class="pc bpc" id="L82" title="1 of 2 branches missed.">            Objects.equals(data, that.data);</span>
+    }
+
+    @Override
+    public int hashCode() {
+<span class="nc" id="L87">        return Objects.hash(data, headerVersion);</span>
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

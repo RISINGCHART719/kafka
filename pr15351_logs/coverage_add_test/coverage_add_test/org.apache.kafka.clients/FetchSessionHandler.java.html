@@ -1,0 +1,485 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>FetchSessionHandler.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.clients</a> &gt; <span class="el_source">FetchSessionHandler.java</span></div><h1>FetchSessionHandler.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.kafka.clients;
+
+import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.protocol.Errors;
+import org.apache.kafka.common.requests.FetchMetadata;
+import org.apache.kafka.common.requests.FetchRequest.PartitionData;
+import org.apache.kafka.common.requests.FetchResponse;
+import org.apache.kafka.common.utils.LogContext;
+import org.apache.kafka.common.utils.Utils;
+import org.slf4j.Logger;
+
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Map.Entry;
+import java.util.Set;
+
+import static org.apache.kafka.common.requests.FetchMetadata.INVALID_SESSION_ID;
+
+/**
+ * FetchSessionHandler maintains the fetch session state for connecting to a broker.
+ *
+ * Using the protocol outlined by KIP-227, clients can create incremental fetch sessions.
+ * These sessions allow the client to fetch information about a set of partition over
+ * and over, without explicitly enumerating all the partitions in the request and the
+ * response.
+ *
+ * FetchSessionHandler tracks the partitions which are in the session.  It also
+ * determines which partitions need to be included in each fetch request, and what
+ * the attached fetch session metadata should be for each request.  The corresponding
+ * class on the receiving broker side is FetchManager.
+ */
+public class FetchSessionHandler {
+    private final Logger log;
+
+    private final int node;
+
+    /**
+     * The metadata for the next fetch request.
+     */
+<span class="fc" id="L63">    private FetchMetadata nextMetadata = FetchMetadata.INITIAL;</span>
+
+<span class="fc" id="L65">    public FetchSessionHandler(LogContext logContext, int node) {</span>
+<span class="fc" id="L66">        this.log = logContext.logger(FetchSessionHandler.class);</span>
+<span class="fc" id="L67">        this.node = node;</span>
+<span class="fc" id="L68">    }</span>
+
+    /**
+     * All of the partitions which exist in the fetch request session.
+     */
+<span class="fc" id="L73">    private LinkedHashMap&lt;TopicPartition, PartitionData&gt; sessionPartitions =</span>
+        new LinkedHashMap&lt;&gt;(0);
+
+    public static class FetchRequestData {
+        /**
+         * The partitions to send in the fetch request.
+         */
+        private final Map&lt;TopicPartition, PartitionData&gt; toSend;
+
+        /**
+         * The partitions to send in the request's &quot;forget&quot; list.
+         */
+        private final List&lt;TopicPartition&gt; toForget;
+
+        /**
+         * All of the partitions which exist in the fetch request session.
+         */
+        private final Map&lt;TopicPartition, PartitionData&gt; sessionPartitions;
+
+        /**
+         * The metadata to use in this fetch request.
+         */
+        private final FetchMetadata metadata;
+
+        FetchRequestData(Map&lt;TopicPartition, PartitionData&gt; toSend,
+                         List&lt;TopicPartition&gt; toForget,
+                         Map&lt;TopicPartition, PartitionData&gt; sessionPartitions,
+<span class="fc" id="L100">                         FetchMetadata metadata) {</span>
+<span class="fc" id="L101">            this.toSend = toSend;</span>
+<span class="fc" id="L102">            this.toForget = toForget;</span>
+<span class="fc" id="L103">            this.sessionPartitions = sessionPartitions;</span>
+<span class="fc" id="L104">            this.metadata = metadata;</span>
+<span class="fc" id="L105">        }</span>
+
+        /**
+         * Get the set of partitions to send in this fetch request.
+         */
+        public Map&lt;TopicPartition, PartitionData&gt; toSend() {
+<span class="fc" id="L111">            return toSend;</span>
+        }
+
+        /**
+         * Get a list of partitions to forget in this fetch request.
+         */
+        public List&lt;TopicPartition&gt; toForget() {
+<span class="fc" id="L118">            return toForget;</span>
+        }
+
+        /**
+         * Get the full set of partitions involved in this fetch request.
+         */
+        public Map&lt;TopicPartition, PartitionData&gt; sessionPartitions() {
+<span class="fc" id="L125">            return sessionPartitions;</span>
+        }
+
+        public FetchMetadata metadata() {
+<span class="fc" id="L129">            return metadata;</span>
+        }
+
+        @Override
+        public String toString() {
+<span class="nc bnc" id="L134" title="All 2 branches missed.">            if (metadata.isFull()) {</span>
+<span class="nc" id="L135">                StringBuilder bld = new StringBuilder(&quot;FullFetchRequest(&quot;);</span>
+<span class="nc" id="L136">                String prefix = &quot;&quot;;</span>
+<span class="nc bnc" id="L137" title="All 2 branches missed.">                for (TopicPartition partition : toSend.keySet()) {</span>
+<span class="nc" id="L138">                    bld.append(prefix);</span>
+<span class="nc" id="L139">                    bld.append(partition);</span>
+<span class="nc" id="L140">                    prefix = &quot;, &quot;;</span>
+<span class="nc" id="L141">                }</span>
+<span class="nc" id="L142">                bld.append(&quot;)&quot;);</span>
+<span class="nc" id="L143">                return bld.toString();</span>
+            } else {
+<span class="nc" id="L145">                StringBuilder bld = new StringBuilder(&quot;IncrementalFetchRequest(toSend=(&quot;);</span>
+<span class="nc" id="L146">                String prefix = &quot;&quot;;</span>
+<span class="nc bnc" id="L147" title="All 2 branches missed.">                for (TopicPartition partition : toSend.keySet()) {</span>
+<span class="nc" id="L148">                    bld.append(prefix);</span>
+<span class="nc" id="L149">                    bld.append(partition);</span>
+<span class="nc" id="L150">                    prefix = &quot;, &quot;;</span>
+<span class="nc" id="L151">                }</span>
+<span class="nc" id="L152">                bld.append(&quot;), toForget=(&quot;);</span>
+<span class="nc" id="L153">                prefix = &quot;&quot;;</span>
+<span class="nc bnc" id="L154" title="All 2 branches missed.">                for (TopicPartition partition : toForget) {</span>
+<span class="nc" id="L155">                    bld.append(prefix);</span>
+<span class="nc" id="L156">                    bld.append(partition);</span>
+<span class="nc" id="L157">                    prefix = &quot;, &quot;;</span>
+<span class="nc" id="L158">                }</span>
+<span class="nc" id="L159">                bld.append(&quot;), implied=(&quot;);</span>
+<span class="nc" id="L160">                prefix = &quot;&quot;;</span>
+<span class="nc bnc" id="L161" title="All 2 branches missed.">                for (TopicPartition partition : sessionPartitions.keySet()) {</span>
+<span class="nc bnc" id="L162" title="All 2 branches missed.">                    if (!toSend.containsKey(partition)) {</span>
+<span class="nc" id="L163">                        bld.append(prefix);</span>
+<span class="nc" id="L164">                        bld.append(partition);</span>
+<span class="nc" id="L165">                        prefix = &quot;, &quot;;</span>
+                    }
+<span class="nc" id="L167">                }</span>
+<span class="nc" id="L168">                bld.append(&quot;))&quot;);</span>
+<span class="nc" id="L169">                return bld.toString();</span>
+            }
+        }
+    }
+
+    public class Builder {
+        /**
+         * The next partitions which we want to fetch.
+         *
+         * It is important to maintain the insertion order of this list by using a LinkedHashMap rather
+         * than a regular Map.
+         *
+         * One reason is that when dealing with FULL fetch requests, if there is not enough response
+         * space to return data from all partitions, the server will only return data from partitions
+         * early in this list.
+         *
+         * Another reason is because we make use of the list ordering to optimize the preparation of
+         * incremental fetch requests (see below).
+         */
+        private LinkedHashMap&lt;TopicPartition, PartitionData&gt; next;
+        private final boolean copySessionPartitions;
+
+<span class="fc" id="L191">        Builder() {</span>
+<span class="fc" id="L192">            this.next = new LinkedHashMap&lt;&gt;();</span>
+<span class="fc" id="L193">            this.copySessionPartitions = true;</span>
+<span class="fc" id="L194">        }</span>
+
+<span class="nc" id="L196">        Builder(int initialSize, boolean copySessionPartitions) {</span>
+<span class="nc" id="L197">            this.next = new LinkedHashMap&lt;&gt;(initialSize);</span>
+<span class="nc" id="L198">            this.copySessionPartitions = copySessionPartitions;</span>
+<span class="nc" id="L199">        }</span>
+
+        /**
+         * Mark that we want data from this partition in the upcoming fetch.
+         */
+        public void add(TopicPartition topicPartition, PartitionData data) {
+<span class="fc" id="L205">            next.put(topicPartition, data);</span>
+<span class="fc" id="L206">        }</span>
+
+        public FetchRequestData build() {
+<span class="fc bfc" id="L209" title="All 2 branches covered.">            if (nextMetadata.isFull()) {</span>
+<span class="pc bpc" id="L210" title="1 of 2 branches missed.">                if (log.isDebugEnabled()) {</span>
+<span class="nc" id="L211">                    log.debug(&quot;Built full fetch {} for node {} with {}.&quot;,</span>
+<span class="nc" id="L212">                              nextMetadata, node, partitionsToLogString(next.keySet()));</span>
+                }
+<span class="fc" id="L214">                sessionPartitions = next;</span>
+<span class="fc" id="L215">                next = null;</span>
+<span class="fc" id="L216">                Map&lt;TopicPartition, PartitionData&gt; toSend =</span>
+<span class="fc" id="L217">                    Collections.unmodifiableMap(new LinkedHashMap&lt;&gt;(sessionPartitions));</span>
+<span class="fc" id="L218">                return new FetchRequestData(toSend, Collections.emptyList(), toSend, nextMetadata);</span>
+            }
+
+<span class="fc" id="L221">            List&lt;TopicPartition&gt; added = new ArrayList&lt;&gt;();</span>
+<span class="fc" id="L222">            List&lt;TopicPartition&gt; removed = new ArrayList&lt;&gt;();</span>
+<span class="fc" id="L223">            List&lt;TopicPartition&gt; altered = new ArrayList&lt;&gt;();</span>
+<span class="fc" id="L224">            for (Iterator&lt;Entry&lt;TopicPartition, PartitionData&gt;&gt; iter =</span>
+<span class="fc bfc" id="L225" title="All 2 branches covered.">                     sessionPartitions.entrySet().iterator(); iter.hasNext(); ) {</span>
+<span class="fc" id="L226">                Entry&lt;TopicPartition, PartitionData&gt; entry = iter.next();</span>
+<span class="fc" id="L227">                TopicPartition topicPartition = entry.getKey();</span>
+<span class="fc" id="L228">                PartitionData prevData = entry.getValue();</span>
+<span class="fc" id="L229">                PartitionData nextData = next.remove(topicPartition);</span>
+<span class="fc bfc" id="L230" title="All 2 branches covered.">                if (nextData != null) {</span>
+<span class="fc bfc" id="L231" title="All 2 branches covered.">                    if (!prevData.equals(nextData)) {</span>
+                        // Re-add the altered partition to the end of 'next'
+<span class="fc" id="L233">                        next.put(topicPartition, nextData);</span>
+<span class="fc" id="L234">                        entry.setValue(nextData);</span>
+<span class="fc" id="L235">                        altered.add(topicPartition);</span>
+                    }
+                } else {
+                    // Remove this partition from the session.
+<span class="fc" id="L239">                    iter.remove();</span>
+                    // Indicate that we no longer want to listen to this partition.
+<span class="fc" id="L241">                    removed.add(topicPartition);</span>
+                }
+<span class="fc" id="L243">            }</span>
+            // Add any new partitions to the session.
+<span class="fc bfc" id="L245" title="All 2 branches covered.">            for (Entry&lt;TopicPartition, PartitionData&gt; entry : next.entrySet()) {</span>
+<span class="fc" id="L246">                TopicPartition topicPartition = entry.getKey();</span>
+<span class="fc" id="L247">                PartitionData nextData = entry.getValue();</span>
+<span class="fc bfc" id="L248" title="All 2 branches covered.">                if (sessionPartitions.containsKey(topicPartition)) {</span>
+                    // In the previous loop, all the partitions which existed in both sessionPartitions
+                    // and next were moved to the end of next, or removed from next.  Therefore,
+                    // once we hit one of them, we know there are no more unseen entries to look
+                    // at in next.
+<span class="fc" id="L253">                    break;</span>
+                }
+<span class="fc" id="L255">                sessionPartitions.put(topicPartition, nextData);</span>
+<span class="fc" id="L256">                added.add(topicPartition);</span>
+<span class="fc" id="L257">            }</span>
+<span class="pc bpc" id="L258" title="1 of 2 branches missed.">            if (log.isDebugEnabled()) {</span>
+<span class="nc" id="L259">                log.debug(&quot;Built incremental fetch {} for node {}. Added {}, altered {}, removed {} &quot; +</span>
+<span class="nc" id="L260">                          &quot;out of {}&quot;, nextMetadata, node, partitionsToLogString(added),</span>
+<span class="nc" id="L261">                          partitionsToLogString(altered), partitionsToLogString(removed),</span>
+<span class="nc" id="L262">                          partitionsToLogString(sessionPartitions.keySet()));</span>
+            }
+<span class="fc" id="L264">            Map&lt;TopicPartition, PartitionData&gt; toSend = Collections.unmodifiableMap(next);</span>
+<span class="pc bpc" id="L265" title="1 of 2 branches missed.">            Map&lt;TopicPartition, PartitionData&gt; curSessionPartitions = copySessionPartitions</span>
+<span class="fc" id="L266">                    ? Collections.unmodifiableMap(new LinkedHashMap&lt;&gt;(sessionPartitions))</span>
+<span class="pc" id="L267">                    : Collections.unmodifiableMap(sessionPartitions);</span>
+<span class="fc" id="L268">            next = null;</span>
+<span class="fc" id="L269">            return new FetchRequestData(toSend, Collections.unmodifiableList(removed),</span>
+<span class="fc" id="L270">                curSessionPartitions, nextMetadata);</span>
+        }
+    }
+
+    public Builder newBuilder() {
+<span class="fc" id="L275">        return new Builder();</span>
+    }
+
+
+    /** A builder that allows for presizing the PartitionData hashmap, and avoiding making a
+     *  secondary copy of the sessionPartitions, in cases where this is not necessarily.
+     *  This builder is primarily for use by the Replica Fetcher
+     * @param size the initial size of the PartitionData hashmap
+     * @param copySessionPartitions boolean denoting whether the builder should make a deep copy of
+     *                              session partitions
+     */
+    public Builder newBuilder(int size, boolean copySessionPartitions) {
+<span class="nc" id="L287">        return new Builder(size, copySessionPartitions);</span>
+    }
+
+    private String partitionsToLogString(Collection&lt;TopicPartition&gt; partitions) {
+<span class="nc bnc" id="L291" title="All 2 branches missed.">        if (!log.isTraceEnabled()) {</span>
+<span class="nc" id="L292">            return String.format(&quot;%d partition(s)&quot;, partitions.size());</span>
+        }
+<span class="nc" id="L294">        return &quot;(&quot; + Utils.join(partitions, &quot;, &quot;) + &quot;)&quot;;</span>
+    }
+
+    /**
+     * Return some partitions which are expected to be in a particular set, but which are not.
+     *
+     * @param toFind    The partitions to look for.
+     * @param toSearch  The set of partitions to search.
+     * @return          null if all partitions were found; some of the missing ones
+     *                  in string form, if not.
+     */
+    static Set&lt;TopicPartition&gt; findMissing(Set&lt;TopicPartition&gt; toFind, Set&lt;TopicPartition&gt; toSearch) {
+<span class="fc" id="L306">        Set&lt;TopicPartition&gt; ret = new LinkedHashSet&lt;&gt;();</span>
+<span class="fc bfc" id="L307" title="All 2 branches covered.">        for (TopicPartition partition : toFind) {</span>
+<span class="fc bfc" id="L308" title="All 2 branches covered.">            if (!toSearch.contains(partition)) {</span>
+<span class="fc" id="L309">                ret.add(partition);</span>
+            }
+<span class="fc" id="L311">        }</span>
+<span class="fc" id="L312">        return ret;</span>
+    }
+
+    /**
+     * Verify that a full fetch response contains all the partitions in the fetch session.
+     *
+     * @param response  The response.
+     * @return          True if the full fetch response partitions are valid.
+     */
+    String verifyFullFetchResponsePartitions(FetchResponse response) {
+<span class="fc" id="L322">        StringBuilder bld = new StringBuilder();</span>
+<span class="fc" id="L323">        Set&lt;TopicPartition&gt; extra =</span>
+<span class="fc" id="L324">            findMissing(response.responseData().keySet(), sessionPartitions.keySet());</span>
+<span class="fc" id="L325">        Set&lt;TopicPartition&gt; omitted =</span>
+<span class="fc" id="L326">            findMissing(sessionPartitions.keySet(), response.responseData().keySet());</span>
+<span class="fc bfc" id="L327" title="All 2 branches covered.">        if (!omitted.isEmpty()) {</span>
+<span class="fc" id="L328">            bld.append(&quot;omitted=(&quot;).append(Utils.join(omitted, &quot;, &quot;)).append(&quot;, &quot;);</span>
+        }
+<span class="fc bfc" id="L330" title="All 2 branches covered.">        if (!extra.isEmpty()) {</span>
+<span class="fc" id="L331">            bld.append(&quot;extra=(&quot;).append(Utils.join(extra, &quot;, &quot;)).append(&quot;, &quot;);</span>
+        }
+<span class="fc bfc" id="L333" title="All 4 branches covered.">        if ((!omitted.isEmpty()) || (!extra.isEmpty())) {</span>
+<span class="fc" id="L334">            bld.append(&quot;response=(&quot;).append(Utils.join(response.responseData().keySet(), &quot;, &quot;)).append(&quot;)&quot;);</span>
+<span class="fc" id="L335">            return bld.toString();</span>
+        }
+<span class="fc" id="L337">        return null;</span>
+    }
+
+    /**
+     * Verify that the partitions in an incremental fetch response are contained in the session.
+     *
+     * @param response  The response.
+     * @return          True if the incremental fetch response partitions are valid.
+     */
+    String verifyIncrementalFetchResponsePartitions(FetchResponse response) {
+<span class="fc" id="L347">        Set&lt;TopicPartition&gt; extra =</span>
+<span class="fc" id="L348">            findMissing(response.responseData().keySet(), sessionPartitions.keySet());</span>
+<span class="pc bpc" id="L349" title="1 of 2 branches missed.">        if (!extra.isEmpty()) {</span>
+<span class="nc" id="L350">            StringBuilder bld = new StringBuilder();</span>
+<span class="nc" id="L351">            bld.append(&quot;extra=(&quot;).append(Utils.join(extra, &quot;, &quot;)).append(&quot;), &quot;);</span>
+<span class="nc" id="L352">            bld.append(&quot;response=(&quot;).append(</span>
+<span class="nc" id="L353">                Utils.join(response.responseData().keySet(), &quot;, &quot;)).append(&quot;), &quot;);</span>
+<span class="nc" id="L354">            return bld.toString();</span>
+        }
+<span class="fc" id="L356">        return null;</span>
+    }
+
+    /**
+     * Create a string describing the partitions in a FetchResponse.
+     *
+     * @param response  The FetchResponse.
+     * @return          The string to log.
+     */
+    private String responseDataToLogString(FetchResponse response) {
+<span class="nc bnc" id="L366" title="All 2 branches missed.">        if (!log.isTraceEnabled()) {</span>
+<span class="nc" id="L367">            int implied = sessionPartitions.size() - response.responseData().size();</span>
+<span class="nc bnc" id="L368" title="All 2 branches missed.">            if (implied &gt; 0) {</span>
+<span class="nc" id="L369">                return String.format(&quot; with %d response partition(s), %d implied partition(s)&quot;,</span>
+<span class="nc" id="L370">                    response.responseData().size(), implied);</span>
+            } else {
+<span class="nc" id="L372">                return String.format(&quot; with %d response partition(s)&quot;,</span>
+<span class="nc" id="L373">                    response.responseData().size());</span>
+            }
+        }
+<span class="nc" id="L376">        StringBuilder bld = new StringBuilder();</span>
+<span class="nc" id="L377">        bld.append(&quot; with response=(&quot;).</span>
+<span class="nc" id="L378">            append(Utils.join(response.responseData().keySet(), &quot;, &quot;)).</span>
+<span class="nc" id="L379">            append(&quot;)&quot;);</span>
+<span class="nc" id="L380">        String prefix = &quot;, implied=(&quot;;</span>
+<span class="nc" id="L381">        String suffix = &quot;&quot;;</span>
+<span class="nc bnc" id="L382" title="All 2 branches missed.">        for (TopicPartition partition : sessionPartitions.keySet()) {</span>
+<span class="nc bnc" id="L383" title="All 2 branches missed.">            if (!response.responseData().containsKey(partition)) {</span>
+<span class="nc" id="L384">                bld.append(prefix);</span>
+<span class="nc" id="L385">                bld.append(partition);</span>
+<span class="nc" id="L386">                prefix = &quot;, &quot;;</span>
+<span class="nc" id="L387">                suffix = &quot;)&quot;;</span>
+            }
+<span class="nc" id="L389">        }</span>
+<span class="nc" id="L390">        bld.append(suffix);</span>
+<span class="nc" id="L391">        return bld.toString();</span>
+    }
+
+    /**
+     * Handle the fetch response.
+     *
+     * @param response  The response.
+     * @return          True if the response is well-formed; false if it can't be processed
+     *                  because of missing or unexpected partitions.
+     */
+    public boolean handleResponse(FetchResponse response) {
+<span class="fc bfc" id="L402" title="All 2 branches covered.">        if (response.error() != Errors.NONE) {</span>
+<span class="fc" id="L403">            log.info(&quot;Node {} was unable to process the fetch request with {}: {}.&quot;,</span>
+<span class="fc" id="L404">                node, nextMetadata, response.error());</span>
+<span class="fc bfc" id="L405" title="All 2 branches covered.">            if (response.error() == Errors.FETCH_SESSION_ID_NOT_FOUND) {</span>
+<span class="fc" id="L406">                nextMetadata = FetchMetadata.INITIAL;</span>
+            } else {
+<span class="fc" id="L408">                nextMetadata = nextMetadata.nextCloseExisting();</span>
+            }
+<span class="fc" id="L410">            return false;</span>
+        }
+<span class="fc bfc" id="L412" title="All 2 branches covered.">        if (nextMetadata.isFull()) {</span>
+<span class="pc bpc" id="L413" title="3 of 4 branches missed.">            if (response.responseData().isEmpty() &amp;&amp; response.throttleTimeMs() &gt; 0) {</span>
+                // Normally, an empty full fetch response would be invalid.  However, KIP-219
+                // specifies that if the broker wants to throttle the client, it will respond
+                // to a full fetch request with an empty response and a throttleTimeMs
+                // value set.  We don't want to log this with a warning, since it's not an error.
+                // However, the empty full fetch response can't be processed, so it's still appropriate
+                // to return false here.
+<span class="nc bnc" id="L420" title="All 2 branches missed.">                if (log.isDebugEnabled()) {</span>
+<span class="nc" id="L421">                    log.debug(&quot;Node {} sent a empty full fetch response to indicate that this &quot; +</span>
+<span class="nc" id="L422">                        &quot;client should be throttled for {} ms.&quot;, node, response.throttleTimeMs());</span>
+                }
+<span class="nc" id="L424">                nextMetadata = FetchMetadata.INITIAL;</span>
+<span class="nc" id="L425">                return false;</span>
+            }
+<span class="fc" id="L427">            String problem = verifyFullFetchResponsePartitions(response);</span>
+<span class="fc bfc" id="L428" title="All 2 branches covered.">            if (problem != null) {</span>
+<span class="fc" id="L429">                log.info(&quot;Node {} sent an invalid full fetch response with {}&quot;, node, problem);</span>
+<span class="fc" id="L430">                nextMetadata = FetchMetadata.INITIAL;</span>
+<span class="fc" id="L431">                return false;</span>
+<span class="fc bfc" id="L432" title="All 2 branches covered.">            } else if (response.sessionId() == INVALID_SESSION_ID) {</span>
+<span class="pc bpc" id="L433" title="1 of 2 branches missed.">                if (log.isDebugEnabled())</span>
+<span class="nc" id="L434">                    log.debug(&quot;Node {} sent a full fetch response{}&quot;, node, responseDataToLogString(response));</span>
+<span class="fc" id="L435">                nextMetadata = FetchMetadata.INITIAL;</span>
+<span class="fc" id="L436">                return true;</span>
+            } else {
+                // The server created a new incremental fetch session.
+<span class="pc bpc" id="L439" title="1 of 2 branches missed.">                if (log.isDebugEnabled())</span>
+<span class="nc" id="L440">                    log.debug(&quot;Node {} sent a full fetch response that created a new incremental &quot; +</span>
+<span class="nc" id="L441">                            &quot;fetch session {}{}&quot;, node, response.sessionId(), responseDataToLogString(response));</span>
+<span class="fc" id="L442">                nextMetadata = FetchMetadata.newIncremental(response.sessionId());</span>
+<span class="fc" id="L443">                return true;</span>
+            }
+        } else {
+<span class="fc" id="L446">            String problem = verifyIncrementalFetchResponsePartitions(response);</span>
+<span class="pc bpc" id="L447" title="1 of 2 branches missed.">            if (problem != null) {</span>
+<span class="nc" id="L448">                log.info(&quot;Node {} sent an invalid incremental fetch response with {}&quot;, node, problem);</span>
+<span class="nc" id="L449">                nextMetadata = nextMetadata.nextCloseExisting();</span>
+<span class="nc" id="L450">                return false;</span>
+<span class="pc bpc" id="L451" title="1 of 2 branches missed.">            } else if (response.sessionId() == INVALID_SESSION_ID) {</span>
+                // The incremental fetch session was closed by the server.
+<span class="nc bnc" id="L453" title="All 2 branches missed.">                if (log.isDebugEnabled())</span>
+<span class="nc" id="L454">                    log.debug(&quot;Node {} sent an incremental fetch response closing session {}{}&quot;,</span>
+<span class="nc" id="L455">                            node, nextMetadata.sessionId(), responseDataToLogString(response));</span>
+<span class="nc" id="L456">                nextMetadata = FetchMetadata.INITIAL;</span>
+<span class="nc" id="L457">                return true;</span>
+            } else {
+                // The incremental fetch session was continued by the server.
+                // We don't have to do anything special here to support KIP-219, since an empty incremental
+                // fetch request is perfectly valid.
+<span class="pc bpc" id="L462" title="1 of 2 branches missed.">                if (log.isDebugEnabled())</span>
+<span class="nc" id="L463">                    log.debug(&quot;Node {} sent an incremental fetch response with throttleTimeMs = {} &quot; +</span>
+<span class="nc" id="L464">                        &quot;for session {}{}&quot;, node, response.throttleTimeMs(), response.sessionId(),</span>
+<span class="nc" id="L465">                        responseDataToLogString(response));</span>
+<span class="fc" id="L466">                nextMetadata = nextMetadata.nextIncremental();</span>
+<span class="fc" id="L467">                return true;</span>
+            }
+        }
+    }
+
+    /**
+     * Handle an error sending the prepared request.
+     *
+     * When a network error occurs, we close any existing fetch session on our next request,
+     * and try to create a new session.
+     *
+     * @param t     The exception.
+     */
+    public void handleError(Throwable t) {
+<span class="fc" id="L481">        log.info(&quot;Error sending fetch request {} to node {}:&quot;, nextMetadata, node, t);</span>
+<span class="fc" id="L482">        nextMetadata = nextMetadata.nextCloseExisting();</span>
+<span class="fc" id="L483">    }</span>
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

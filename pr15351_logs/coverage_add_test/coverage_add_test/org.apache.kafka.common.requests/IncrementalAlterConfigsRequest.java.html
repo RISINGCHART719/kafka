@@ -1,0 +1,113 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>IncrementalAlterConfigsRequest.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common.requests</a> &gt; <span class="el_source">IncrementalAlterConfigsRequest.java</span></div><h1>IncrementalAlterConfigsRequest.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.kafka.common.requests;
+
+import org.apache.kafka.clients.admin.AlterConfigOp;
+import org.apache.kafka.common.config.ConfigResource;
+import org.apache.kafka.common.message.IncrementalAlterConfigsRequestData;
+import org.apache.kafka.common.message.IncrementalAlterConfigsRequestData.AlterConfigsResource;
+import org.apache.kafka.common.message.IncrementalAlterConfigsResponseData;
+import org.apache.kafka.common.message.IncrementalAlterConfigsResponseData.AlterConfigsResourceResponse;
+import org.apache.kafka.common.protocol.ApiKeys;
+import org.apache.kafka.common.protocol.ByteBufferAccessor;
+
+import java.nio.ByteBuffer;
+import java.util.Collection;
+import java.util.Map;
+
+public class IncrementalAlterConfigsRequest extends AbstractRequest {
+
+    public static class Builder extends AbstractRequest.Builder&lt;IncrementalAlterConfigsRequest&gt; {
+        private final IncrementalAlterConfigsRequestData data;
+
+        public Builder(IncrementalAlterConfigsRequestData data) {
+<span class="fc" id="L39">            super(ApiKeys.INCREMENTAL_ALTER_CONFIGS);</span>
+<span class="fc" id="L40">            this.data = data;</span>
+<span class="fc" id="L41">        }</span>
+
+        public Builder(final Collection&lt;ConfigResource&gt; resources,
+                       final Map&lt;ConfigResource, Collection&lt;AlterConfigOp&gt;&gt; configs,
+                       final boolean validateOnly) {
+<span class="fc" id="L46">            super(ApiKeys.INCREMENTAL_ALTER_CONFIGS);</span>
+<span class="fc" id="L47">            this.data = new IncrementalAlterConfigsRequestData()</span>
+<span class="fc" id="L48">                            .setValidateOnly(validateOnly);</span>
+<span class="fc bfc" id="L49" title="All 2 branches covered.">            for (ConfigResource resource : resources) {</span>
+<span class="fc" id="L50">                IncrementalAlterConfigsRequestData.AlterableConfigCollection alterableConfigSet =</span>
+                    new IncrementalAlterConfigsRequestData.AlterableConfigCollection();
+<span class="fc bfc" id="L52" title="All 2 branches covered.">                for (AlterConfigOp configEntry : configs.get(resource))</span>
+<span class="fc" id="L53">                    alterableConfigSet.add(new IncrementalAlterConfigsRequestData.AlterableConfig()</span>
+<span class="fc" id="L54">                                               .setName(configEntry.configEntry().name())</span>
+<span class="fc" id="L55">                                               .setValue(configEntry.configEntry().value())</span>
+<span class="fc" id="L56">                                               .setConfigOperation(configEntry.opType().id()));</span>
+<span class="fc" id="L57">                IncrementalAlterConfigsRequestData.AlterConfigsResource alterConfigsResource = new IncrementalAlterConfigsRequestData.AlterConfigsResource();</span>
+<span class="fc" id="L58">                alterConfigsResource.setResourceType(resource.type().id())</span>
+<span class="fc" id="L59">                    .setResourceName(resource.name()).setConfigs(alterableConfigSet);</span>
+<span class="fc" id="L60">                data.resources().add(alterConfigsResource);</span>
+<span class="fc" id="L61">            }</span>
+<span class="fc" id="L62">        }</span>
+
+        public Builder(final Map&lt;ConfigResource, Collection&lt;AlterConfigOp&gt;&gt; configs,
+                       final boolean validateOnly) {
+<span class="nc" id="L66">            this(configs.keySet(), configs, validateOnly);</span>
+<span class="nc" id="L67">        }</span>
+
+        @Override
+        public IncrementalAlterConfigsRequest build(short version) {
+<span class="fc" id="L71">            return new IncrementalAlterConfigsRequest(data, version);</span>
+        }
+
+        @Override
+        public String toString() {
+<span class="nc" id="L76">            return data.toString();</span>
+        }
+    }
+
+    private final IncrementalAlterConfigsRequestData data;
+    private final short version;
+
+    private IncrementalAlterConfigsRequest(IncrementalAlterConfigsRequestData data, short version) {
+<span class="fc" id="L84">        super(ApiKeys.INCREMENTAL_ALTER_CONFIGS, version);</span>
+<span class="fc" id="L85">        this.data = data;</span>
+<span class="fc" id="L86">        this.version = version;</span>
+<span class="fc" id="L87">    }</span>
+
+    public static IncrementalAlterConfigsRequest parse(ByteBuffer buffer, short version) {
+<span class="fc" id="L90">        return new IncrementalAlterConfigsRequest(new IncrementalAlterConfigsRequestData(</span>
+            new ByteBufferAccessor(buffer), version), version);
+    }
+
+    @Override
+    public IncrementalAlterConfigsRequestData data() {
+<span class="fc" id="L96">        return data;</span>
+    }
+
+    @Override
+    public AbstractResponse getErrorResponse(final int throttleTimeMs, final Throwable e) {
+<span class="fc" id="L101">        IncrementalAlterConfigsResponseData response = new IncrementalAlterConfigsResponseData();</span>
+<span class="fc" id="L102">        ApiError apiError = ApiError.fromThrowable(e);</span>
+<span class="fc bfc" id="L103" title="All 2 branches covered.">        for (AlterConfigsResource resource : data.resources()) {</span>
+<span class="fc" id="L104">            response.responses().add(new AlterConfigsResourceResponse()</span>
+<span class="fc" id="L105">                    .setResourceName(resource.resourceName())</span>
+<span class="fc" id="L106">                    .setResourceType(resource.resourceType())</span>
+<span class="fc" id="L107">                    .setErrorCode(apiError.error().code())</span>
+<span class="fc" id="L108">                    .setErrorMessage(apiError.message()));</span>
+<span class="fc" id="L109">        }</span>
+<span class="fc" id="L110">        return new IncrementalAlterConfigsResponse(response);</span>
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

@@ -1,0 +1,393 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>LiCombinedControlRequest.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common.requests</a> &gt; <span class="el_source">LiCombinedControlRequest.java</span></div><h1>LiCombinedControlRequest.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.kafka.common.requests;
+
+import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
+import org.apache.kafka.common.Node;
+import org.apache.kafka.common.Uuid;
+import org.apache.kafka.common.message.LiCombinedControlRequestData;
+import org.apache.kafka.common.message.LiCombinedControlResponseData;
+import org.apache.kafka.common.protocol.ApiKeys;
+import org.apache.kafka.common.protocol.ByteBufferAccessor;
+import org.apache.kafka.common.protocol.Errors;
+import org.apache.kafka.common.utils.FlattenedIterator;
+import org.apache.kafka.common.utils.Utils;
+
+
+public class LiCombinedControlRequest extends AbstractControlRequest {
+    public static class Builder extends AbstractControlRequest.Builder&lt;LiCombinedControlRequest&gt; {
+        // fields from the LeaderAndISRRequest
+        private final boolean isFullLeaderAndIsr;
+        private final List&lt;LiCombinedControlRequestData.LeaderAndIsrPartitionState&gt; leaderAndIsrPartitionStates;
+        private final Collection&lt;Node&gt; leaderAndIsrLiveLeaders;
+
+        // fields from the UpdateMetadataRequest
+        private final List&lt;LiCombinedControlRequestData.UpdateMetadataPartitionState&gt; updateMetadataPartitionStates;
+        private final List&lt;LiCombinedControlRequestData.UpdateMetadataBroker&gt; updateMetadataLiveBrokers;
+
+        // fields from the StopReplicaRequest
+        private final List&lt;LiCombinedControlRequestData.StopReplicaPartitionState&gt; stopReplicaPartitions;
+
+        private final Map&lt;String, Uuid&gt; topicIds;
+
+        public Builder(short version, int controllerId, int controllerEpoch,
+            boolean isFullLeaderAndIsr,
+            List&lt;LiCombinedControlRequestData.LeaderAndIsrPartitionState&gt; leaderAndIsrPartitionStates, Collection&lt;Node&gt; leaderAndIsrLiveLeaders,
+            List&lt;LiCombinedControlRequestData.UpdateMetadataPartitionState&gt; updateMetadataPartitionStates, List&lt;LiCombinedControlRequestData.UpdateMetadataBroker&gt; updateMetadataLiveBrokers,
+            List&lt;LiCombinedControlRequestData.StopReplicaPartitionState&gt; stopReplicaPartitions, Map&lt;String, Uuid&gt; topicIds) {
+            // Since we've moved the maxBrokerEpoch down to the partition level
+            // the request level maxBrokerEpoch will always be -1
+<span class="nc" id="L62">            super(ApiKeys.LI_COMBINED_CONTROL, version, controllerId, controllerEpoch, -1, -1);</span>
+<span class="nc" id="L63">            this.isFullLeaderAndIsr = isFullLeaderAndIsr;</span>
+<span class="nc" id="L64">            this.leaderAndIsrPartitionStates = leaderAndIsrPartitionStates;</span>
+<span class="nc" id="L65">            this.leaderAndIsrLiveLeaders = leaderAndIsrLiveLeaders;</span>
+<span class="nc" id="L66">            this.updateMetadataPartitionStates = updateMetadataPartitionStates;</span>
+<span class="nc" id="L67">            this.updateMetadataLiveBrokers = updateMetadataLiveBrokers;</span>
+<span class="nc" id="L68">            this.stopReplicaPartitions = stopReplicaPartitions;</span>
+<span class="nc" id="L69">            this.topicIds = topicIds;</span>
+<span class="nc" id="L70">        }</span>
+
+        @Override
+        public LiCombinedControlRequest build(short version) {
+<span class="nc" id="L74">            LiCombinedControlRequestData data = new LiCombinedControlRequestData()</span>
+<span class="nc" id="L75">                .setControllerId(controllerId)</span>
+<span class="nc" id="L76">                .setControllerEpoch(controllerEpoch);</span>
+
+            // setting the LeaderAndIsr fields
+<span class="nc bnc" id="L79" title="All 2 branches missed.">            LeaderAndIsrRequestType leaderAndIsrRequestType = isFullLeaderAndIsr ? LeaderAndIsrRequestType.FULL : LeaderAndIsrRequestType.INCREMENTAL;</span>
+<span class="nc" id="L80">            data.setLeaderAndIsrType(leaderAndIsrRequestType.code());</span>
+
+<span class="nc" id="L82">            List&lt;LiCombinedControlRequestData.LeaderAndIsrLiveLeader&gt; leaders = leaderAndIsrLiveLeaders.stream()</span>
+<span class="nc" id="L83">                .map(n -&gt; new LiCombinedControlRequestData.LeaderAndIsrLiveLeader().setBrokerId(n.id())</span>
+<span class="nc" id="L84">                    .setHostName(n.host())</span>
+<span class="nc" id="L85">                    .setPort(n.port()))</span>
+<span class="nc" id="L86">                .collect(Collectors.toList());</span>
+<span class="nc" id="L87">            data.setLiveLeaders(leaders);</span>
+
+<span class="nc" id="L89">            Map&lt;String, LiCombinedControlRequestData.LeaderAndIsrTopicState&gt; leaderAndIsrTopicStateMap =</span>
+<span class="nc" id="L90">                groupByLeaderAndIsrTopic(leaderAndIsrPartitionStates, topicIds);</span>
+<span class="nc" id="L91">            data.setLeaderAndIsrTopicStates(new ArrayList&lt;&gt;(leaderAndIsrTopicStateMap.values()));</span>
+
+            // setting the UpdateMetadata fields
+<span class="nc" id="L94">            data.setLiveBrokers(updateMetadataLiveBrokers);</span>
+
+<span class="nc" id="L96">            Map&lt;String, LiCombinedControlRequestData.UpdateMetadataTopicState&gt; updateMetadataTopicStateMap =</span>
+<span class="nc" id="L97">                groupByUpdateMetadataTopic(updateMetadataPartitionStates, topicIds);</span>
+<span class="nc" id="L98">            data.setUpdateMetadataTopicStates(new ArrayList&lt;&gt;(updateMetadataTopicStateMap.values()));</span>
+
+            // setting the StopReplica fields
+<span class="nc bnc" id="L101" title="All 2 branches missed.">            if (version == 0) {</span>
+<span class="nc" id="L102">                data.setStopReplicaPartitionStates(stopReplicaPartitions);</span>
+            } else {
+<span class="nc" id="L104">                Map&lt;String, LiCombinedControlRequestData.StopReplicaTopicState&gt; stopReplicaTopicStateMap =</span>
+<span class="nc" id="L105">                    groupByStopReplicaTopic(stopReplicaPartitions);</span>
+<span class="nc" id="L106">                data.setStopReplicaTopicStates(new ArrayList&lt;&gt;(stopReplicaTopicStateMap.values()));</span>
+            }
+
+<span class="nc" id="L109">            return new LiCombinedControlRequest(data, version);</span>
+        }
+
+        private static Map&lt;String, LiCombinedControlRequestData.LeaderAndIsrTopicState&gt; groupByLeaderAndIsrTopic(
+                List&lt;LiCombinedControlRequestData.LeaderAndIsrPartitionState&gt; partitionStates, Map&lt;String, Uuid&gt; topicIds) {
+<span class="nc" id="L114">            Map&lt;String, LiCombinedControlRequestData.LeaderAndIsrTopicState&gt; topicStates = new HashMap&lt;&gt;();</span>
+            // We don't null out the topic name in LeaderAndIsrRequestPartition since it's ignored by
+            // the generated code if version &gt; 0
+<span class="nc bnc" id="L117" title="All 2 branches missed.">            for (LiCombinedControlRequestData.LeaderAndIsrPartitionState partition : partitionStates) {</span>
+<span class="nc" id="L118">                LiCombinedControlRequestData.LeaderAndIsrTopicState topicState = topicStates.computeIfAbsent(partition.topicName(),</span>
+<span class="nc" id="L119">                    t -&gt; new LiCombinedControlRequestData.LeaderAndIsrTopicState()</span>
+<span class="nc" id="L120">                            .setTopicName(partition.topicName())</span>
+<span class="nc" id="L121">                            .setTopicId(topicIds.getOrDefault(partition.topicName(), Uuid.ZERO_UUID)));</span>
+<span class="nc" id="L122">                topicState.partitionStates().add(partition);</span>
+<span class="nc" id="L123">            }</span>
+<span class="nc" id="L124">            return topicStates;</span>
+        }
+
+        private static Map&lt;String, LiCombinedControlRequestData.UpdateMetadataTopicState&gt; groupByUpdateMetadataTopic(
+                List&lt;LiCombinedControlRequestData.UpdateMetadataPartitionState&gt; partitionStates, Map&lt;String, Uuid&gt; topicIds) {
+<span class="nc" id="L129">            Map&lt;String, LiCombinedControlRequestData.UpdateMetadataTopicState&gt; topicStates = new HashMap&lt;&gt;();</span>
+<span class="nc bnc" id="L130" title="All 2 branches missed.">            for (LiCombinedControlRequestData.UpdateMetadataPartitionState partition : partitionStates) {</span>
+                // We don't null out the topic name in UpdateMetadataTopicState since it's ignored by the generated
+                // code if version &gt; 0
+<span class="nc" id="L133">                LiCombinedControlRequestData.UpdateMetadataTopicState topicState = topicStates.computeIfAbsent(partition.topicName(),</span>
+<span class="nc" id="L134">                    t -&gt; new LiCombinedControlRequestData.UpdateMetadataTopicState()</span>
+<span class="nc" id="L135">                            .setTopicName(partition.topicName())</span>
+<span class="nc" id="L136">                            .setTopicId(topicIds.getOrDefault(partition.topicName(), Uuid.ZERO_UUID))</span>
+                );
+<span class="nc" id="L138">                topicState.partitionStates().add(partition);</span>
+<span class="nc" id="L139">            }</span>
+<span class="nc" id="L140">            return topicStates;</span>
+        }
+
+        private static Map&lt;String, LiCombinedControlRequestData.StopReplicaTopicState&gt; groupByStopReplicaTopic(
+            List&lt;LiCombinedControlRequestData.StopReplicaPartitionState&gt; partitionStates) {
+<span class="nc" id="L145">            Map&lt;String, LiCombinedControlRequestData.StopReplicaTopicState&gt; topicStates = new HashMap&lt;&gt;();</span>
+<span class="nc bnc" id="L146" title="All 2 branches missed.">            for (LiCombinedControlRequestData.StopReplicaPartitionState partition : partitionStates) {</span>
+<span class="nc" id="L147">                LiCombinedControlRequestData.StopReplicaTopicState topicState = topicStates.computeIfAbsent(partition.topicName(),</span>
+<span class="nc" id="L148">                    t -&gt; new LiCombinedControlRequestData.StopReplicaTopicState()</span>
+<span class="nc" id="L149">                            .setTopicName(partition.topicName())</span>
+                );
+<span class="nc" id="L151">                topicState.partitionStates().add(partition);</span>
+<span class="nc" id="L152">            }</span>
+<span class="nc" id="L153">            return topicStates;</span>
+        }
+
+        @Override
+        public String toString() {
+<span class="nc" id="L158">            StringBuilder bld = new StringBuilder();</span>
+            // HOTFIX: LIKAFKA-24478
+            // large cluster with large metadata can create really large string
+            // potentially causing OOM, thus we don't print out the UpdateMetadata PartitionStates
+<span class="nc" id="L162">            bld.append(&quot;(type=LiCombinedControlRequest&quot;)</span>
+<span class="nc" id="L163">                .append(&quot;, controllerId=&quot;).append(controllerId)</span>
+<span class="nc" id="L164">                .append(&quot;, controllerEpoch=&quot;).append(controllerEpoch)</span>
+<span class="nc" id="L165">                .append(&quot;, brokerEpoch=&quot;).append(brokerEpoch)</span>
+<span class="nc" id="L166">                .append(&quot;, maxBrokerEpoch=&quot;).append(maxBrokerEpoch).append(&quot;\n&quot;)</span>
+<span class="nc" id="L167">                .append(&quot;leaderAndIsrPartitionStates=\n&quot;);</span>
+<span class="nc bnc" id="L168" title="All 2 branches missed.">            for (LiCombinedControlRequestData.LeaderAndIsrPartitionState leaderAndIsrPartitionState : leaderAndIsrPartitionStates) {</span>
+<span class="nc" id="L169">                bld.append(&quot;\t&quot; + leaderAndIsrPartitionState + &quot;\n&quot;);</span>
+<span class="nc" id="L170">            }</span>
+<span class="nc" id="L171">            bld.append(&quot;leaderAndIsrLiveLeaders=\n&quot;);</span>
+
+<span class="nc" id="L173">            bld.append(&quot;\t&quot; + Utils.join(leaderAndIsrLiveLeaders, &quot;, &quot;) + &quot;\n&quot;);</span>
+
+<span class="nc" id="L175">            bld.append(&quot;updateMetadataLiveBrokers=\n&quot;);</span>
+            /*
+             * Now that the LiCombinedControl request has been enabled in production and proven
+             * to be a stable feature, we can skip the logging of live brokers in the UpdateMetadata request to
+             * make the log file sizes smaller.
+            for (LiCombinedControlRequestData.UpdateMetadataBroker broker: updateMetadataLiveBrokers) {
+                bld.append(&quot;\t&quot; + broker + &quot;\n&quot;);
+            }
+             */
+
+<span class="nc" id="L185">            bld.append(&quot;stopReplicaPartitions=\n&quot;);</span>
+<span class="nc bnc" id="L186" title="All 2 branches missed.">            for (LiCombinedControlRequestData.StopReplicaPartitionState partitionState: stopReplicaPartitions) {</span>
+<span class="nc" id="L187">                bld.append(&quot;\t&quot; + partitionState + &quot;\n&quot;);</span>
+<span class="nc" id="L188">            }</span>
+
+<span class="nc" id="L190">            bld.append(&quot;topicIds=\n&quot;);</span>
+<span class="nc bnc" id="L191" title="All 2 branches missed.">            for (Map.Entry&lt;String, Uuid&gt; topicId: topicIds.entrySet()) {</span>
+<span class="nc" id="L192">                bld.append(topicId.getKey() + &quot;-&gt;&quot; + topicId.getValue());</span>
+<span class="nc" id="L193">            }</span>
+
+<span class="nc" id="L195">            return bld.toString();</span>
+        }
+
+        /**
+         * visible for test only
+         */
+        public List&lt;LiCombinedControlRequestData.LeaderAndIsrPartitionState&gt; leaderAndIsrPartitionStates() {
+<span class="nc" id="L202">            return leaderAndIsrPartitionStates;</span>
+        }
+
+        /**
+         * visible for test only
+         */
+        public List&lt;LiCombinedControlRequestData.UpdateMetadataPartitionState&gt; updateMetadataPartitionStates() {
+<span class="nc" id="L209">            return updateMetadataPartitionStates;</span>
+        }
+
+        /**
+         * visible for test only
+         */
+        public List&lt;LiCombinedControlRequestData.StopReplicaPartitionState&gt; stopReplicaPartitionStates() {
+<span class="nc" id="L216">            return stopReplicaPartitions;</span>
+        }
+
+        /**
+         * visible for test only
+         */
+        public Map&lt;String, Uuid&gt; topicIds() {
+<span class="nc" id="L223">            return topicIds;</span>
+        }
+    }
+
+    private final LiCombinedControlRequestData data;
+
+    LiCombinedControlRequest(LiCombinedControlRequestData data, short version) {
+<span class="nc" id="L230">        super(ApiKeys.LI_COMBINED_CONTROL, version);</span>
+<span class="nc" id="L231">        this.data = data;</span>
+        // Do this from the constructor to make it thread-safe (even though it's only needed when some methods are called)
+<span class="nc" id="L233">        normalizeLeaderAndIsr();</span>
+<span class="nc" id="L234">        normalizeUpdateMetadata();</span>
+<span class="nc" id="L235">    }</span>
+
+    private void normalizeLeaderAndIsr() {
+<span class="nc bnc" id="L238" title="All 2 branches missed.">        for (LiCombinedControlRequestData.LeaderAndIsrTopicState topicState : data.leaderAndIsrTopicStates()) {</span>
+<span class="nc bnc" id="L239" title="All 2 branches missed.">            for (LiCombinedControlRequestData.LeaderAndIsrPartitionState partitionState : topicState.partitionStates()) {</span>
+                // Set the topic name so that we can always present the ungrouped view to callers
+<span class="nc" id="L241">                partitionState.setTopicName(topicState.topicName());</span>
+<span class="nc" id="L242">            }</span>
+<span class="nc" id="L243">        }</span>
+<span class="nc" id="L244">    }</span>
+
+    private void normalizeUpdateMetadata() {
+<span class="nc bnc" id="L247" title="All 2 branches missed.">        for (LiCombinedControlRequestData.UpdateMetadataTopicState topicState : data.updateMetadataTopicStates()) {</span>
+<span class="nc bnc" id="L248" title="All 2 branches missed.">            for (LiCombinedControlRequestData.UpdateMetadataPartitionState partitionState : topicState.partitionStates()) {</span>
+                // Set the topic name so that we can always present the ungrouped view to callers
+<span class="nc" id="L250">                partitionState.setTopicName(topicState.topicName());</span>
+<span class="nc" id="L251">            }</span>
+<span class="nc" id="L252">        }</span>
+<span class="nc" id="L253">    }</span>
+
+    @Override
+    public LiCombinedControlResponse getErrorResponse(int throttleTimeMs, Throwable e) {
+<span class="nc" id="L257">        LiCombinedControlResponseData responseData = new LiCombinedControlResponseData();</span>
+<span class="nc" id="L258">        Errors error = Errors.forException(e);</span>
+
+        // below we populate the error code to all the error fields and the partition error fields
+        // 1. populate LeaderAndIsr error code
+<span class="nc" id="L262">        responseData.setLeaderAndIsrErrorCode(error.code());</span>
+<span class="nc bnc" id="L263" title="All 2 branches missed.">        if (version() &lt; 1) {</span>
+<span class="nc" id="L264">            List&lt;LiCombinedControlResponseData.LeaderAndIsrPartitionError&gt; leaderAndIsrPartitionErrors = new ArrayList&lt;&gt;();</span>
+<span class="nc bnc" id="L265" title="All 2 branches missed.">            for (LiCombinedControlRequestData.LeaderAndIsrPartitionState partition : leaderAndIsrPartitionStates()) {</span>
+<span class="nc" id="L266">                leaderAndIsrPartitionErrors.add(new LiCombinedControlResponseData.LeaderAndIsrPartitionError()</span>
+<span class="nc" id="L267">                    .setTopicName(partition.topicName())</span>
+<span class="nc" id="L268">                    .setPartitionIndex(partition.partitionIndex())</span>
+<span class="nc" id="L269">                    .setErrorCode(error.code()));</span>
+<span class="nc" id="L270">            }</span>
+<span class="nc" id="L271">            responseData.setLeaderAndIsrPartitionErrors(leaderAndIsrPartitionErrors);</span>
+<span class="nc" id="L272">        } else {</span>
+<span class="nc bnc" id="L273" title="All 2 branches missed.">            for (LiCombinedControlRequestData.LeaderAndIsrTopicState topicState : data.leaderAndIsrTopicStates()) {</span>
+<span class="nc" id="L274">                List&lt;LiCombinedControlResponseData.LeaderAndIsrPartitionError&gt; partitions = new ArrayList&lt;&gt;(topicState.partitionStates().size());</span>
+<span class="nc bnc" id="L275" title="All 2 branches missed.">                for (LiCombinedControlRequestData.LeaderAndIsrPartitionState partition: topicState.partitionStates()) {</span>
+<span class="nc" id="L276">                    partitions.add(new LiCombinedControlResponseData.LeaderAndIsrPartitionError()</span>
+<span class="nc" id="L277">                        .setPartitionIndex(partition.partitionIndex())</span>
+<span class="nc" id="L278">                        .setErrorCode(error.code()));</span>
+<span class="nc" id="L279">                }</span>
+
+<span class="nc" id="L281">                responseData.leaderAndIsrTopics().add(new LiCombinedControlResponseData.LeaderAndIsrTopicError()</span>
+<span class="nc" id="L282">                    .setTopicId(topicState.topicId())</span>
+<span class="nc" id="L283">                    .setPartitionErrors(partitions));</span>
+<span class="nc" id="L284">            }</span>
+        }
+
+        // 2. populate the UpdateMetadata error code
+<span class="nc" id="L288">        responseData.setUpdateMetadataErrorCode(error.code());</span>
+
+        // 3. populate the StopReplica error code
+<span class="nc" id="L291">        responseData.setStopReplicaErrorCode(error.code());</span>
+<span class="nc" id="L292">        List&lt;LiCombinedControlResponseData.StopReplicaPartitionError&gt; stopReplicaPartitions = new ArrayList&lt;&gt;();</span>
+<span class="nc bnc" id="L293" title="All 2 branches missed.">        if (version() &lt; 1) {</span>
+<span class="nc bnc" id="L294" title="All 2 branches missed.">            for (LiCombinedControlRequestData.StopReplicaPartitionState tp : stopReplicaPartitions()) {</span>
+<span class="nc" id="L295">                stopReplicaPartitions.add(new LiCombinedControlResponseData.StopReplicaPartitionError()</span>
+<span class="nc" id="L296">                    .setTopicName(tp.topicName())</span>
+<span class="nc" id="L297">                    .setPartitionIndex(tp.partitionIndex())</span>
+<span class="nc" id="L298">                    .setErrorCode(error.code()));</span>
+<span class="nc" id="L299">            }</span>
+        } else {
+<span class="nc bnc" id="L301" title="All 2 branches missed.">            for (LiCombinedControlRequestData.StopReplicaTopicState topicState : stopReplicaTopicStates()) {</span>
+<span class="nc bnc" id="L302" title="All 2 branches missed.">                for (LiCombinedControlRequestData.StopReplicaPartitionState partition : topicState.partitionStates()) {</span>
+<span class="nc" id="L303">                    stopReplicaPartitions.add(new LiCombinedControlResponseData.StopReplicaPartitionError()</span>
+<span class="nc" id="L304">                        .setTopicName(topicState.topicName())</span>
+<span class="nc" id="L305">                        .setPartitionIndex(partition.partitionIndex())</span>
+<span class="nc" id="L306">                        .setErrorCode(error.code()));</span>
+<span class="nc" id="L307">                }</span>
+<span class="nc" id="L308">            }</span>
+        }
+<span class="nc" id="L310">        responseData.setStopReplicaPartitionErrors(stopReplicaPartitions);</span>
+
+<span class="nc" id="L312">        return new LiCombinedControlResponse(responseData, version());</span>
+    }
+
+    private List&lt;LiCombinedControlRequestData.StopReplicaPartitionState&gt; stopReplicaPartitions() {
+<span class="nc" id="L316">        return data.stopReplicaPartitionStates();</span>
+    }
+
+    @Override
+    public int controllerId() {
+<span class="nc" id="L321">        return data.controllerId();</span>
+    }
+
+    @Override
+    public int controllerEpoch() {
+<span class="nc" id="L326">        return data.controllerEpoch();</span>
+    }
+
+    @Override
+    public long brokerEpoch() {
+<span class="nc" id="L331">        return -1; // the broker epoch field is no longer used</span>
+    }
+
+    @Override
+    public long maxBrokerEpoch() {
+<span class="nc" id="L336">        return -1;</span>
+    }
+
+    public byte leaderAndIsrType() {
+<span class="nc" id="L340">        return data.leaderAndIsrType();</span>
+    }
+
+    public Iterable&lt;LiCombinedControlRequestData.LeaderAndIsrPartitionState&gt; leaderAndIsrPartitionStates() {
+<span class="nc" id="L344">        return () -&gt; new FlattenedIterator&lt;&gt;(data.leaderAndIsrTopicStates().iterator(),</span>
+<span class="nc" id="L345">            topicState -&gt; topicState.partitionStates().iterator());</span>
+    }
+
+    public Map&lt;String, Uuid&gt; leaderAndIsrTopicIds() {
+<span class="nc" id="L349">        return data.leaderAndIsrTopicStates()</span>
+<span class="nc" id="L350">            .stream()</span>
+<span class="nc" id="L351">            .collect(Collectors.toMap(LiCombinedControlRequestData.LeaderAndIsrTopicState::topicName,</span>
+                LiCombinedControlRequestData.LeaderAndIsrTopicState::topicId));
+    }
+
+    public List&lt;LiCombinedControlRequestData.LeaderAndIsrLiveLeader&gt; liveLeaders() {
+<span class="nc" id="L356">        return Collections.unmodifiableList(data.liveLeaders());</span>
+    }
+
+    public Iterable&lt;LiCombinedControlRequestData.UpdateMetadataPartitionState&gt; updateMetadataPartitionStates() {
+<span class="nc" id="L360">        return () -&gt; new FlattenedIterator&lt;&gt;(data.updateMetadataTopicStates().iterator(),</span>
+<span class="nc" id="L361">            topicState -&gt; topicState.partitionStates().iterator());</span>
+    }
+
+    public Map&lt;String, Uuid&gt; updateMetadataTopicIds() {
+<span class="nc" id="L365">        return data.updateMetadataTopicStates()</span>
+<span class="nc" id="L366">            .stream()</span>
+<span class="nc" id="L367">            .collect(Collectors.toMap(LiCombinedControlRequestData.UpdateMetadataTopicState::topicName,</span>
+                LiCombinedControlRequestData.UpdateMetadataTopicState::topicId));
+    }
+
+    public List&lt;LiCombinedControlRequestData.UpdateMetadataBroker&gt; liveBrokers() {
+<span class="nc" id="L372">        return data.liveBrokers();</span>
+    }
+
+    public List&lt;LiCombinedControlRequestData.StopReplicaPartitionState&gt; stopReplicaPartitionStates() {
+<span class="nc" id="L376">        return data.stopReplicaPartitionStates();</span>
+    }
+
+    public List&lt;LiCombinedControlRequestData.StopReplicaTopicState&gt; stopReplicaTopicStates() {
+<span class="nc" id="L380">        return data.stopReplicaTopicStates();</span>
+    }
+
+    public static LiCombinedControlRequest parse(ByteBuffer buffer, short version) {
+<span class="nc" id="L384">        return new LiCombinedControlRequest(</span>
+                new LiCombinedControlRequestData(new ByteBufferAccessor(buffer), version), version);
+    }
+
+    @Override
+    public LiCombinedControlRequestData data() {
+<span class="nc" id="L390">        return data;</span>
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

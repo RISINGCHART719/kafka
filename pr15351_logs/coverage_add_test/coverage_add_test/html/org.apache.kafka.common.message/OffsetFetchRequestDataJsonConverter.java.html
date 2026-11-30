@@ -1,0 +1,299 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>OffsetFetchRequestDataJsonConverter.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common.message</a> &gt; <span class="el_source">OffsetFetchRequestDataJsonConverter.java</span></div><h1>OffsetFetchRequestDataJsonConverter.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+// THIS CODE IS AUTOMATICALLY GENERATED.  DO NOT EDIT.
+
+package org.apache.kafka.common.message;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.BooleanNode;
+import com.fasterxml.jackson.databind.node.IntNode;
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+import com.fasterxml.jackson.databind.node.NullNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.fasterxml.jackson.databind.node.TextNode;
+import java.util.ArrayList;
+import org.apache.kafka.common.errors.UnsupportedVersionException;
+import org.apache.kafka.common.protocol.MessageUtil;
+
+import static org.apache.kafka.common.message.OffsetFetchRequestData.*;
+
+<span class="nc" id="L36">public class OffsetFetchRequestDataJsonConverter {</span>
+    public static OffsetFetchRequestData read(JsonNode _node, short _version) {
+<span class="fc" id="L38">        OffsetFetchRequestData _object = new OffsetFetchRequestData();</span>
+<span class="fc" id="L39">        JsonNode _groupIdNode = _node.get(&quot;groupId&quot;);</span>
+<span class="fc bfc" id="L40" title="All 2 branches covered.">        if (_groupIdNode == null) {</span>
+<span class="pc bpc" id="L41" title="1 of 2 branches missed.">            if (_version &lt;= 7) {</span>
+<span class="nc" id="L42">                throw new RuntimeException(&quot;OffsetFetchRequestData: unable to locate field 'groupId', which is mandatory in version &quot; + _version);</span>
+            } else {
+<span class="fc" id="L44">                _object.groupId = &quot;&quot;;</span>
+            }
+        } else {
+<span class="pc bpc" id="L47" title="1 of 2 branches missed.">            if (!_groupIdNode.isTextual()) {</span>
+<span class="nc" id="L48">                throw new RuntimeException(&quot;OffsetFetchRequestData expected a string type, but got &quot; + _node.getNodeType());</span>
+            }
+<span class="fc" id="L50">            _object.groupId = _groupIdNode.asText();</span>
+        }
+<span class="fc" id="L52">        JsonNode _topicsNode = _node.get(&quot;topics&quot;);</span>
+<span class="fc bfc" id="L53" title="All 2 branches covered.">        if (_topicsNode == null) {</span>
+<span class="pc bpc" id="L54" title="1 of 2 branches missed.">            if (_version &lt;= 7) {</span>
+<span class="nc" id="L55">                throw new RuntimeException(&quot;OffsetFetchRequestData: unable to locate field 'topics', which is mandatory in version &quot; + _version);</span>
+            } else {
+<span class="fc" id="L57">                _object.topics = new ArrayList&lt;OffsetFetchRequestTopic&gt;(0);</span>
+            }
+        } else {
+<span class="fc bfc" id="L60" title="All 2 branches covered.">            if (_topicsNode.isNull()) {</span>
+<span class="fc" id="L61">                _object.topics = null;</span>
+            } else {
+<span class="pc bpc" id="L63" title="1 of 2 branches missed.">                if (!_topicsNode.isArray()) {</span>
+<span class="nc" id="L64">                    throw new RuntimeException(&quot;OffsetFetchRequestData expected a JSON array, but got &quot; + _node.getNodeType());</span>
+                }
+<span class="fc" id="L66">                ArrayList&lt;OffsetFetchRequestTopic&gt; _collection = new ArrayList&lt;OffsetFetchRequestTopic&gt;(_topicsNode.size());</span>
+<span class="fc" id="L67">                _object.topics = _collection;</span>
+<span class="fc bfc" id="L68" title="All 2 branches covered.">                for (JsonNode _element : _topicsNode) {</span>
+<span class="fc" id="L69">                    _collection.add(OffsetFetchRequestTopicJsonConverter.read(_element, _version));</span>
+<span class="fc" id="L70">                }</span>
+            }
+        }
+<span class="fc" id="L73">        JsonNode _groupsNode = _node.get(&quot;groups&quot;);</span>
+<span class="fc bfc" id="L74" title="All 2 branches covered.">        if (_groupsNode == null) {</span>
+<span class="pc bpc" id="L75" title="1 of 2 branches missed.">            if (_version &gt;= 8) {</span>
+<span class="nc" id="L76">                throw new RuntimeException(&quot;OffsetFetchRequestData: unable to locate field 'groups', which is mandatory in version &quot; + _version);</span>
+            } else {
+<span class="fc" id="L78">                _object.groups = new ArrayList&lt;OffsetFetchRequestGroup&gt;(0);</span>
+            }
+        } else {
+<span class="pc bpc" id="L81" title="1 of 2 branches missed.">            if (!_groupsNode.isArray()) {</span>
+<span class="nc" id="L82">                throw new RuntimeException(&quot;OffsetFetchRequestData expected a JSON array, but got &quot; + _node.getNodeType());</span>
+            }
+<span class="fc" id="L84">            ArrayList&lt;OffsetFetchRequestGroup&gt; _collection = new ArrayList&lt;OffsetFetchRequestGroup&gt;(_groupsNode.size());</span>
+<span class="fc" id="L85">            _object.groups = _collection;</span>
+<span class="fc bfc" id="L86" title="All 2 branches covered.">            for (JsonNode _element : _groupsNode) {</span>
+<span class="fc" id="L87">                _collection.add(OffsetFetchRequestGroupJsonConverter.read(_element, _version));</span>
+<span class="fc" id="L88">            }</span>
+        }
+<span class="fc" id="L90">        JsonNode _requireStableNode = _node.get(&quot;requireStable&quot;);</span>
+<span class="fc bfc" id="L91" title="All 2 branches covered.">        if (_requireStableNode == null) {</span>
+<span class="pc bpc" id="L92" title="1 of 2 branches missed.">            if (_version &gt;= 7) {</span>
+<span class="nc" id="L93">                throw new RuntimeException(&quot;OffsetFetchRequestData: unable to locate field 'requireStable', which is mandatory in version &quot; + _version);</span>
+            } else {
+<span class="fc" id="L95">                _object.requireStable = false;</span>
+            }
+        } else {
+<span class="pc bpc" id="L98" title="1 of 2 branches missed.">            if (!_requireStableNode.isBoolean()) {</span>
+<span class="nc" id="L99">                throw new RuntimeException(&quot;OffsetFetchRequestData expected Boolean type, but got &quot; + _node.getNodeType());</span>
+            }
+<span class="fc" id="L101">            _object.requireStable = _requireStableNode.asBoolean();</span>
+        }
+<span class="fc" id="L103">        return _object;</span>
+    }
+    public static JsonNode write(OffsetFetchRequestData _object, short _version, boolean _serializeRecords) {
+<span class="fc" id="L106">        ObjectNode _node = new ObjectNode(JsonNodeFactory.instance);</span>
+<span class="fc bfc" id="L107" title="All 2 branches covered.">        if (_version &lt;= 7) {</span>
+<span class="fc" id="L108">            _node.set(&quot;groupId&quot;, new TextNode(_object.groupId));</span>
+        } else {
+<span class="pc bpc" id="L110" title="1 of 2 branches missed.">            if (!_object.groupId.equals(&quot;&quot;)) {</span>
+<span class="nc" id="L111">                throw new UnsupportedVersionException(&quot;Attempted to write a non-default groupId at version &quot; + _version);</span>
+            }
+        }
+<span class="fc bfc" id="L114" title="All 2 branches covered.">        if (_version &lt;= 7) {</span>
+<span class="fc bfc" id="L115" title="All 2 branches covered.">            if (_object.topics == null) {</span>
+<span class="fc" id="L116">                _node.set(&quot;topics&quot;, NullNode.instance);</span>
+            } else {
+<span class="fc" id="L118">                ArrayNode _topicsArray = new ArrayNode(JsonNodeFactory.instance);</span>
+<span class="fc bfc" id="L119" title="All 2 branches covered.">                for (OffsetFetchRequestTopic _element : _object.topics) {</span>
+<span class="fc" id="L120">                    _topicsArray.add(OffsetFetchRequestTopicJsonConverter.write(_element, _version, _serializeRecords));</span>
+<span class="fc" id="L121">                }</span>
+<span class="fc" id="L122">                _node.set(&quot;topics&quot;, _topicsArray);</span>
+<span class="fc" id="L123">            }</span>
+        } else {
+<span class="pc bpc" id="L125" title="2 of 4 branches missed.">            if (_object.topics == null || !_object.topics.isEmpty()) {</span>
+<span class="nc" id="L126">                throw new UnsupportedVersionException(&quot;Attempted to write a non-default topics at version &quot; + _version);</span>
+            }
+        }
+<span class="fc bfc" id="L129" title="All 2 branches covered.">        if (_version &gt;= 8) {</span>
+<span class="fc" id="L130">            ArrayNode _groupsArray = new ArrayNode(JsonNodeFactory.instance);</span>
+<span class="fc bfc" id="L131" title="All 2 branches covered.">            for (OffsetFetchRequestGroup _element : _object.groups) {</span>
+<span class="fc" id="L132">                _groupsArray.add(OffsetFetchRequestGroupJsonConverter.write(_element, _version, _serializeRecords));</span>
+<span class="fc" id="L133">            }</span>
+<span class="fc" id="L134">            _node.set(&quot;groups&quot;, _groupsArray);</span>
+<span class="fc" id="L135">        } else {</span>
+<span class="pc bpc" id="L136" title="1 of 2 branches missed.">            if (!_object.groups.isEmpty()) {</span>
+<span class="nc" id="L137">                throw new UnsupportedVersionException(&quot;Attempted to write a non-default groups at version &quot; + _version);</span>
+            }
+        }
+<span class="fc bfc" id="L140" title="All 2 branches covered.">        if (_version &gt;= 7) {</span>
+<span class="fc" id="L141">            _node.set(&quot;requireStable&quot;, BooleanNode.valueOf(_object.requireStable));</span>
+        } else {
+<span class="pc bpc" id="L143" title="1 of 2 branches missed.">            if (_object.requireStable) {</span>
+<span class="nc" id="L144">                throw new UnsupportedVersionException(&quot;Attempted to write a non-default requireStable at version &quot; + _version);</span>
+            }
+        }
+<span class="fc" id="L147">        return _node;</span>
+    }
+    public static JsonNode write(OffsetFetchRequestData _object, short _version) {
+<span class="fc" id="L150">        return write(_object, _version, true);</span>
+    }
+    
+<span class="nc" id="L153">    public static class OffsetFetchRequestGroupJsonConverter {</span>
+        public static OffsetFetchRequestGroup read(JsonNode _node, short _version) {
+<span class="fc" id="L155">            OffsetFetchRequestGroup _object = new OffsetFetchRequestGroup();</span>
+<span class="pc bpc" id="L156" title="1 of 2 branches missed.">            if (_version &lt; 8) {</span>
+<span class="nc" id="L157">                throw new UnsupportedVersionException(&quot;Can't read version &quot; + _version + &quot; of OffsetFetchRequestGroup&quot;);</span>
+            }
+<span class="fc" id="L159">            JsonNode _groupIdNode = _node.get(&quot;groupId&quot;);</span>
+<span class="pc bpc" id="L160" title="1 of 2 branches missed.">            if (_groupIdNode == null) {</span>
+<span class="nc" id="L161">                throw new RuntimeException(&quot;OffsetFetchRequestGroup: unable to locate field 'groupId', which is mandatory in version &quot; + _version);</span>
+            } else {
+<span class="pc bpc" id="L163" title="1 of 2 branches missed.">                if (!_groupIdNode.isTextual()) {</span>
+<span class="nc" id="L164">                    throw new RuntimeException(&quot;OffsetFetchRequestGroup expected a string type, but got &quot; + _node.getNodeType());</span>
+                }
+<span class="fc" id="L166">                _object.groupId = _groupIdNode.asText();</span>
+            }
+<span class="fc" id="L168">            JsonNode _topicsNode = _node.get(&quot;topics&quot;);</span>
+<span class="pc bpc" id="L169" title="1 of 2 branches missed.">            if (_topicsNode == null) {</span>
+<span class="nc" id="L170">                throw new RuntimeException(&quot;OffsetFetchRequestGroup: unable to locate field 'topics', which is mandatory in version &quot; + _version);</span>
+            } else {
+<span class="fc bfc" id="L172" title="All 2 branches covered.">                if (_topicsNode.isNull()) {</span>
+<span class="fc" id="L173">                    _object.topics = null;</span>
+                } else {
+<span class="pc bpc" id="L175" title="1 of 2 branches missed.">                    if (!_topicsNode.isArray()) {</span>
+<span class="nc" id="L176">                        throw new RuntimeException(&quot;OffsetFetchRequestGroup expected a JSON array, but got &quot; + _node.getNodeType());</span>
+                    }
+<span class="fc" id="L178">                    ArrayList&lt;OffsetFetchRequestTopics&gt; _collection = new ArrayList&lt;OffsetFetchRequestTopics&gt;(_topicsNode.size());</span>
+<span class="fc" id="L179">                    _object.topics = _collection;</span>
+<span class="fc bfc" id="L180" title="All 2 branches covered.">                    for (JsonNode _element : _topicsNode) {</span>
+<span class="fc" id="L181">                        _collection.add(OffsetFetchRequestTopicsJsonConverter.read(_element, _version));</span>
+<span class="fc" id="L182">                    }</span>
+                }
+            }
+<span class="fc" id="L185">            return _object;</span>
+        }
+        public static JsonNode write(OffsetFetchRequestGroup _object, short _version, boolean _serializeRecords) {
+<span class="pc bpc" id="L188" title="1 of 2 branches missed.">            if (_version &lt; 8) {</span>
+<span class="nc" id="L189">                throw new UnsupportedVersionException(&quot;Can't write version &quot; + _version + &quot; of OffsetFetchRequestGroup&quot;);</span>
+            }
+<span class="fc" id="L191">            ObjectNode _node = new ObjectNode(JsonNodeFactory.instance);</span>
+<span class="fc" id="L192">            _node.set(&quot;groupId&quot;, new TextNode(_object.groupId));</span>
+<span class="fc bfc" id="L193" title="All 2 branches covered.">            if (_object.topics == null) {</span>
+<span class="fc" id="L194">                _node.set(&quot;topics&quot;, NullNode.instance);</span>
+            } else {
+<span class="fc" id="L196">                ArrayNode _topicsArray = new ArrayNode(JsonNodeFactory.instance);</span>
+<span class="fc bfc" id="L197" title="All 2 branches covered.">                for (OffsetFetchRequestTopics _element : _object.topics) {</span>
+<span class="fc" id="L198">                    _topicsArray.add(OffsetFetchRequestTopicsJsonConverter.write(_element, _version, _serializeRecords));</span>
+<span class="fc" id="L199">                }</span>
+<span class="fc" id="L200">                _node.set(&quot;topics&quot;, _topicsArray);</span>
+            }
+<span class="fc" id="L202">            return _node;</span>
+        }
+        public static JsonNode write(OffsetFetchRequestGroup _object, short _version) {
+<span class="nc" id="L205">            return write(_object, _version, true);</span>
+        }
+    }
+    
+<span class="nc" id="L209">    public static class OffsetFetchRequestTopicJsonConverter {</span>
+        public static OffsetFetchRequestTopic read(JsonNode _node, short _version) {
+<span class="fc" id="L211">            OffsetFetchRequestTopic _object = new OffsetFetchRequestTopic();</span>
+<span class="pc bpc" id="L212" title="1 of 2 branches missed.">            if (_version &gt; 7) {</span>
+<span class="nc" id="L213">                throw new UnsupportedVersionException(&quot;Can't read version &quot; + _version + &quot; of OffsetFetchRequestTopic&quot;);</span>
+            }
+<span class="fc" id="L215">            JsonNode _nameNode = _node.get(&quot;name&quot;);</span>
+<span class="pc bpc" id="L216" title="1 of 2 branches missed.">            if (_nameNode == null) {</span>
+<span class="nc" id="L217">                throw new RuntimeException(&quot;OffsetFetchRequestTopic: unable to locate field 'name', which is mandatory in version &quot; + _version);</span>
+            } else {
+<span class="pc bpc" id="L219" title="1 of 2 branches missed.">                if (!_nameNode.isTextual()) {</span>
+<span class="nc" id="L220">                    throw new RuntimeException(&quot;OffsetFetchRequestTopic expected a string type, but got &quot; + _node.getNodeType());</span>
+                }
+<span class="fc" id="L222">                _object.name = _nameNode.asText();</span>
+            }
+<span class="fc" id="L224">            JsonNode _partitionIndexesNode = _node.get(&quot;partitionIndexes&quot;);</span>
+<span class="pc bpc" id="L225" title="1 of 2 branches missed.">            if (_partitionIndexesNode == null) {</span>
+<span class="nc" id="L226">                throw new RuntimeException(&quot;OffsetFetchRequestTopic: unable to locate field 'partitionIndexes', which is mandatory in version &quot; + _version);</span>
+            } else {
+<span class="pc bpc" id="L228" title="1 of 2 branches missed.">                if (!_partitionIndexesNode.isArray()) {</span>
+<span class="nc" id="L229">                    throw new RuntimeException(&quot;OffsetFetchRequestTopic expected a JSON array, but got &quot; + _node.getNodeType());</span>
+                }
+<span class="fc" id="L231">                ArrayList&lt;Integer&gt; _collection = new ArrayList&lt;Integer&gt;(_partitionIndexesNode.size());</span>
+<span class="fc" id="L232">                _object.partitionIndexes = _collection;</span>
+<span class="fc bfc" id="L233" title="All 2 branches covered.">                for (JsonNode _element : _partitionIndexesNode) {</span>
+<span class="fc" id="L234">                    _collection.add(MessageUtil.jsonNodeToInt(_element, &quot;OffsetFetchRequestTopic element&quot;));</span>
+<span class="fc" id="L235">                }</span>
+            }
+<span class="fc" id="L237">            return _object;</span>
+        }
+        public static JsonNode write(OffsetFetchRequestTopic _object, short _version, boolean _serializeRecords) {
+<span class="pc bpc" id="L240" title="1 of 2 branches missed.">            if (_version &gt; 7) {</span>
+<span class="nc" id="L241">                throw new UnsupportedVersionException(&quot;Can't write version &quot; + _version + &quot; of OffsetFetchRequestTopic&quot;);</span>
+            }
+<span class="fc" id="L243">            ObjectNode _node = new ObjectNode(JsonNodeFactory.instance);</span>
+<span class="fc" id="L244">            _node.set(&quot;name&quot;, new TextNode(_object.name));</span>
+<span class="fc" id="L245">            ArrayNode _partitionIndexesArray = new ArrayNode(JsonNodeFactory.instance);</span>
+<span class="fc bfc" id="L246" title="All 2 branches covered.">            for (Integer _element : _object.partitionIndexes) {</span>
+<span class="fc" id="L247">                _partitionIndexesArray.add(new IntNode(_element));</span>
+<span class="fc" id="L248">            }</span>
+<span class="fc" id="L249">            _node.set(&quot;partitionIndexes&quot;, _partitionIndexesArray);</span>
+<span class="fc" id="L250">            return _node;</span>
+        }
+        public static JsonNode write(OffsetFetchRequestTopic _object, short _version) {
+<span class="nc" id="L253">            return write(_object, _version, true);</span>
+        }
+    }
+    
+<span class="nc" id="L257">    public static class OffsetFetchRequestTopicsJsonConverter {</span>
+        public static OffsetFetchRequestTopics read(JsonNode _node, short _version) {
+<span class="fc" id="L259">            OffsetFetchRequestTopics _object = new OffsetFetchRequestTopics();</span>
+<span class="fc" id="L260">            JsonNode _nameNode = _node.get(&quot;name&quot;);</span>
+<span class="pc bpc" id="L261" title="1 of 2 branches missed.">            if (_nameNode == null) {</span>
+<span class="nc" id="L262">                throw new RuntimeException(&quot;OffsetFetchRequestTopics: unable to locate field 'name', which is mandatory in version &quot; + _version);</span>
+            } else {
+<span class="pc bpc" id="L264" title="1 of 2 branches missed.">                if (!_nameNode.isTextual()) {</span>
+<span class="nc" id="L265">                    throw new RuntimeException(&quot;OffsetFetchRequestTopics expected a string type, but got &quot; + _node.getNodeType());</span>
+                }
+<span class="fc" id="L267">                _object.name = _nameNode.asText();</span>
+            }
+<span class="fc" id="L269">            JsonNode _partitionIndexesNode = _node.get(&quot;partitionIndexes&quot;);</span>
+<span class="pc bpc" id="L270" title="1 of 2 branches missed.">            if (_partitionIndexesNode == null) {</span>
+<span class="nc" id="L271">                throw new RuntimeException(&quot;OffsetFetchRequestTopics: unable to locate field 'partitionIndexes', which is mandatory in version &quot; + _version);</span>
+            } else {
+<span class="pc bpc" id="L273" title="1 of 2 branches missed.">                if (!_partitionIndexesNode.isArray()) {</span>
+<span class="nc" id="L274">                    throw new RuntimeException(&quot;OffsetFetchRequestTopics expected a JSON array, but got &quot; + _node.getNodeType());</span>
+                }
+<span class="fc" id="L276">                ArrayList&lt;Integer&gt; _collection = new ArrayList&lt;Integer&gt;(_partitionIndexesNode.size());</span>
+<span class="fc" id="L277">                _object.partitionIndexes = _collection;</span>
+<span class="fc bfc" id="L278" title="All 2 branches covered.">                for (JsonNode _element : _partitionIndexesNode) {</span>
+<span class="fc" id="L279">                    _collection.add(MessageUtil.jsonNodeToInt(_element, &quot;OffsetFetchRequestTopics element&quot;));</span>
+<span class="fc" id="L280">                }</span>
+            }
+<span class="fc" id="L282">            return _object;</span>
+        }
+        public static JsonNode write(OffsetFetchRequestTopics _object, short _version, boolean _serializeRecords) {
+<span class="fc" id="L285">            ObjectNode _node = new ObjectNode(JsonNodeFactory.instance);</span>
+<span class="fc" id="L286">            _node.set(&quot;name&quot;, new TextNode(_object.name));</span>
+<span class="fc" id="L287">            ArrayNode _partitionIndexesArray = new ArrayNode(JsonNodeFactory.instance);</span>
+<span class="fc bfc" id="L288" title="All 2 branches covered.">            for (Integer _element : _object.partitionIndexes) {</span>
+<span class="fc" id="L289">                _partitionIndexesArray.add(new IntNode(_element));</span>
+<span class="fc" id="L290">            }</span>
+<span class="fc" id="L291">            _node.set(&quot;partitionIndexes&quot;, _partitionIndexesArray);</span>
+<span class="fc" id="L292">            return _node;</span>
+        }
+        public static JsonNode write(OffsetFetchRequestTopics _object, short _version) {
+<span class="nc" id="L295">            return write(_object, _version, true);</span>
+        }
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

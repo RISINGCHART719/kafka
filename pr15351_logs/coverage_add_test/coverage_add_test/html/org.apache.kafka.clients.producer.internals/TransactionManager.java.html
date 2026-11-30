@@ -1,0 +1,1766 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>TransactionManager.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.clients.producer.internals</a> &gt; <span class="el_source">TransactionManager.java</span></div><h1>TransactionManager.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.clients.producer.internals;
+
+import org.apache.kafka.clients.ApiVersions;
+import org.apache.kafka.clients.ClientResponse;
+import org.apache.kafka.clients.NodeApiVersions;
+import org.apache.kafka.clients.RequestCompletionHandler;
+import org.apache.kafka.clients.consumer.CommitFailedException;
+import org.apache.kafka.clients.consumer.ConsumerGroupMetadata;
+import org.apache.kafka.clients.consumer.OffsetAndMetadata;
+import org.apache.kafka.common.errors.InvalidPidMappingException;
+import org.apache.kafka.common.errors.InvalidProducerEpochException;
+import org.apache.kafka.common.errors.RetriableException;
+import org.apache.kafka.common.errors.UnknownProducerIdException;
+import org.apache.kafka.common.message.ApiVersionsResponseData.ApiVersion;
+import org.apache.kafka.common.message.FindCoordinatorResponseData.Coordinator;
+import org.apache.kafka.common.protocol.ApiKeys;
+import org.apache.kafka.common.utils.ProducerIdAndEpoch;
+import org.apache.kafka.common.KafkaException;
+import org.apache.kafka.common.Node;
+import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.errors.AuthenticationException;
+import org.apache.kafka.common.errors.ClusterAuthorizationException;
+import org.apache.kafka.common.errors.GroupAuthorizationException;
+import org.apache.kafka.common.errors.OutOfOrderSequenceException;
+import org.apache.kafka.common.errors.ProducerFencedException;
+import org.apache.kafka.common.errors.TopicAuthorizationException;
+import org.apache.kafka.common.errors.TransactionalIdAuthorizationException;
+import org.apache.kafka.common.errors.UnsupportedVersionException;
+import org.apache.kafka.common.message.AddOffsetsToTxnRequestData;
+import org.apache.kafka.common.message.EndTxnRequestData;
+import org.apache.kafka.common.message.FindCoordinatorRequestData;
+import org.apache.kafka.common.message.InitProducerIdRequestData;
+import org.apache.kafka.common.protocol.Errors;
+import org.apache.kafka.common.record.DefaultRecordBatch;
+import org.apache.kafka.common.record.RecordBatch;
+import org.apache.kafka.common.requests.AbstractRequest;
+import org.apache.kafka.common.requests.AbstractResponse;
+import org.apache.kafka.common.requests.AddOffsetsToTxnRequest;
+import org.apache.kafka.common.requests.AddOffsetsToTxnResponse;
+import org.apache.kafka.common.requests.AddPartitionsToTxnRequest;
+import org.apache.kafka.common.requests.AddPartitionsToTxnResponse;
+import org.apache.kafka.common.requests.EndTxnRequest;
+import org.apache.kafka.common.requests.EndTxnResponse;
+import org.apache.kafka.common.requests.FindCoordinatorRequest;
+import org.apache.kafka.common.requests.FindCoordinatorRequest.CoordinatorType;
+import org.apache.kafka.common.requests.FindCoordinatorResponse;
+import org.apache.kafka.common.requests.InitProducerIdRequest;
+import org.apache.kafka.common.requests.InitProducerIdResponse;
+import org.apache.kafka.common.requests.ProduceResponse;
+import org.apache.kafka.common.requests.TransactionResult;
+import org.apache.kafka.common.requests.TxnOffsetCommitRequest;
+import org.apache.kafka.common.requests.TxnOffsetCommitRequest.CommittedOffset;
+import org.apache.kafka.common.requests.TxnOffsetCommitResponse;
+import org.apache.kafka.common.utils.LogContext;
+import org.apache.kafka.common.utils.PrimitiveRef;
+import org.slf4j.Logger;
+
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.OptionalInt;
+import java.util.OptionalLong;
+import java.util.PriorityQueue;
+import java.util.Set;
+import java.util.SortedSet;
+import java.util.TreeSet;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
+
+/**
+ * A class which maintains state for transactions. Also keeps the state necessary to ensure idempotent production.
+ */
+public class TransactionManager {
+    private static final int NO_INFLIGHT_REQUEST_CORRELATION_ID = -1;
+    private static final int NO_LAST_ACKED_SEQUENCE_NUMBER = -1;
+
+    private final Logger log;
+    private final String transactionalId;
+    private final int transactionTimeoutMs;
+    private final ApiVersions apiVersions;
+
+<span class="fc" id="L103">    private static class TopicPartitionBookkeeper {</span>
+
+<span class="fc" id="L105">        private final Map&lt;TopicPartition, TopicPartitionEntry&gt; topicPartitions = new HashMap&lt;&gt;();</span>
+
+        private TopicPartitionEntry getPartition(TopicPartition topicPartition) {
+<span class="fc" id="L108">            TopicPartitionEntry ent = topicPartitions.get(topicPartition);</span>
+<span class="pc bpc" id="L109" title="1 of 2 branches missed.">            if (ent == null)</span>
+<span class="nc" id="L110">                throw new IllegalStateException(&quot;Trying to get the sequence number for &quot; + topicPartition +</span>
+                        &quot;, but the sequence number was never set for this partition.&quot;);
+<span class="fc" id="L112">            return ent;</span>
+        }
+
+        private TopicPartitionEntry getOrCreatePartition(TopicPartition topicPartition) {
+<span class="fc" id="L116">            TopicPartitionEntry ent = topicPartitions.get(topicPartition);</span>
+<span class="fc bfc" id="L117" title="All 2 branches covered.">            if (ent == null) {</span>
+<span class="fc" id="L118">                ent = new TopicPartitionEntry();</span>
+<span class="fc" id="L119">                topicPartitions.put(topicPartition, ent);</span>
+            }
+<span class="fc" id="L121">            return ent;</span>
+        }
+
+        private void addPartition(TopicPartition topicPartition) {
+<span class="fc" id="L125">            this.topicPartitions.putIfAbsent(topicPartition, new TopicPartitionEntry());</span>
+<span class="fc" id="L126">        }</span>
+
+        private boolean contains(TopicPartition topicPartition) {
+<span class="fc" id="L129">            return topicPartitions.containsKey(topicPartition);</span>
+        }
+
+        private void reset() {
+<span class="fc" id="L133">            topicPartitions.clear();</span>
+<span class="fc" id="L134">        }</span>
+
+        private OptionalLong lastAckedOffset(TopicPartition topicPartition) {
+<span class="fc" id="L137">            TopicPartitionEntry entry = topicPartitions.get(topicPartition);</span>
+<span class="pc bpc" id="L138" title="1 of 4 branches missed.">            if (entry != null &amp;&amp; entry.lastAckedOffset != ProduceResponse.INVALID_OFFSET)</span>
+<span class="fc" id="L139">                return OptionalLong.of(entry.lastAckedOffset);</span>
+            else
+<span class="fc" id="L141">                return OptionalLong.empty();</span>
+        }
+
+        private OptionalInt lastAckedSequence(TopicPartition topicPartition) {
+<span class="fc" id="L145">            TopicPartitionEntry entry = topicPartitions.get(topicPartition);</span>
+<span class="pc bpc" id="L146" title="1 of 4 branches missed.">            if (entry != null &amp;&amp; entry.lastAckedSequence != NO_LAST_ACKED_SEQUENCE_NUMBER)</span>
+<span class="fc" id="L147">                return OptionalInt.of(entry.lastAckedSequence);</span>
+            else
+<span class="fc" id="L149">                return OptionalInt.empty();</span>
+        }
+
+        private void startSequencesAtBeginning(TopicPartition topicPartition, ProducerIdAndEpoch newProducerIdAndEpoch) {
+<span class="fc" id="L153">            final PrimitiveRef.IntRef sequence = PrimitiveRef.ofInt(0);</span>
+<span class="fc" id="L154">            TopicPartitionEntry topicPartitionEntry = getPartition(topicPartition);</span>
+<span class="fc" id="L155">            topicPartitionEntry.resetSequenceNumbers(inFlightBatch -&gt; {</span>
+<span class="fc" id="L156">                inFlightBatch.resetProducerState(newProducerIdAndEpoch, sequence.value, inFlightBatch.isTransactional());</span>
+<span class="fc" id="L157">                sequence.value += inFlightBatch.recordCount;</span>
+<span class="fc" id="L158">            });</span>
+<span class="fc" id="L159">            topicPartitionEntry.producerIdAndEpoch = newProducerIdAndEpoch;</span>
+<span class="fc" id="L160">            topicPartitionEntry.nextSequence = sequence.value;</span>
+<span class="fc" id="L161">            topicPartitionEntry.lastAckedSequence = NO_LAST_ACKED_SEQUENCE_NUMBER;</span>
+<span class="fc" id="L162">        }</span>
+    }
+
+    private static class TopicPartitionEntry {
+
+        // The producer id/epoch being used for a given partition.
+        private ProducerIdAndEpoch producerIdAndEpoch;
+
+        // The base sequence of the next batch bound for a given partition.
+        private int nextSequence;
+
+        // The sequence number of the last record of the last ack'd batch from the given partition. When there are no
+        // in flight requests for a partition, the lastAckedSequence(topicPartition) == nextSequence(topicPartition) - 1.
+        private int lastAckedSequence;
+
+        // Keep track of the in flight batches bound for a partition, ordered by sequence. This helps us to ensure that
+        // we continue to order batches by the sequence numbers even when the responses come back out of order during
+        // leader failover. We add a batch to the queue when it is drained, and remove it when the batch completes
+        // (either successfully or through a fatal failure).
+        private SortedSet&lt;ProducerBatch&gt; inflightBatchesBySequence;
+
+        // We keep track of the last acknowledged offset on a per partition basis in order to disambiguate UnknownProducer
+        // responses which are due to the retention period elapsing, and those which are due to actual lost data.
+        private long lastAckedOffset;
+
+<span class="fc" id="L187">        TopicPartitionEntry() {</span>
+<span class="fc" id="L188">            this.producerIdAndEpoch = ProducerIdAndEpoch.NONE;</span>
+<span class="fc" id="L189">            this.nextSequence = 0;</span>
+<span class="fc" id="L190">            this.lastAckedSequence = NO_LAST_ACKED_SEQUENCE_NUMBER;</span>
+<span class="fc" id="L191">            this.lastAckedOffset = ProduceResponse.INVALID_OFFSET;</span>
+<span class="fc" id="L192">            this.inflightBatchesBySequence = new TreeSet&lt;&gt;(Comparator.comparingInt(ProducerBatch::baseSequence));</span>
+<span class="fc" id="L193">        }</span>
+
+        void resetSequenceNumbers(Consumer&lt;ProducerBatch&gt; resetSequence) {
+<span class="fc" id="L196">            TreeSet&lt;ProducerBatch&gt; newInflights = new TreeSet&lt;&gt;(Comparator.comparingInt(ProducerBatch::baseSequence));</span>
+<span class="fc bfc" id="L197" title="All 2 branches covered.">            for (ProducerBatch inflightBatch : inflightBatchesBySequence) {</span>
+<span class="fc" id="L198">                resetSequence.accept(inflightBatch);</span>
+<span class="fc" id="L199">                newInflights.add(inflightBatch);</span>
+<span class="fc" id="L200">            }</span>
+<span class="fc" id="L201">            inflightBatchesBySequence = newInflights;</span>
+<span class="fc" id="L202">        }</span>
+    }
+
+    private final TopicPartitionBookkeeper topicPartitionBookkeeper;
+
+    private final Map&lt;TopicPartition, CommittedOffset&gt; pendingTxnOffsetCommits;
+
+    // If a batch bound for a partition expired locally after being sent at least once, the partition has is considered
+    // to have an unresolved state. We keep track fo such partitions here, and cannot assign any more sequence numbers
+    // for this partition until the unresolved state gets cleared. This may happen if other inflight batches returned
+    // successfully (indicating that the expired batch actually made it to the broker). If we don't get any successful
+    // responses for the partition once the inflight request count falls to zero, we reset the producer id and
+    // consequently clear this data structure as well.
+    // The value of the map is the sequence number of the batch following the expired one, computed by adding its
+    // record count to its sequence number. This is used to tell if a subsequent batch is the one immediately following
+    // the expired one.
+    private final Map&lt;TopicPartition, Integer&gt; partitionsWithUnresolvedSequences;
+
+    // The partitions that have received an error that triggers an epoch bump. When the epoch is bumped, these
+    // partitions will have the sequences of their in-flight batches rewritten
+    private final Set&lt;TopicPartition&gt; partitionsToRewriteSequences;
+
+    private final PriorityQueue&lt;TxnRequestHandler&gt; pendingRequests;
+    private final Set&lt;TopicPartition&gt; newPartitionsInTransaction;
+    private final Set&lt;TopicPartition&gt; pendingPartitionsInTransaction;
+    private final Set&lt;TopicPartition&gt; partitionsInTransaction;
+    private TransactionalRequestResult pendingResult;
+
+    // This is used by the TxnRequestHandlers to control how long to back off before a given request is retried.
+    // For instance, this value is lowered by the AddPartitionsToTxnHandler when it receives a CONCURRENT_TRANSACTIONS
+    // error for the first AddPartitionsRequest in a transaction.
+    private final long retryBackoffMs;
+
+    // The retryBackoff is overridden to the following value if the first AddPartitions receives a
+    // CONCURRENT_TRANSACTIONS error.
+    private static final long ADD_PARTITIONS_RETRY_BACKOFF_MS = 20L;
+
+<span class="fc" id="L239">    private int inFlightRequestCorrelationId = NO_INFLIGHT_REQUEST_CORRELATION_ID;</span>
+    private Node transactionCoordinator;
+    private Node consumerGroupCoordinator;
+    private boolean coordinatorSupportsBumpingEpoch;
+
+<span class="fc" id="L244">    private volatile State currentState = State.UNINITIALIZED;</span>
+<span class="fc" id="L245">    private volatile RuntimeException lastError = null;</span>
+    private volatile ProducerIdAndEpoch producerIdAndEpoch;
+<span class="fc" id="L247">    private volatile boolean transactionStarted = false;</span>
+<span class="fc" id="L248">    private volatile boolean epochBumpRequired = false;</span>
+
+<span class="fc" id="L250">    private enum State {</span>
+<span class="fc" id="L251">        UNINITIALIZED,</span>
+<span class="fc" id="L252">        INITIALIZING,</span>
+<span class="fc" id="L253">        READY,</span>
+<span class="fc" id="L254">        IN_TRANSACTION,</span>
+<span class="fc" id="L255">        COMMITTING_TRANSACTION,</span>
+<span class="fc" id="L256">        ABORTING_TRANSACTION,</span>
+<span class="fc" id="L257">        ABORTABLE_ERROR,</span>
+<span class="fc" id="L258">        FATAL_ERROR;</span>
+
+        private boolean isTransitionValid(State source, State target) {
+<span class="fc bfc" id="L261" title="All 8 branches covered.">            switch (target) {</span>
+                case UNINITIALIZED:
+<span class="pc bpc" id="L263" title="1 of 2 branches missed.">                    return source == READY;</span>
+                case INITIALIZING:
+<span class="fc bfc" id="L265" title="All 4 branches covered.">                    return source == UNINITIALIZED || source == ABORTING_TRANSACTION;</span>
+                case READY:
+<span class="pc bpc" id="L267" title="1 of 6 branches missed.">                    return source == INITIALIZING || source == COMMITTING_TRANSACTION || source == ABORTING_TRANSACTION;</span>
+                case IN_TRANSACTION:
+<span class="fc bfc" id="L269" title="All 2 branches covered.">                    return source == READY;</span>
+                case COMMITTING_TRANSACTION:
+<span class="fc bfc" id="L271" title="All 2 branches covered.">                    return source == IN_TRANSACTION;</span>
+                case ABORTING_TRANSACTION:
+<span class="fc bfc" id="L273" title="All 4 branches covered.">                    return source == IN_TRANSACTION || source == ABORTABLE_ERROR;</span>
+                case ABORTABLE_ERROR:
+<span class="pc bpc" id="L275" title="1 of 6 branches missed.">                    return source == IN_TRANSACTION || source == COMMITTING_TRANSACTION || source == ABORTABLE_ERROR;</span>
+                case FATAL_ERROR:
+                default:
+                    // We can transition to FATAL_ERROR unconditionally.
+                    // FATAL_ERROR is never a valid starting state for any transition. So the only option is to close the
+                    // producer or do purely non transactional requests.
+<span class="fc" id="L281">                    return true;</span>
+            }
+        }
+    }
+
+    // We use the priority to determine the order in which requests need to be sent out. For instance, if we have
+    // a pending FindCoordinator request, that must always go first. Next, If we need a producer id, that must go second.
+    // The endTxn request must always go last, unless we are bumping the epoch (a special case of InitProducerId) as
+    // part of ending the transaction.
+<span class="fc" id="L290">    private enum Priority {</span>
+<span class="fc" id="L291">        FIND_COORDINATOR(0),</span>
+<span class="fc" id="L292">        INIT_PRODUCER_ID(1),</span>
+<span class="fc" id="L293">        ADD_PARTITIONS_OR_OFFSETS(2),</span>
+<span class="fc" id="L294">        END_TXN(3),</span>
+<span class="fc" id="L295">        EPOCH_BUMP(4);</span>
+
+        final int priority;
+
+<span class="fc" id="L299">        Priority(int priority) {</span>
+<span class="fc" id="L300">            this.priority = priority;</span>
+<span class="fc" id="L301">        }</span>
+    }
+
+    public TransactionManager(final LogContext logContext,
+                              final String transactionalId,
+                              final int transactionTimeoutMs,
+                              final long retryBackoffMs,
+<span class="fc" id="L308">                              final ApiVersions apiVersions) {</span>
+<span class="fc" id="L309">        this.producerIdAndEpoch = ProducerIdAndEpoch.NONE;</span>
+<span class="fc" id="L310">        this.transactionalId = transactionalId;</span>
+<span class="fc" id="L311">        this.log = logContext.logger(TransactionManager.class);</span>
+<span class="fc" id="L312">        this.transactionTimeoutMs = transactionTimeoutMs;</span>
+<span class="fc" id="L313">        this.transactionCoordinator = null;</span>
+<span class="fc" id="L314">        this.consumerGroupCoordinator = null;</span>
+<span class="fc" id="L315">        this.newPartitionsInTransaction = new HashSet&lt;&gt;();</span>
+<span class="fc" id="L316">        this.pendingPartitionsInTransaction = new HashSet&lt;&gt;();</span>
+<span class="fc" id="L317">        this.partitionsInTransaction = new HashSet&lt;&gt;();</span>
+<span class="fc" id="L318">        this.pendingRequests = new PriorityQueue&lt;&gt;(10, Comparator.comparingInt(o -&gt; o.priority().priority));</span>
+<span class="fc" id="L319">        this.pendingTxnOffsetCommits = new HashMap&lt;&gt;();</span>
+<span class="fc" id="L320">        this.partitionsWithUnresolvedSequences = new HashMap&lt;&gt;();</span>
+<span class="fc" id="L321">        this.partitionsToRewriteSequences = new HashSet&lt;&gt;();</span>
+<span class="fc" id="L322">        this.retryBackoffMs = retryBackoffMs;</span>
+<span class="fc" id="L323">        this.topicPartitionBookkeeper = new TopicPartitionBookkeeper();</span>
+<span class="fc" id="L324">        this.apiVersions = apiVersions;</span>
+<span class="fc" id="L325">    }</span>
+
+    public synchronized TransactionalRequestResult initializeTransactions() {
+<span class="fc" id="L328">        return initializeTransactions(ProducerIdAndEpoch.NONE);</span>
+    }
+
+    synchronized TransactionalRequestResult initializeTransactions(ProducerIdAndEpoch producerIdAndEpoch) {
+<span class="fc bfc" id="L332" title="All 2 branches covered.">        boolean isEpochBump = producerIdAndEpoch != ProducerIdAndEpoch.NONE;</span>
+<span class="fc" id="L333">        return handleCachedTransactionRequestResult(() -&gt; {</span>
+            // If this is an epoch bump, we will transition the state as part of handling the EndTxnRequest
+<span class="fc bfc" id="L335" title="All 2 branches covered.">            if (!isEpochBump) {</span>
+<span class="fc" id="L336">                transitionTo(State.INITIALIZING);</span>
+<span class="fc" id="L337">                log.info(&quot;Invoking InitProducerId for the first time in order to acquire a producer ID&quot;);</span>
+            } else {
+<span class="fc" id="L339">                log.info(&quot;Invoking InitProducerId with current producer ID and epoch {} in order to bump the epoch&quot;, producerIdAndEpoch);</span>
+            }
+<span class="fc" id="L341">            InitProducerIdRequestData requestData = new InitProducerIdRequestData()</span>
+<span class="fc" id="L342">                    .setTransactionalId(transactionalId)</span>
+<span class="fc" id="L343">                    .setTransactionTimeoutMs(transactionTimeoutMs)</span>
+<span class="fc" id="L344">                    .setProducerId(producerIdAndEpoch.producerId)</span>
+<span class="fc" id="L345">                    .setProducerEpoch(producerIdAndEpoch.epoch);</span>
+<span class="fc" id="L346">            InitProducerIdHandler handler = new InitProducerIdHandler(new InitProducerIdRequest.Builder(requestData),</span>
+                    isEpochBump);
+<span class="fc" id="L348">            enqueueRequest(handler);</span>
+<span class="fc" id="L349">            return handler.result;</span>
+        }, State.INITIALIZING);
+    }
+
+    public synchronized void beginTransaction() {
+<span class="fc" id="L354">        ensureTransactional();</span>
+<span class="fc" id="L355">        maybeFailWithError();</span>
+<span class="fc" id="L356">        transitionTo(State.IN_TRANSACTION);</span>
+<span class="fc" id="L357">    }</span>
+
+    public synchronized TransactionalRequestResult beginCommit() {
+<span class="fc" id="L360">        return handleCachedTransactionRequestResult(() -&gt; {</span>
+<span class="fc" id="L361">            maybeFailWithError();</span>
+<span class="fc" id="L362">            transitionTo(State.COMMITTING_TRANSACTION);</span>
+<span class="fc" id="L363">            return beginCompletingTransaction(TransactionResult.COMMIT);</span>
+        }, State.COMMITTING_TRANSACTION);
+    }
+
+    public synchronized TransactionalRequestResult beginAbort() {
+<span class="fc" id="L368">        return handleCachedTransactionRequestResult(() -&gt; {</span>
+<span class="fc bfc" id="L369" title="All 2 branches covered.">            if (currentState != State.ABORTABLE_ERROR)</span>
+<span class="fc" id="L370">                maybeFailWithError();</span>
+<span class="fc" id="L371">            transitionTo(State.ABORTING_TRANSACTION);</span>
+
+            // We're aborting the transaction, so there should be no need to add new partitions
+<span class="fc" id="L374">            newPartitionsInTransaction.clear();</span>
+<span class="fc" id="L375">            return beginCompletingTransaction(TransactionResult.ABORT);</span>
+        }, State.ABORTING_TRANSACTION);
+    }
+
+    private TransactionalRequestResult beginCompletingTransaction(TransactionResult transactionResult) {
+<span class="fc bfc" id="L380" title="All 2 branches covered.">        if (!newPartitionsInTransaction.isEmpty())</span>
+<span class="fc" id="L381">            enqueueRequest(addPartitionsToTransactionHandler());</span>
+
+        // If the error is an INVALID_PRODUCER_ID_MAPPING error, the server will not accept an EndTxnRequest, so skip
+        // directly to InitProducerId. Otherwise, we must first abort the transaction, because the producer will be
+        // fenced if we directly call InitProducerId.
+<span class="pc bpc" id="L386" title="1 of 2 branches missed.">        if (!(lastError instanceof InvalidPidMappingException)) {</span>
+<span class="fc" id="L387">            EndTxnRequest.Builder builder = new EndTxnRequest.Builder(</span>
+                    new EndTxnRequestData()
+<span class="fc" id="L389">                            .setTransactionalId(transactionalId)</span>
+<span class="fc" id="L390">                            .setProducerId(producerIdAndEpoch.producerId)</span>
+<span class="fc" id="L391">                            .setProducerEpoch(producerIdAndEpoch.epoch)</span>
+<span class="fc" id="L392">                            .setCommitted(transactionResult.id));</span>
+
+<span class="fc" id="L394">            EndTxnHandler handler = new EndTxnHandler(builder);</span>
+<span class="fc" id="L395">            enqueueRequest(handler);</span>
+<span class="fc bfc" id="L396" title="All 2 branches covered.">            if (!epochBumpRequired) {</span>
+<span class="fc" id="L397">                return handler.result;</span>
+            }
+        }
+
+<span class="fc" id="L401">        return initializeTransactions(this.producerIdAndEpoch);</span>
+    }
+
+    public synchronized TransactionalRequestResult sendOffsetsToTransaction(final Map&lt;TopicPartition, OffsetAndMetadata&gt; offsets,
+                                                                            final ConsumerGroupMetadata groupMetadata) {
+<span class="fc" id="L406">        ensureTransactional();</span>
+<span class="fc" id="L407">        maybeFailWithError();</span>
+<span class="pc bpc" id="L408" title="1 of 2 branches missed.">        if (currentState != State.IN_TRANSACTION)</span>
+<span class="nc" id="L409">            throw new KafkaException(&quot;Cannot send offsets to transaction either because the producer is not in an &quot; +</span>
+                    &quot;active transaction&quot;);
+
+<span class="fc" id="L412">        log.debug(&quot;Begin adding offsets {} for consumer group {} to transaction&quot;, offsets, groupMetadata);</span>
+<span class="fc" id="L413">        AddOffsetsToTxnRequest.Builder builder = new AddOffsetsToTxnRequest.Builder(</span>
+            new AddOffsetsToTxnRequestData()
+<span class="fc" id="L415">                .setTransactionalId(transactionalId)</span>
+<span class="fc" id="L416">                .setProducerId(producerIdAndEpoch.producerId)</span>
+<span class="fc" id="L417">                .setProducerEpoch(producerIdAndEpoch.epoch)</span>
+<span class="fc" id="L418">                .setGroupId(groupMetadata.groupId())</span>
+        );
+<span class="fc" id="L420">        AddOffsetsToTxnHandler handler = new AddOffsetsToTxnHandler(builder, offsets, groupMetadata);</span>
+
+<span class="fc" id="L422">        enqueueRequest(handler);</span>
+<span class="fc" id="L423">        return handler.result;</span>
+    }
+
+    public synchronized void maybeAddPartitionToTransaction(TopicPartition topicPartition) {
+<span class="pc bpc" id="L427" title="1 of 4 branches missed.">        if (isPartitionAdded(topicPartition) || isPartitionPendingAdd(topicPartition))</span>
+<span class="fc" id="L428">            return;</span>
+
+<span class="fc" id="L430">        log.debug(&quot;Begin adding new partition {} to transaction&quot;, topicPartition);</span>
+<span class="fc" id="L431">        topicPartitionBookkeeper.addPartition(topicPartition);</span>
+<span class="fc" id="L432">        newPartitionsInTransaction.add(topicPartition);</span>
+<span class="fc" id="L433">    }</span>
+
+    RuntimeException lastError() {
+<span class="fc" id="L436">        return lastError;</span>
+    }
+
+    public synchronized void failIfNotReadyForSend() {
+<span class="fc bfc" id="L440" title="All 2 branches covered.">        if (hasError())</span>
+<span class="fc" id="L441">            throw new KafkaException(&quot;Cannot perform send because at least one previous transactional or &quot; +</span>
+                    &quot;idempotent request has failed with errors.&quot;, lastError);
+
+<span class="fc bfc" id="L444" title="All 2 branches covered.">        if (isTransactional()) {</span>
+<span class="fc bfc" id="L445" title="All 2 branches covered.">            if (!hasProducerId())</span>
+<span class="fc" id="L446">                throw new IllegalStateException(&quot;Cannot perform a 'send' before completing a call to initTransactions &quot; +</span>
+                        &quot;when transactions are enabled.&quot;);
+
+<span class="fc bfc" id="L449" title="All 2 branches covered.">            if (currentState != State.IN_TRANSACTION)</span>
+<span class="fc" id="L450">                throw new IllegalStateException(&quot;Cannot call send in state &quot; + currentState);</span>
+        }
+<span class="fc" id="L452">    }</span>
+
+    synchronized boolean isSendToPartitionAllowed(TopicPartition tp) {
+<span class="fc bfc" id="L455" title="All 2 branches covered.">        if (hasFatalError())</span>
+<span class="fc" id="L456">            return false;</span>
+<span class="fc bfc" id="L457" title="All 4 branches covered.">        return !isTransactional() || partitionsInTransaction.contains(tp);</span>
+    }
+
+    public String transactionalId() {
+<span class="fc" id="L461">        return transactionalId;</span>
+    }
+
+    public boolean hasProducerId() {
+<span class="fc" id="L465">        return producerIdAndEpoch.isValid();</span>
+    }
+
+    public boolean isTransactional() {
+<span class="fc bfc" id="L469" title="All 2 branches covered.">        return transactionalId != null;</span>
+    }
+
+    synchronized boolean hasPartitionsToAdd() {
+<span class="pc bpc" id="L473" title="1 of 4 branches missed.">        return !newPartitionsInTransaction.isEmpty() || !pendingPartitionsInTransaction.isEmpty();</span>
+    }
+
+    synchronized boolean isCompleting() {
+<span class="fc bfc" id="L477" title="All 4 branches covered.">        return currentState == State.COMMITTING_TRANSACTION || currentState == State.ABORTING_TRANSACTION;</span>
+    }
+
+    synchronized boolean hasError() {
+<span class="fc bfc" id="L481" title="All 4 branches covered.">        return currentState == State.ABORTABLE_ERROR || currentState == State.FATAL_ERROR;</span>
+    }
+
+    synchronized boolean isAborting() {
+<span class="fc bfc" id="L485" title="All 2 branches covered.">        return currentState == State.ABORTING_TRANSACTION;</span>
+    }
+
+    synchronized void transitionToAbortableError(RuntimeException exception) {
+<span class="fc bfc" id="L489" title="All 2 branches covered.">        if (currentState == State.ABORTING_TRANSACTION) {</span>
+<span class="fc" id="L490">            log.debug(&quot;Skipping transition to abortable error state since the transaction is already being &quot; +</span>
+                    &quot;aborted. Underlying exception: &quot;, exception);
+<span class="fc" id="L492">            return;</span>
+        }
+
+<span class="fc" id="L495">        log.info(&quot;Transiting to abortable error state due to {}&quot;, exception.toString());</span>
+<span class="fc" id="L496">        transitionTo(State.ABORTABLE_ERROR, exception);</span>
+<span class="fc" id="L497">    }</span>
+
+    synchronized void transitionToFatalError(RuntimeException exception) {
+<span class="fc" id="L500">        log.info(&quot;Transiting to fatal error state due to {}&quot;, exception.toString());</span>
+<span class="fc" id="L501">        transitionTo(State.FATAL_ERROR, exception);</span>
+
+<span class="fc bfc" id="L503" title="All 2 branches covered.">        if (pendingResult != null) {</span>
+<span class="fc" id="L504">            pendingResult.fail(exception);</span>
+        }
+<span class="fc" id="L506">    }</span>
+
+    // visible for testing
+    synchronized boolean isPartitionAdded(TopicPartition partition) {
+<span class="fc" id="L510">        return partitionsInTransaction.contains(partition);</span>
+    }
+
+    // visible for testing
+    synchronized boolean isPartitionPendingAdd(TopicPartition partition) {
+<span class="pc bpc" id="L515" title="1 of 4 branches missed.">        return newPartitionsInTransaction.contains(partition) || pendingPartitionsInTransaction.contains(partition);</span>
+    }
+
+    /**
+     * Get the current producer id and epoch without blocking. Callers must use {@link ProducerIdAndEpoch#isValid()} to
+     * verify that the result is valid.
+     *
+     * @return the current ProducerIdAndEpoch.
+     */
+    ProducerIdAndEpoch producerIdAndEpoch() {
+<span class="fc" id="L525">        return producerIdAndEpoch;</span>
+    }
+
+    synchronized public void maybeUpdateProducerIdAndEpoch(TopicPartition topicPartition) {
+<span class="pc bpc" id="L529" title="1 of 4 branches missed.">        if (hasStaleProducerIdAndEpoch(topicPartition) &amp;&amp; !hasInflightBatches(topicPartition)) {</span>
+            // If the batch was on a different ID and/or epoch (due to an epoch bump) and all its in-flight batches
+            // have completed, reset the partition sequence so that the next batch (with the new epoch) starts from 0
+<span class="fc" id="L532">            topicPartitionBookkeeper.startSequencesAtBeginning(topicPartition, this.producerIdAndEpoch);</span>
+<span class="fc" id="L533">            log.debug(&quot;ProducerId of partition {} set to {} with epoch {}. Reinitialize sequence at beginning.&quot;,</span>
+<span class="fc" id="L534">                      topicPartition, producerIdAndEpoch.producerId, producerIdAndEpoch.epoch);</span>
+        }
+<span class="fc" id="L536">    }</span>
+
+    /**
+     * Set the producer id and epoch atomically.
+     */
+    private void setProducerIdAndEpoch(ProducerIdAndEpoch producerIdAndEpoch) {
+<span class="fc" id="L542">        log.info(&quot;ProducerId set to {} with epoch {}&quot;, producerIdAndEpoch.producerId, producerIdAndEpoch.epoch);</span>
+<span class="fc" id="L543">        this.producerIdAndEpoch = producerIdAndEpoch;</span>
+<span class="fc" id="L544">    }</span>
+
+    /**
+     * This method resets the producer ID and epoch and sets the state to UNINITIALIZED, which will trigger a new
+     * InitProducerId request. This method is only called when the producer epoch is exhausted; we will bump the epoch
+     * instead.
+     */
+    private void resetIdempotentProducerId() {
+<span class="pc bpc" id="L552" title="1 of 2 branches missed.">        if (isTransactional())</span>
+<span class="nc" id="L553">            throw new IllegalStateException(&quot;Cannot reset producer state for a transactional producer. &quot; +</span>
+                    &quot;You must either abort the ongoing transaction or reinitialize the transactional producer instead&quot;);
+<span class="fc" id="L555">        log.debug(&quot;Resetting idempotent producer ID. ID and epoch before reset are {}&quot;, this.producerIdAndEpoch);</span>
+<span class="fc" id="L556">        setProducerIdAndEpoch(ProducerIdAndEpoch.NONE);</span>
+<span class="fc" id="L557">        transitionTo(State.UNINITIALIZED);</span>
+<span class="fc" id="L558">    }</span>
+
+    private void resetSequenceForPartition(TopicPartition topicPartition) {
+<span class="fc" id="L561">        topicPartitionBookkeeper.topicPartitions.remove(topicPartition);</span>
+<span class="fc" id="L562">        this.partitionsWithUnresolvedSequences.remove(topicPartition);</span>
+<span class="fc" id="L563">    }</span>
+
+    private void resetSequenceNumbers() {
+<span class="fc" id="L566">        topicPartitionBookkeeper.reset();</span>
+<span class="fc" id="L567">        this.partitionsWithUnresolvedSequences.clear();</span>
+<span class="fc" id="L568">    }</span>
+
+    synchronized void requestEpochBumpForPartition(TopicPartition tp) {
+<span class="fc" id="L571">        epochBumpRequired = true;</span>
+<span class="fc" id="L572">        this.partitionsToRewriteSequences.add(tp);</span>
+<span class="fc" id="L573">    }</span>
+
+    private void bumpIdempotentProducerEpoch() {
+<span class="fc bfc" id="L576" title="All 2 branches covered.">        if (this.producerIdAndEpoch.epoch == Short.MAX_VALUE) {</span>
+<span class="fc" id="L577">            resetIdempotentProducerId();</span>
+        } else {
+<span class="fc" id="L579">            setProducerIdAndEpoch(new ProducerIdAndEpoch(this.producerIdAndEpoch.producerId, (short) (this.producerIdAndEpoch.epoch + 1)));</span>
+<span class="fc" id="L580">            log.debug(&quot;Incremented producer epoch, current producer ID and epoch are now {}&quot;, this.producerIdAndEpoch);</span>
+        }
+
+        // When the epoch is bumped, rewrite all in-flight sequences for the partition(s) that triggered the epoch bump
+<span class="fc bfc" id="L584" title="All 2 branches covered.">        for (TopicPartition topicPartition : this.partitionsToRewriteSequences) {</span>
+<span class="fc" id="L585">            this.topicPartitionBookkeeper.startSequencesAtBeginning(topicPartition, this.producerIdAndEpoch);</span>
+<span class="fc" id="L586">            this.partitionsWithUnresolvedSequences.remove(topicPartition);</span>
+<span class="fc" id="L587">        }</span>
+<span class="fc" id="L588">        this.partitionsToRewriteSequences.clear();</span>
+
+<span class="fc" id="L590">        epochBumpRequired = false;</span>
+<span class="fc" id="L591">    }</span>
+
+    synchronized void bumpIdempotentEpochAndResetIdIfNeeded() {
+<span class="fc bfc" id="L594" title="All 2 branches covered.">        if (!isTransactional()) {</span>
+<span class="fc bfc" id="L595" title="All 2 branches covered.">            if (epochBumpRequired) {</span>
+<span class="fc" id="L596">                bumpIdempotentProducerEpoch();</span>
+            }
+<span class="fc bfc" id="L598" title="All 4 branches covered.">            if (currentState != State.INITIALIZING &amp;&amp; !hasProducerId()) {</span>
+<span class="fc" id="L599">                transitionTo(State.INITIALIZING);</span>
+<span class="fc" id="L600">                InitProducerIdRequestData requestData = new InitProducerIdRequestData()</span>
+<span class="fc" id="L601">                        .setTransactionalId(null)</span>
+<span class="fc" id="L602">                        .setTransactionTimeoutMs(Integer.MAX_VALUE);</span>
+<span class="fc" id="L603">                InitProducerIdHandler handler = new InitProducerIdHandler(new InitProducerIdRequest.Builder(requestData), false);</span>
+<span class="fc" id="L604">                enqueueRequest(handler);</span>
+            }
+        }
+<span class="fc" id="L607">    }</span>
+
+    /**
+     * Returns the next sequence number to be written to the given TopicPartition.
+     */
+    synchronized Integer sequenceNumber(TopicPartition topicPartition) {
+<span class="fc" id="L613">        return topicPartitionBookkeeper.getOrCreatePartition(topicPartition).nextSequence;</span>
+    }
+
+    /**
+     * Returns the current producer id/epoch of the given TopicPartition.
+     */
+    synchronized ProducerIdAndEpoch producerIdAndEpoch(TopicPartition topicPartition) {
+<span class="fc" id="L620">        return topicPartitionBookkeeper.getOrCreatePartition(topicPartition).producerIdAndEpoch;</span>
+    }
+
+    synchronized void incrementSequenceNumber(TopicPartition topicPartition, int increment) {
+<span class="fc" id="L624">        Integer currentSequence = sequenceNumber(topicPartition);</span>
+
+<span class="fc" id="L626">        currentSequence = DefaultRecordBatch.incrementSequence(currentSequence, increment);</span>
+<span class="fc" id="L627">        topicPartitionBookkeeper.getPartition(topicPartition).nextSequence = currentSequence;</span>
+<span class="fc" id="L628">    }</span>
+
+    synchronized void addInFlightBatch(ProducerBatch batch) {
+<span class="pc bpc" id="L631" title="1 of 2 branches missed.">        if (!batch.hasSequence())</span>
+<span class="nc" id="L632">            throw new IllegalStateException(&quot;Can't track batch for partition &quot; + batch.topicPartition + &quot; when sequence is not set.&quot;);</span>
+<span class="fc" id="L633">        topicPartitionBookkeeper.getPartition(batch.topicPartition).inflightBatchesBySequence.add(batch);</span>
+<span class="fc" id="L634">    }</span>
+
+    /**
+     * Returns the first inflight sequence for a given partition. This is the base sequence of an inflight batch with
+     * the lowest sequence number.
+     * @return the lowest inflight sequence if the transaction manager is tracking inflight requests for this partition.
+     *         If there are no inflight requests being tracked for this partition, this method will return
+     *         RecordBatch.NO_SEQUENCE.
+     */
+    synchronized int firstInFlightSequence(TopicPartition topicPartition) {
+<span class="fc bfc" id="L644" title="All 2 branches covered.">        if (!hasInflightBatches(topicPartition))</span>
+<span class="fc" id="L645">            return RecordBatch.NO_SEQUENCE;</span>
+
+<span class="fc" id="L647">        SortedSet&lt;ProducerBatch&gt; inflightBatches = topicPartitionBookkeeper.getPartition(topicPartition).inflightBatchesBySequence;</span>
+<span class="pc bpc" id="L648" title="1 of 2 branches missed.">        if (inflightBatches.isEmpty())</span>
+<span class="nc" id="L649">            return RecordBatch.NO_SEQUENCE;</span>
+        else
+<span class="fc" id="L651">            return inflightBatches.first().baseSequence();</span>
+    }
+
+    synchronized ProducerBatch nextBatchBySequence(TopicPartition topicPartition) {
+<span class="fc" id="L655">        SortedSet&lt;ProducerBatch&gt; queue = topicPartitionBookkeeper.getPartition(topicPartition).inflightBatchesBySequence;</span>
+<span class="fc bfc" id="L656" title="All 2 branches covered.">        return queue.isEmpty() ? null : queue.first();</span>
+    }
+
+    synchronized void removeInFlightBatch(ProducerBatch batch) {
+<span class="fc bfc" id="L660" title="All 2 branches covered.">        if (hasInflightBatches(batch.topicPartition)) {</span>
+<span class="fc" id="L661">            topicPartitionBookkeeper.getPartition(batch.topicPartition).inflightBatchesBySequence.remove(batch);</span>
+        }
+<span class="fc" id="L663">    }</span>
+
+    private int maybeUpdateLastAckedSequence(TopicPartition topicPartition, int sequence) {
+<span class="fc" id="L666">        int lastAckedSequence = lastAckedSequence(topicPartition).orElse(NO_LAST_ACKED_SEQUENCE_NUMBER);</span>
+<span class="fc bfc" id="L667" title="All 2 branches covered.">        if (sequence &gt; lastAckedSequence) {</span>
+<span class="fc" id="L668">            topicPartitionBookkeeper.getPartition(topicPartition).lastAckedSequence = sequence;</span>
+<span class="fc" id="L669">            return sequence;</span>
+        }
+
+<span class="fc" id="L672">        return lastAckedSequence;</span>
+    }
+
+    synchronized OptionalInt lastAckedSequence(TopicPartition topicPartition) {
+<span class="fc" id="L676">        return topicPartitionBookkeeper.lastAckedSequence(topicPartition);</span>
+    }
+
+    synchronized OptionalLong lastAckedOffset(TopicPartition topicPartition) {
+<span class="fc" id="L680">        return topicPartitionBookkeeper.lastAckedOffset(topicPartition);</span>
+    }
+
+    private void updateLastAckedOffset(ProduceResponse.PartitionResponse response, ProducerBatch batch) {
+<span class="fc bfc" id="L684" title="All 2 branches covered.">        if (response.baseOffset == ProduceResponse.INVALID_OFFSET)</span>
+<span class="fc" id="L685">            return;</span>
+<span class="fc" id="L686">        long lastOffset = response.baseOffset + batch.recordCount - 1;</span>
+<span class="fc" id="L687">        OptionalLong lastAckedOffset = lastAckedOffset(batch.topicPartition);</span>
+        // It might happen that the TransactionManager has been reset while a request was reenqueued and got a valid
+        // response for this. This can happen only if the producer is only idempotent (not transactional) and in
+        // this case there will be no tracked bookkeeper entry about it, so we have to insert one.
+<span class="fc bfc" id="L691" title="All 4 branches covered.">        if (!lastAckedOffset.isPresent() &amp;&amp; !isTransactional()) {</span>
+<span class="fc" id="L692">            topicPartitionBookkeeper.addPartition(batch.topicPartition);</span>
+        }
+<span class="fc bfc" id="L694" title="All 2 branches covered.">        if (lastOffset &gt; lastAckedOffset.orElse(ProduceResponse.INVALID_OFFSET)) {</span>
+<span class="fc" id="L695">            topicPartitionBookkeeper.getPartition(batch.topicPartition).lastAckedOffset = lastOffset;</span>
+        } else {
+<span class="fc" id="L697">            log.trace(&quot;Partition {} keeps lastOffset at {}&quot;, batch.topicPartition, lastOffset);</span>
+        }
+<span class="fc" id="L699">    }</span>
+
+    public synchronized void handleCompletedBatch(ProducerBatch batch, ProduceResponse.PartitionResponse response) {
+<span class="fc" id="L702">        int lastAckedSequence = maybeUpdateLastAckedSequence(batch.topicPartition, batch.lastSequence());</span>
+<span class="fc" id="L703">        log.debug(&quot;ProducerId: {}; Set last ack'd sequence number for topic-partition {} to {}&quot;,</span>
+<span class="fc" id="L704">                batch.producerId(),</span>
+                batch.topicPartition,
+<span class="fc" id="L706">                lastAckedSequence);</span>
+
+<span class="fc" id="L708">        updateLastAckedOffset(response, batch);</span>
+<span class="fc" id="L709">        removeInFlightBatch(batch);</span>
+<span class="fc" id="L710">    }</span>
+
+    private void maybeTransitionToErrorState(RuntimeException exception) {
+<span class="pc bpc" id="L713" title="2 of 8 branches missed.">        if (exception instanceof ClusterAuthorizationException</span>
+                || exception instanceof TransactionalIdAuthorizationException
+                || exception instanceof ProducerFencedException
+                || exception instanceof UnsupportedVersionException) {
+<span class="fc" id="L717">            transitionToFatalError(exception);</span>
+<span class="fc bfc" id="L718" title="All 2 branches covered.">        } else if (isTransactional()) {</span>
+<span class="fc bfc" id="L719" title="All 4 branches covered.">            if (canBumpEpoch() &amp;&amp; !isCompleting()) {</span>
+<span class="fc" id="L720">                epochBumpRequired = true;</span>
+            }
+<span class="fc" id="L722">            transitionToAbortableError(exception);</span>
+        }
+<span class="fc" id="L724">    }</span>
+
+    synchronized void handleFailedBatch(ProducerBatch batch, RuntimeException exception, boolean adjustSequenceNumbers) {
+<span class="fc" id="L727">        maybeTransitionToErrorState(exception);</span>
+<span class="fc" id="L728">        removeInFlightBatch(batch);</span>
+
+<span class="fc bfc" id="L730" title="All 2 branches covered.">        if (hasFatalError()) {</span>
+<span class="fc" id="L731">            log.debug(&quot;Ignoring batch {} with producer id {}, epoch {}, and sequence number {} &quot; +</span>
+<span class="fc" id="L732">                            &quot;since the producer is already in fatal error state&quot;, batch, batch.producerId(),</span>
+<span class="fc" id="L733">                    batch.producerEpoch(), batch.baseSequence(), exception);</span>
+<span class="fc" id="L734">            return;</span>
+        }
+
+<span class="fc bfc" id="L737" title="All 4 branches covered.">        if (exception instanceof OutOfOrderSequenceException &amp;&amp; !isTransactional()) {</span>
+<span class="fc" id="L738">            log.error(&quot;The broker returned {} for topic-partition {} with producerId {}, epoch {}, and sequence number {}&quot;,</span>
+<span class="fc" id="L739">                    exception, batch.topicPartition, batch.producerId(), batch.producerEpoch(), batch.baseSequence());</span>
+
+            // If we fail with an OutOfOrderSequenceException, we have a gap in the log. Bump the epoch for this
+            // partition, which will reset the sequence number to 0 and allow us to continue
+<span class="fc" id="L743">            requestEpochBumpForPartition(batch.topicPartition);</span>
+<span class="fc bfc" id="L744" title="All 2 branches covered.">        } else if (exception instanceof UnknownProducerIdException) {</span>
+            // If we get an UnknownProducerId for a partition, then the broker has no state for that producer. It will
+            // therefore accept a write with sequence number 0. We reset the sequence number for the partition here so
+            // that the producer can continue after aborting the transaction. All inflight-requests to this partition
+            // will also fail with an UnknownProducerId error, so the sequence will remain at 0. Note that if the
+            // broker supports bumping the epoch, we will later reset all sequence numbers after calling InitProducerId
+<span class="fc" id="L750">            resetSequenceForPartition(batch.topicPartition);</span>
+        } else {
+<span class="fc bfc" id="L752" title="All 2 branches covered.">            if (adjustSequenceNumbers) {</span>
+<span class="fc bfc" id="L753" title="All 2 branches covered.">                if (!isTransactional()) {</span>
+<span class="fc" id="L754">                    requestEpochBumpForPartition(batch.topicPartition);</span>
+                } else {
+<span class="fc" id="L756">                    adjustSequencesDueToFailedBatch(batch);</span>
+                }
+            }
+        }
+<span class="fc" id="L760">    }</span>
+
+    // If a batch is failed fatally, the sequence numbers for future batches bound for the partition must be adjusted
+    // so that they don't fail with the OutOfOrderSequenceException.
+    //
+    // This method must only be called when we know that the batch is question has been unequivocally failed by the broker,
+    // ie. it has received a confirmed fatal status code like 'Message Too Large' or something similar.
+    private void adjustSequencesDueToFailedBatch(ProducerBatch batch) {
+<span class="pc bpc" id="L768" title="1 of 2 branches missed.">        if (!topicPartitionBookkeeper.contains(batch.topicPartition))</span>
+            // Sequence numbers are not being tracked for this partition. This could happen if the producer id was just
+            // reset due to a previous OutOfOrderSequenceException.
+<span class="nc" id="L771">            return;</span>
+<span class="fc" id="L772">        log.debug(&quot;producerId: {}, send to partition {} failed fatally. Reducing future sequence numbers by {}&quot;,</span>
+<span class="fc" id="L773">                batch.producerId(), batch.topicPartition, batch.recordCount);</span>
+<span class="fc" id="L774">        int currentSequence = sequenceNumber(batch.topicPartition);</span>
+<span class="fc" id="L775">        currentSequence -= batch.recordCount;</span>
+<span class="pc bpc" id="L776" title="1 of 2 branches missed.">        if (currentSequence &lt; 0)</span>
+<span class="nc" id="L777">            throw new IllegalStateException(&quot;Sequence number for partition &quot; + batch.topicPartition + &quot; is going to become negative: &quot; + currentSequence);</span>
+
+<span class="fc" id="L779">        setNextSequence(batch.topicPartition, currentSequence);</span>
+
+<span class="fc" id="L781">        topicPartitionBookkeeper.getPartition(batch.topicPartition).resetSequenceNumbers(inFlightBatch -&gt; {</span>
+<span class="nc bnc" id="L782" title="All 2 branches missed.">            if (inFlightBatch.baseSequence() &lt; batch.baseSequence())</span>
+<span class="nc" id="L783">                return;</span>
+
+<span class="nc" id="L785">            int newSequence = inFlightBatch.baseSequence() - batch.recordCount;</span>
+<span class="nc bnc" id="L786" title="All 2 branches missed.">            if (newSequence &lt; 0)</span>
+<span class="nc" id="L787">                throw new IllegalStateException(&quot;Sequence number for batch with sequence &quot; + inFlightBatch.baseSequence()</span>
+                        + &quot; for partition &quot; + batch.topicPartition + &quot; is going to become negative: &quot; + newSequence);
+
+<span class="nc" id="L790">            log.info(&quot;Resetting sequence number of batch with current sequence {} for partition {} to {}&quot;, inFlightBatch.baseSequence(), batch.topicPartition, newSequence);</span>
+<span class="nc" id="L791">            inFlightBatch.resetProducerState(new ProducerIdAndEpoch(inFlightBatch.producerId(), inFlightBatch.producerEpoch()), newSequence, inFlightBatch.isTransactional());</span>
+<span class="nc" id="L792">        });</span>
+<span class="fc" id="L793">    }</span>
+
+    synchronized boolean hasInflightBatches(TopicPartition topicPartition) {
+<span class="fc bfc" id="L796" title="All 2 branches covered.">        return !topicPartitionBookkeeper.getOrCreatePartition(topicPartition).inflightBatchesBySequence.isEmpty();</span>
+    }
+
+    synchronized boolean hasStaleProducerIdAndEpoch(TopicPartition topicPartition) {
+<span class="fc bfc" id="L800" title="All 2 branches covered.">        return !producerIdAndEpoch.equals(topicPartitionBookkeeper.getOrCreatePartition(topicPartition).producerIdAndEpoch);</span>
+    }
+
+    synchronized boolean hasUnresolvedSequences() {
+<span class="fc bfc" id="L804" title="All 2 branches covered.">        return !partitionsWithUnresolvedSequences.isEmpty();</span>
+    }
+
+    synchronized boolean hasUnresolvedSequence(TopicPartition topicPartition) {
+<span class="fc" id="L808">        return partitionsWithUnresolvedSequences.containsKey(topicPartition);</span>
+    }
+
+    synchronized void markSequenceUnresolved(ProducerBatch batch) {
+<span class="fc" id="L812">        int nextSequence = batch.lastSequence() + 1;</span>
+<span class="fc" id="L813">        partitionsWithUnresolvedSequences.compute(batch.topicPartition,</span>
+<span class="pc bpc" id="L814" title="1 of 2 branches missed.">            (k, v) -&gt; v == null ? nextSequence : Math.max(v, nextSequence));</span>
+<span class="fc" id="L815">        log.debug(&quot;Marking partition {} unresolved with next sequence number {}&quot;, batch.topicPartition,</span>
+<span class="fc" id="L816">                partitionsWithUnresolvedSequences.get(batch.topicPartition));</span>
+<span class="fc" id="L817">    }</span>
+
+    // Attempts to resolve unresolved sequences. If all in-flight requests are complete and some partitions are still
+    // unresolved, either bump the epoch if possible, or transition to a fatal error
+    synchronized void maybeResolveSequences() {
+<span class="fc bfc" id="L822" title="All 2 branches covered.">        for (Iterator&lt;TopicPartition&gt; iter = partitionsWithUnresolvedSequences.keySet().iterator(); iter.hasNext(); ) {</span>
+<span class="fc" id="L823">            TopicPartition topicPartition = iter.next();</span>
+<span class="fc bfc" id="L824" title="All 2 branches covered.">            if (!hasInflightBatches(topicPartition)) {</span>
+                // The partition has been fully drained. At this point, the last ack'd sequence should be one less than
+                // next sequence destined for the partition. If so, the partition is fully resolved. If not, we should
+                // reset the sequence number if necessary.
+<span class="fc bfc" id="L828" title="All 2 branches covered.">                if (isNextSequence(topicPartition, sequenceNumber(topicPartition))) {</span>
+                    // This would happen when a batch was expired, but subsequent batches succeeded.
+<span class="fc" id="L830">                    iter.remove();</span>
+                } else {
+                    // We would enter this branch if all in flight batches were ultimately expired in the producer.
+<span class="fc bfc" id="L833" title="All 2 branches covered.">                    if (isTransactional()) {</span>
+                        // For the transactional producer, we bump the epoch if possible, otherwise we transition to a fatal error
+<span class="fc" id="L835">                        String unackedMessagesErr = &quot;The client hasn't received acknowledgment for some previously &quot; +</span>
+                                &quot;sent messages and can no longer retry them. &quot;;
+<span class="pc bpc" id="L837" title="1 of 2 branches missed.">                        if (canBumpEpoch()) {</span>
+<span class="nc" id="L838">                            epochBumpRequired = true;</span>
+<span class="nc" id="L839">                            KafkaException exception = new KafkaException(unackedMessagesErr + &quot;It is safe to abort &quot; +</span>
+                                    &quot;the transaction and continue.&quot;);
+<span class="nc" id="L841">                            transitionToAbortableError(exception);</span>
+<span class="nc" id="L842">                        } else {</span>
+<span class="fc" id="L843">                            KafkaException exception = new KafkaException(unackedMessagesErr + &quot;It isn't safe to continue.&quot;);</span>
+<span class="fc" id="L844">                            transitionToFatalError(exception);</span>
+                        }
+<span class="fc" id="L846">                    } else {</span>
+                        // For the idempotent producer, bump the epoch
+<span class="fc" id="L848">                        log.info(&quot;No inflight batches remaining for {}, last ack'd sequence for partition is {}, next sequence is {}. &quot; +</span>
+                                        &quot;Going to bump epoch and reset sequence numbers.&quot;, topicPartition,
+<span class="fc" id="L850">                                lastAckedSequence(topicPartition).orElse(NO_LAST_ACKED_SEQUENCE_NUMBER), sequenceNumber(topicPartition));</span>
+<span class="fc" id="L851">                        requestEpochBumpForPartition(topicPartition);</span>
+                    }
+
+<span class="fc" id="L854">                    iter.remove();</span>
+                }
+            }
+<span class="fc" id="L857">        }</span>
+<span class="fc" id="L858">    }</span>
+
+    private boolean isNextSequence(TopicPartition topicPartition, int sequence) {
+<span class="fc bfc" id="L861" title="All 2 branches covered.">        return sequence - lastAckedSequence(topicPartition).orElse(NO_LAST_ACKED_SEQUENCE_NUMBER) == 1;</span>
+    }
+
+    private void setNextSequence(TopicPartition topicPartition, int sequence) {
+<span class="fc" id="L865">        topicPartitionBookkeeper.getPartition(topicPartition).nextSequence = sequence;</span>
+<span class="fc" id="L866">    }</span>
+
+    private boolean isNextSequenceForUnresolvedPartition(TopicPartition topicPartition, int sequence) {
+<span class="pc bpc" id="L869" title="1 of 2 branches missed.">        return this.hasUnresolvedSequence(topicPartition) &amp;&amp;</span>
+<span class="pc bpc" id="L870" title="1 of 2 branches missed.">                sequence == this.partitionsWithUnresolvedSequences.get(topicPartition);</span>
+    }
+
+    synchronized TxnRequestHandler nextRequest(boolean hasIncompleteBatches) {
+<span class="fc bfc" id="L874" title="All 2 branches covered.">        if (!newPartitionsInTransaction.isEmpty())</span>
+<span class="fc" id="L875">            enqueueRequest(addPartitionsToTransactionHandler());</span>
+
+<span class="fc" id="L877">        TxnRequestHandler nextRequestHandler = pendingRequests.peek();</span>
+<span class="fc bfc" id="L878" title="All 2 branches covered.">        if (nextRequestHandler == null)</span>
+<span class="fc" id="L879">            return null;</span>
+
+        // Do not send the EndTxn until all batches have been flushed
+<span class="fc bfc" id="L882" title="All 4 branches covered.">        if (nextRequestHandler.isEndTxn() &amp;&amp; hasIncompleteBatches)</span>
+<span class="fc" id="L883">            return null;</span>
+
+<span class="fc" id="L885">        pendingRequests.poll();</span>
+<span class="fc bfc" id="L886" title="All 2 branches covered.">        if (maybeTerminateRequestWithError(nextRequestHandler)) {</span>
+<span class="fc" id="L887">            log.trace(&quot;Not sending transactional request {} because we are in an error state&quot;,</span>
+<span class="fc" id="L888">                    nextRequestHandler.requestBuilder());</span>
+<span class="fc" id="L889">            return null;</span>
+        }
+
+<span class="fc bfc" id="L892" title="All 4 branches covered.">        if (nextRequestHandler.isEndTxn() &amp;&amp; !transactionStarted) {</span>
+<span class="fc" id="L893">            nextRequestHandler.result.done();</span>
+<span class="pc bpc" id="L894" title="1 of 2 branches missed.">            if (currentState != State.FATAL_ERROR) {</span>
+<span class="fc" id="L895">                log.debug(&quot;Not sending EndTxn for completed transaction since no partitions &quot; +</span>
+                        &quot;or offsets were successfully added&quot;);
+<span class="fc" id="L897">                completeTransaction();</span>
+            }
+<span class="fc" id="L899">            nextRequestHandler = pendingRequests.poll();</span>
+        }
+
+<span class="fc bfc" id="L902" title="All 2 branches covered.">        if (nextRequestHandler != null)</span>
+<span class="fc" id="L903">            log.trace(&quot;Request {} dequeued for sending&quot;, nextRequestHandler.requestBuilder());</span>
+
+<span class="fc" id="L905">        return nextRequestHandler;</span>
+    }
+
+    synchronized void retry(TxnRequestHandler request) {
+<span class="fc" id="L909">        request.setRetry();</span>
+<span class="fc" id="L910">        enqueueRequest(request);</span>
+<span class="fc" id="L911">    }</span>
+
+    synchronized void authenticationFailed(AuthenticationException e) {
+<span class="fc bfc" id="L914" title="All 2 branches covered.">        for (TxnRequestHandler request : pendingRequests)</span>
+<span class="fc" id="L915">            request.fatalError(e);</span>
+<span class="fc" id="L916">    }</span>
+
+    synchronized void close() {
+<span class="fc" id="L919">        KafkaException shutdownException = new KafkaException(&quot;The producer closed forcefully&quot;);</span>
+<span class="fc" id="L920">        pendingRequests.forEach(handler -&gt;</span>
+<span class="fc" id="L921">                handler.fatalError(shutdownException));</span>
+<span class="fc bfc" id="L922" title="All 2 branches covered.">        if (pendingResult != null) {</span>
+<span class="fc" id="L923">            pendingResult.fail(shutdownException);</span>
+        }
+<span class="fc" id="L925">    }</span>
+
+    Node coordinator(FindCoordinatorRequest.CoordinatorType type) {
+<span class="pc bpc" id="L928" title="1 of 3 branches missed.">        switch (type) {</span>
+            case GROUP:
+<span class="fc" id="L930">                return consumerGroupCoordinator;</span>
+            case TRANSACTION:
+<span class="fc" id="L932">                return transactionCoordinator;</span>
+            default:
+<span class="nc" id="L934">                throw new IllegalStateException(&quot;Received an invalid coordinator type: &quot; + type);</span>
+        }
+    }
+
+    void lookupCoordinator(TxnRequestHandler request) {
+<span class="fc" id="L939">        lookupCoordinator(request.coordinatorType(), request.coordinatorKey());</span>
+<span class="fc" id="L940">    }</span>
+
+    void setInFlightCorrelationId(int correlationId) {
+<span class="fc" id="L943">        inFlightRequestCorrelationId = correlationId;</span>
+<span class="fc" id="L944">    }</span>
+
+    private void clearInFlightCorrelationId() {
+<span class="fc" id="L947">        inFlightRequestCorrelationId = NO_INFLIGHT_REQUEST_CORRELATION_ID;</span>
+<span class="fc" id="L948">    }</span>
+
+    boolean hasInFlightRequest() {
+<span class="fc bfc" id="L951" title="All 2 branches covered.">        return inFlightRequestCorrelationId != NO_INFLIGHT_REQUEST_CORRELATION_ID;</span>
+    }
+
+    // visible for testing.
+    boolean hasFatalError() {
+<span class="fc bfc" id="L956" title="All 2 branches covered.">        return currentState == State.FATAL_ERROR;</span>
+    }
+
+    // visible for testing.
+    boolean hasAbortableError() {
+<span class="fc bfc" id="L961" title="All 2 branches covered.">        return currentState == State.ABORTABLE_ERROR;</span>
+    }
+
+    // visible for testing
+    synchronized boolean transactionContainsPartition(TopicPartition topicPartition) {
+<span class="fc" id="L966">        return partitionsInTransaction.contains(topicPartition);</span>
+    }
+
+    // visible for testing
+    synchronized boolean hasPendingOffsetCommits() {
+<span class="fc bfc" id="L971" title="All 2 branches covered.">        return !pendingTxnOffsetCommits.isEmpty();</span>
+    }
+
+    synchronized boolean hasPendingRequests() {
+<span class="fc bfc" id="L975" title="All 2 branches covered.">        return !pendingRequests.isEmpty();</span>
+    }
+
+    // visible for testing
+    synchronized boolean hasOngoingTransaction() {
+        // transactions are considered ongoing once started until completion or a fatal error
+<span class="fc bfc" id="L981" title="All 6 branches covered.">        return currentState == State.IN_TRANSACTION || isCompleting() || hasAbortableError();</span>
+    }
+
+    synchronized boolean canRetry(ProduceResponse.PartitionResponse response, ProducerBatch batch) {
+<span class="fc" id="L985">        Errors error = response.error;</span>
+
+        // An UNKNOWN_PRODUCER_ID means that we have lost the producer state on the broker. Depending on the log start
+        // offset, we may want to retry these, as described for each case below. If none of those apply, then for the
+        // idempotent producer, we will locally bump the epoch and reset the sequence numbers of in-flight batches from
+        // sequence 0, then retry the failed batch, which should now succeed. For the transactional producer, allow the
+        // batch to fail. When processing the failed batch, we will transition to an abortable error and set a flag
+        // indicating that we need to bump the epoch (if supported by the broker).
+<span class="fc bfc" id="L993" title="All 2 branches covered.">        if (error == Errors.UNKNOWN_PRODUCER_ID) {</span>
+<span class="fc bfc" id="L994" title="All 2 branches covered.">            if (response.logStartOffset == -1) {</span>
+                // We don't know the log start offset with this response. We should just retry the request until we get it.
+                // The UNKNOWN_PRODUCER_ID error code was added along with the new ProduceResponse which includes the
+                // logStartOffset. So the '-1' sentinel is not for backward compatibility. Instead, it is possible for
+                // a broker to not know the logStartOffset at when it is returning the response because the partition
+                // may have moved away from the broker from the time the error was initially raised to the time the
+                // response was being constructed. In these cases, we should just retry the request: we are guaranteed
+                // to eventually get a logStartOffset once things settle down.
+<span class="fc" id="L1002">                return true;</span>
+            }
+
+<span class="fc bfc" id="L1005" title="All 2 branches covered.">            if (batch.sequenceHasBeenReset()) {</span>
+                // When the first inflight batch fails due to the truncation case, then the sequences of all the other
+                // in flight batches would have been restarted from the beginning. However, when those responses
+                // come back from the broker, they would also come with an UNKNOWN_PRODUCER_ID error. In this case, we should not
+                // reset the sequence numbers to the beginning.
+<span class="fc" id="L1010">                return true;</span>
+<span class="fc bfc" id="L1011" title="All 2 branches covered.">            } else if (lastAckedOffset(batch.topicPartition).orElse(NO_LAST_ACKED_SEQUENCE_NUMBER) &lt; response.logStartOffset) {</span>
+                // The head of the log has been removed, probably due to the retention time elapsing. In this case,
+                // we expect to lose the producer state. For the transactional producer, reset the sequences of all
+                // inflight batches to be from the beginning and retry them, so that the transaction does not need to
+                // be aborted. For the idempotent producer, bump the epoch to avoid reusing (sequence, epoch) pairs
+<span class="fc bfc" id="L1016" title="All 2 branches covered.">                if (isTransactional()) {</span>
+<span class="fc" id="L1017">                    topicPartitionBookkeeper.startSequencesAtBeginning(batch.topicPartition, this.producerIdAndEpoch);</span>
+                } else {
+<span class="fc" id="L1019">                    requestEpochBumpForPartition(batch.topicPartition);</span>
+                }
+<span class="fc" id="L1021">                return true;</span>
+            }
+
+<span class="fc bfc" id="L1024" title="All 2 branches covered.">            if (!isTransactional()) {</span>
+                // For the idempotent producer, always retry UNKNOWN_PRODUCER_ID errors. If the batch has the current
+                // producer ID and epoch, request a bump of the epoch. Otherwise just retry the produce.
+<span class="fc" id="L1027">                requestEpochBumpForPartition(batch.topicPartition);</span>
+<span class="fc" id="L1028">                return true;</span>
+            }
+<span class="fc bfc" id="L1030" title="All 2 branches covered.">        } else if (error == Errors.OUT_OF_ORDER_SEQUENCE_NUMBER) {</span>
+<span class="fc bfc" id="L1031" title="All 2 branches covered.">            if (!hasUnresolvedSequence(batch.topicPartition) &amp;&amp;</span>
+<span class="fc bfc" id="L1032" title="All 4 branches covered.">                    (batch.sequenceHasBeenReset() || !isNextSequence(batch.topicPartition, batch.baseSequence()))) {</span>
+                // We should retry the OutOfOrderSequenceException if the batch is _not_ the next batch, ie. its base
+                // sequence isn't the lastAckedSequence + 1.
+<span class="fc" id="L1035">                return true;</span>
+<span class="fc bfc" id="L1036" title="All 2 branches covered.">            } else if (!isTransactional()) {</span>
+                // For the idempotent producer, retry all OUT_OF_ORDER_SEQUENCE_NUMBER errors. If there are no
+                // unresolved sequences, or this batch is the one immediately following an unresolved sequence, we know
+                // there is actually a gap in the sequences, and we bump the epoch. Otherwise, retry without bumping
+                // and wait to see if the sequence resolves
+<span class="fc bfc" id="L1041" title="All 2 branches covered.">                if (!hasUnresolvedSequence(batch.topicPartition) ||</span>
+<span class="pc bpc" id="L1042" title="1 of 2 branches missed.">                        isNextSequenceForUnresolvedPartition(batch.topicPartition, batch.baseSequence())) {</span>
+<span class="fc" id="L1043">                    requestEpochBumpForPartition(batch.topicPartition);</span>
+                }
+<span class="fc" id="L1045">                return true;</span>
+            }
+        }
+
+        // If neither of the above cases are true, retry if the exception is retriable
+<span class="fc" id="L1050">        return error.exception() instanceof RetriableException;</span>
+    }
+
+    // visible for testing
+    synchronized boolean isReady() {
+<span class="pc bpc" id="L1055" title="1 of 4 branches missed.">        return isTransactional() &amp;&amp; currentState == State.READY;</span>
+    }
+
+    void handleCoordinatorReady() {
+<span class="pc bpc" id="L1059" title="1 of 2 branches missed.">        NodeApiVersions nodeApiVersions = transactionCoordinator != null ?</span>
+<span class="fc" id="L1060">                apiVersions.get(transactionCoordinator.idString()) :</span>
+<span class="pc" id="L1061">                null;</span>
+<span class="fc bfc" id="L1062" title="All 2 branches covered.">        ApiVersion initProducerIdVersion = nodeApiVersions != null ?</span>
+<span class="fc" id="L1063">                nodeApiVersions.apiVersion(ApiKeys.INIT_PRODUCER_ID) :</span>
+<span class="fc" id="L1064">                null;</span>
+<span class="fc bfc" id="L1065" title="All 2 branches covered.">        this.coordinatorSupportsBumpingEpoch = initProducerIdVersion != null &amp;&amp;</span>
+<span class="fc bfc" id="L1066" title="All 2 branches covered.">                initProducerIdVersion.maxVersion() &gt;= 3;</span>
+<span class="fc" id="L1067">    }</span>
+
+    private void transitionTo(State target) {
+<span class="fc" id="L1070">        transitionTo(target, null);</span>
+<span class="fc" id="L1071">    }</span>
+
+    private void transitionTo(State target, RuntimeException error) {
+<span class="fc bfc" id="L1074" title="All 2 branches covered.">        if (!currentState.isTransitionValid(currentState, target)) {</span>
+<span class="pc bpc" id="L1075" title="1 of 2 branches missed.">            String idString = transactionalId == null ?  &quot;&quot; : &quot;TransactionalId &quot; + transactionalId + &quot;: &quot;;</span>
+<span class="fc" id="L1076">            throw new KafkaException(idString + &quot;Invalid transition attempted from state &quot;</span>
+<span class="fc" id="L1077">                    + currentState.name() + &quot; to state &quot; + target.name());</span>
+        }
+
+<span class="fc bfc" id="L1080" title="All 4 branches covered.">        if (target == State.FATAL_ERROR || target == State.ABORTABLE_ERROR) {</span>
+<span class="pc bpc" id="L1081" title="1 of 2 branches missed.">            if (error == null)</span>
+<span class="nc" id="L1082">                throw new IllegalArgumentException(&quot;Cannot transition to &quot; + target + &quot; with a null exception&quot;);</span>
+<span class="fc" id="L1083">            lastError = error;</span>
+        } else {
+<span class="fc" id="L1085">            lastError = null;</span>
+        }
+
+<span class="fc bfc" id="L1088" title="All 2 branches covered.">        if (lastError != null)</span>
+<span class="fc" id="L1089">            log.debug(&quot;Transition from state {} to error state {}&quot;, currentState, target, lastError);</span>
+        else
+<span class="fc" id="L1091">            log.debug(&quot;Transition from state {} to {}&quot;, currentState, target);</span>
+
+<span class="fc" id="L1093">        currentState = target;</span>
+<span class="fc" id="L1094">    }</span>
+
+    private void ensureTransactional() {
+<span class="pc bpc" id="L1097" title="1 of 2 branches missed.">        if (!isTransactional())</span>
+<span class="nc" id="L1098">            throw new IllegalStateException(&quot;Transactional method invoked on a non-transactional producer.&quot;);</span>
+<span class="fc" id="L1099">    }</span>
+
+    private void maybeFailWithError() {
+<span class="fc bfc" id="L1102" title="All 2 branches covered.">        if (hasError()) {</span>
+            // for ProducerFencedException, do not wrap it as a KafkaException
+            // but create a new instance without the call trace since it was not thrown because of the current call
+<span class="fc bfc" id="L1105" title="All 2 branches covered.">            if (lastError instanceof ProducerFencedException) {</span>
+<span class="fc" id="L1106">                throw new ProducerFencedException(&quot;The producer has been rejected from the broker because &quot; +</span>
+                    &quot;it tried to use an old epoch with the transactionalId&quot;);
+<span class="pc bpc" id="L1108" title="1 of 2 branches missed.">            } else if (lastError instanceof InvalidProducerEpochException) {</span>
+<span class="nc" id="L1109">                throw new InvalidProducerEpochException(&quot;Producer attempted to produce with an old epoch &quot; + producerIdAndEpoch);</span>
+            } else {
+<span class="fc" id="L1111">                throw new KafkaException(&quot;Cannot execute transactional method because we are in an error state&quot;, lastError);</span>
+            }
+        }
+<span class="fc" id="L1114">    }</span>
+
+    private boolean maybeTerminateRequestWithError(TxnRequestHandler requestHandler) {
+<span class="fc bfc" id="L1117" title="All 2 branches covered.">        if (hasError()) {</span>
+<span class="pc bpc" id="L1118" title="1 of 4 branches missed.">            if (hasAbortableError() &amp;&amp; requestHandler instanceof FindCoordinatorHandler)</span>
+                // No harm letting the FindCoordinator request go through if we're expecting to abort
+<span class="fc" id="L1120">                return false;</span>
+
+<span class="fc" id="L1122">            requestHandler.fail(lastError);</span>
+<span class="fc" id="L1123">            return true;</span>
+        }
+<span class="fc" id="L1125">        return false;</span>
+    }
+
+    private void enqueueRequest(TxnRequestHandler requestHandler) {
+<span class="fc" id="L1129">        log.debug(&quot;Enqueuing transactional request {}&quot;, requestHandler.requestBuilder());</span>
+<span class="fc" id="L1130">        pendingRequests.add(requestHandler);</span>
+<span class="fc" id="L1131">    }</span>
+
+    private void lookupCoordinator(FindCoordinatorRequest.CoordinatorType type, String coordinatorKey) {
+<span class="pc bpc" id="L1134" title="1 of 3 branches missed.">        switch (type) {</span>
+            case GROUP:
+<span class="fc" id="L1136">                consumerGroupCoordinator = null;</span>
+<span class="fc" id="L1137">                break;</span>
+            case TRANSACTION:
+<span class="fc" id="L1139">                transactionCoordinator = null;</span>
+<span class="fc" id="L1140">                break;</span>
+            default:
+<span class="nc" id="L1142">                throw new IllegalStateException(&quot;Invalid coordinator type: &quot; + type);</span>
+        }
+
+<span class="fc" id="L1145">        FindCoordinatorRequestData data = new FindCoordinatorRequestData()</span>
+<span class="fc" id="L1146">                .setKeyType(type.id())</span>
+<span class="fc" id="L1147">                .setKey(coordinatorKey);</span>
+<span class="fc" id="L1148">        FindCoordinatorRequest.Builder builder = new FindCoordinatorRequest.Builder(data);</span>
+<span class="fc" id="L1149">        enqueueRequest(new FindCoordinatorHandler(builder));</span>
+<span class="fc" id="L1150">    }</span>
+
+    private TxnRequestHandler addPartitionsToTransactionHandler() {
+<span class="fc" id="L1153">        pendingPartitionsInTransaction.addAll(newPartitionsInTransaction);</span>
+<span class="fc" id="L1154">        newPartitionsInTransaction.clear();</span>
+<span class="fc" id="L1155">        AddPartitionsToTxnRequest.Builder builder =</span>
+            new AddPartitionsToTxnRequest.Builder(transactionalId,
+                producerIdAndEpoch.producerId,
+                producerIdAndEpoch.epoch,
+                new ArrayList&lt;&gt;(pendingPartitionsInTransaction));
+<span class="fc" id="L1160">        return new AddPartitionsToTxnHandler(builder);</span>
+    }
+
+    private TxnOffsetCommitHandler txnOffsetCommitHandler(TransactionalRequestResult result,
+                                                          Map&lt;TopicPartition, OffsetAndMetadata&gt; offsets,
+                                                          ConsumerGroupMetadata groupMetadata) {
+<span class="fc bfc" id="L1166" title="All 2 branches covered.">        for (Map.Entry&lt;TopicPartition, OffsetAndMetadata&gt; entry : offsets.entrySet()) {</span>
+<span class="fc" id="L1167">            OffsetAndMetadata offsetAndMetadata = entry.getValue();</span>
+<span class="fc" id="L1168">            CommittedOffset committedOffset = new CommittedOffset(offsetAndMetadata.offset(),</span>
+<span class="fc" id="L1169">                    offsetAndMetadata.metadata(), offsetAndMetadata.leaderEpoch());</span>
+<span class="fc" id="L1170">            pendingTxnOffsetCommits.put(entry.getKey(), committedOffset);</span>
+<span class="fc" id="L1171">        }</span>
+
+<span class="fc" id="L1173">        final TxnOffsetCommitRequest.Builder builder =</span>
+            new TxnOffsetCommitRequest.Builder(transactionalId,
+<span class="fc" id="L1175">                groupMetadata.groupId(),</span>
+                producerIdAndEpoch.producerId,
+                producerIdAndEpoch.epoch,
+                pendingTxnOffsetCommits,
+<span class="fc" id="L1179">                groupMetadata.memberId(),</span>
+<span class="fc" id="L1180">                groupMetadata.generationId(),</span>
+<span class="fc" id="L1181">                groupMetadata.groupInstanceId()</span>
+            );
+<span class="fc" id="L1183">        return new TxnOffsetCommitHandler(result, builder);</span>
+    }
+
+    private TransactionalRequestResult handleCachedTransactionRequestResult(
+            Supplier&lt;TransactionalRequestResult&gt; transactionalRequestResultSupplier,
+            State targetState) {
+<span class="fc" id="L1189">        ensureTransactional();</span>
+
+<span class="fc bfc" id="L1191" title="All 4 branches covered.">        if (pendingResult != null &amp;&amp; currentState == targetState) {</span>
+<span class="fc" id="L1192">            TransactionalRequestResult result = pendingResult;</span>
+<span class="pc bpc" id="L1193" title="1 of 2 branches missed.">            if (result.isCompleted())</span>
+<span class="nc" id="L1194">                pendingResult = null;</span>
+<span class="fc" id="L1195">            return result;</span>
+        }
+
+<span class="fc" id="L1198">        pendingResult = transactionalRequestResultSupplier.get();</span>
+<span class="fc" id="L1199">        return pendingResult;</span>
+    }
+
+    // package-private for testing
+    boolean canBumpEpoch() {
+<span class="pc bpc" id="L1204" title="1 of 2 branches missed.">        if (!isTransactional()) {</span>
+<span class="nc" id="L1205">            return true;</span>
+        }
+
+<span class="fc" id="L1208">        return coordinatorSupportsBumpingEpoch;</span>
+    }
+
+    private void completeTransaction() {
+<span class="fc bfc" id="L1212" title="All 2 branches covered.">        if (epochBumpRequired) {</span>
+<span class="fc" id="L1213">            transitionTo(State.INITIALIZING);</span>
+        } else {
+<span class="fc" id="L1215">            transitionTo(State.READY);</span>
+        }
+<span class="fc" id="L1217">        lastError = null;</span>
+<span class="fc" id="L1218">        epochBumpRequired = false;</span>
+<span class="fc" id="L1219">        transactionStarted = false;</span>
+<span class="fc" id="L1220">        newPartitionsInTransaction.clear();</span>
+<span class="fc" id="L1221">        pendingPartitionsInTransaction.clear();</span>
+<span class="fc" id="L1222">        partitionsInTransaction.clear();</span>
+<span class="fc" id="L1223">    }</span>
+
+    abstract class TxnRequestHandler implements RequestCompletionHandler {
+        protected final TransactionalRequestResult result;
+<span class="fc" id="L1227">        private boolean isRetry = false;</span>
+
+<span class="fc" id="L1229">        TxnRequestHandler(TransactionalRequestResult result) {</span>
+<span class="fc" id="L1230">            this.result = result;</span>
+<span class="fc" id="L1231">        }</span>
+
+        TxnRequestHandler(String operation) {
+<span class="fc" id="L1234">            this(new TransactionalRequestResult(operation));</span>
+<span class="fc" id="L1235">        }</span>
+
+        void fatalError(RuntimeException e) {
+<span class="fc" id="L1238">            result.fail(e);</span>
+<span class="fc" id="L1239">            transitionToFatalError(e);</span>
+<span class="fc" id="L1240">        }</span>
+
+        void abortableError(RuntimeException e) {
+<span class="fc" id="L1243">            result.fail(e);</span>
+<span class="fc" id="L1244">            transitionToAbortableError(e);</span>
+<span class="fc" id="L1245">        }</span>
+
+        void abortableErrorIfPossible(RuntimeException e) {
+<span class="pc bpc" id="L1248" title="1 of 2 branches missed.">            if (canBumpEpoch()) {</span>
+<span class="fc" id="L1249">                epochBumpRequired = true;</span>
+<span class="fc" id="L1250">                abortableError(e);</span>
+            } else {
+<span class="nc" id="L1252">                fatalError(e);</span>
+            }
+<span class="fc" id="L1254">        }</span>
+
+        void fail(RuntimeException e) {
+<span class="fc" id="L1257">            result.fail(e);</span>
+<span class="fc" id="L1258">        }</span>
+
+        void reenqueue() {
+<span class="fc" id="L1261">            synchronized (TransactionManager.this) {</span>
+<span class="fc" id="L1262">                this.isRetry = true;</span>
+<span class="fc" id="L1263">                enqueueRequest(this);</span>
+<span class="fc" id="L1264">            }</span>
+<span class="fc" id="L1265">        }</span>
+
+        long retryBackoffMs() {
+<span class="fc" id="L1268">            return retryBackoffMs;</span>
+        }
+
+        @Override
+        public void onComplete(ClientResponse response) {
+<span class="pc bpc" id="L1273" title="1 of 2 branches missed.">            if (response.requestHeader().correlationId() != inFlightRequestCorrelationId) {</span>
+<span class="nc" id="L1274">                fatalError(new RuntimeException(&quot;Detected more than one in-flight transactional request.&quot;));</span>
+            } else {
+<span class="fc" id="L1276">                clearInFlightCorrelationId();</span>
+<span class="fc bfc" id="L1277" title="All 2 branches covered.">                if (response.wasDisconnected()) {</span>
+<span class="fc" id="L1278">                    log.debug(&quot;Disconnected from {}. Will retry.&quot;, response.destination());</span>
+<span class="fc bfc" id="L1279" title="All 2 branches covered.">                    if (this.needsCoordinator())</span>
+<span class="fc" id="L1280">                        lookupCoordinator(this.coordinatorType(), this.coordinatorKey());</span>
+<span class="fc" id="L1281">                    reenqueue();</span>
+<span class="fc bfc" id="L1282" title="All 2 branches covered.">                } else if (response.versionMismatch() != null) {</span>
+<span class="fc" id="L1283">                    fatalError(response.versionMismatch());</span>
+<span class="pc bpc" id="L1284" title="1 of 2 branches missed.">                } else if (response.hasResponse()) {</span>
+<span class="fc" id="L1285">                    log.trace(&quot;Received transactional response {} for request {}&quot;, response.responseBody(),</span>
+<span class="fc" id="L1286">                            requestBuilder());</span>
+<span class="fc" id="L1287">                    synchronized (TransactionManager.this) {</span>
+<span class="fc" id="L1288">                        handleResponse(response.responseBody());</span>
+<span class="fc" id="L1289">                    }</span>
+                } else {
+<span class="nc" id="L1291">                    fatalError(new KafkaException(&quot;Could not execute transactional request for unknown reasons&quot;));</span>
+                }
+            }
+<span class="fc" id="L1294">        }</span>
+
+        boolean needsCoordinator() {
+<span class="fc bfc" id="L1297" title="All 2 branches covered.">            return coordinatorType() != null;</span>
+        }
+
+        FindCoordinatorRequest.CoordinatorType coordinatorType() {
+<span class="fc" id="L1301">            return FindCoordinatorRequest.CoordinatorType.TRANSACTION;</span>
+        }
+
+        String coordinatorKey() {
+<span class="fc" id="L1305">            return transactionalId;</span>
+        }
+
+        void setRetry() {
+<span class="fc" id="L1309">            this.isRetry = true;</span>
+<span class="fc" id="L1310">        }</span>
+
+        boolean isRetry() {
+<span class="fc" id="L1313">            return isRetry;</span>
+        }
+
+        boolean isEndTxn() {
+<span class="fc" id="L1317">            return false;</span>
+        }
+
+        abstract AbstractRequest.Builder&lt;?&gt; requestBuilder();
+
+        abstract void handleResponse(AbstractResponse responseBody);
+
+        abstract Priority priority();
+    }
+
+    private class InitProducerIdHandler extends TxnRequestHandler {
+        private final InitProducerIdRequest.Builder builder;
+        private final boolean isEpochBump;
+
+<span class="fc" id="L1331">        private InitProducerIdHandler(InitProducerIdRequest.Builder builder, boolean isEpochBump) {</span>
+<span class="fc" id="L1332">            super(&quot;InitProducerId&quot;);</span>
+<span class="fc" id="L1333">            this.builder = builder;</span>
+<span class="fc" id="L1334">            this.isEpochBump = isEpochBump;</span>
+<span class="fc" id="L1335">        }</span>
+
+        @Override
+        InitProducerIdRequest.Builder requestBuilder() {
+<span class="fc" id="L1339">            return builder;</span>
+        }
+
+        @Override
+        Priority priority() {
+<span class="fc bfc" id="L1344" title="All 2 branches covered.">            return this.isEpochBump ? Priority.EPOCH_BUMP : Priority.INIT_PRODUCER_ID;</span>
+        }
+
+        @Override
+        FindCoordinatorRequest.CoordinatorType coordinatorType() {
+<span class="fc bfc" id="L1349" title="All 2 branches covered.">            if (isTransactional()) {</span>
+<span class="fc" id="L1350">                return FindCoordinatorRequest.CoordinatorType.TRANSACTION;</span>
+            } else {
+<span class="fc" id="L1352">                return null;</span>
+            }
+        }
+
+        @Override
+        public void handleResponse(AbstractResponse response) {
+<span class="fc" id="L1358">            InitProducerIdResponse initProducerIdResponse = (InitProducerIdResponse) response;</span>
+<span class="fc" id="L1359">            Errors error = initProducerIdResponse.error();</span>
+
+<span class="fc bfc" id="L1361" title="All 2 branches covered.">            if (error == Errors.NONE) {</span>
+<span class="fc" id="L1362">                ProducerIdAndEpoch producerIdAndEpoch = new ProducerIdAndEpoch(initProducerIdResponse.data().producerId(),</span>
+<span class="fc" id="L1363">                        initProducerIdResponse.data().producerEpoch());</span>
+<span class="fc" id="L1364">                setProducerIdAndEpoch(producerIdAndEpoch);</span>
+<span class="fc" id="L1365">                transitionTo(State.READY);</span>
+<span class="fc" id="L1366">                lastError = null;</span>
+<span class="fc bfc" id="L1367" title="All 2 branches covered.">                if (this.isEpochBump) {</span>
+<span class="fc" id="L1368">                    resetSequenceNumbers();</span>
+                }
+<span class="fc" id="L1370">                result.done();</span>
+<span class="pc bpc" id="L1371" title="1 of 4 branches missed.">            } else if (error == Errors.NOT_COORDINATOR || error == Errors.COORDINATOR_NOT_AVAILABLE) {</span>
+<span class="fc" id="L1372">                lookupCoordinator(FindCoordinatorRequest.CoordinatorType.TRANSACTION, transactionalId);</span>
+<span class="fc" id="L1373">                reenqueue();</span>
+<span class="pc bpc" id="L1374" title="2 of 4 branches missed.">            } else if (error == Errors.COORDINATOR_LOAD_IN_PROGRESS || error == Errors.CONCURRENT_TRANSACTIONS) {</span>
+<span class="nc" id="L1375">                reenqueue();</span>
+<span class="fc bfc" id="L1376" title="All 4 branches covered.">            } else if (error == Errors.TRANSACTIONAL_ID_AUTHORIZATION_FAILED ||</span>
+                    error == Errors.CLUSTER_AUTHORIZATION_FAILED) {
+<span class="fc" id="L1378">                fatalError(error.exception());</span>
+<span class="pc bpc" id="L1379" title="1 of 4 branches missed.">            } else if (error == Errors.INVALID_PRODUCER_EPOCH || error == Errors.PRODUCER_FENCED) {</span>
+                // We could still receive INVALID_PRODUCER_EPOCH from old versioned transaction coordinator,
+                // just treat it the same as PRODUCE_FENCED.
+<span class="fc" id="L1382">                fatalError(Errors.PRODUCER_FENCED.exception());</span>
+            } else {
+<span class="nc" id="L1384">                fatalError(new KafkaException(&quot;Unexpected error in InitProducerIdResponse; &quot; + error.message()));</span>
+            }
+<span class="fc" id="L1386">        }</span>
+    }
+
+    private class AddPartitionsToTxnHandler extends TxnRequestHandler {
+        private final AddPartitionsToTxnRequest.Builder builder;
+        private long retryBackoffMs;
+
+<span class="fc" id="L1393">        private AddPartitionsToTxnHandler(AddPartitionsToTxnRequest.Builder builder) {</span>
+<span class="fc" id="L1394">            super(&quot;AddPartitionsToTxn&quot;);</span>
+<span class="fc" id="L1395">            this.builder = builder;</span>
+<span class="fc" id="L1396">            this.retryBackoffMs = TransactionManager.this.retryBackoffMs;</span>
+<span class="fc" id="L1397">        }</span>
+
+        @Override
+        AddPartitionsToTxnRequest.Builder requestBuilder() {
+<span class="fc" id="L1401">            return builder;</span>
+        }
+
+        @Override
+        Priority priority() {
+<span class="fc" id="L1406">            return Priority.ADD_PARTITIONS_OR_OFFSETS;</span>
+        }
+
+        @Override
+        public void handleResponse(AbstractResponse response) {
+<span class="fc" id="L1411">            AddPartitionsToTxnResponse addPartitionsToTxnResponse = (AddPartitionsToTxnResponse) response;</span>
+<span class="fc" id="L1412">            Map&lt;TopicPartition, Errors&gt; errors = addPartitionsToTxnResponse.errors();</span>
+<span class="fc" id="L1413">            boolean hasPartitionErrors = false;</span>
+<span class="fc" id="L1414">            Set&lt;String&gt; unauthorizedTopics = new HashSet&lt;&gt;();</span>
+<span class="fc" id="L1415">            retryBackoffMs = TransactionManager.this.retryBackoffMs;</span>
+
+<span class="fc bfc" id="L1417" title="All 2 branches covered.">            for (Map.Entry&lt;TopicPartition, Errors&gt; topicPartitionErrorEntry : errors.entrySet()) {</span>
+<span class="fc" id="L1418">                TopicPartition topicPartition = topicPartitionErrorEntry.getKey();</span>
+<span class="fc" id="L1419">                Errors error = topicPartitionErrorEntry.getValue();</span>
+
+<span class="fc bfc" id="L1421" title="All 2 branches covered.">                if (error == Errors.NONE) {</span>
+<span class="fc" id="L1422">                    continue;</span>
+<span class="fc bfc" id="L1423" title="All 4 branches covered.">                } else if (error == Errors.COORDINATOR_NOT_AVAILABLE || error == Errors.NOT_COORDINATOR) {</span>
+<span class="fc" id="L1424">                    lookupCoordinator(FindCoordinatorRequest.CoordinatorType.TRANSACTION, transactionalId);</span>
+<span class="fc" id="L1425">                    reenqueue();</span>
+<span class="fc" id="L1426">                    return;</span>
+<span class="fc bfc" id="L1427" title="All 2 branches covered.">                } else if (error == Errors.CONCURRENT_TRANSACTIONS) {</span>
+<span class="fc" id="L1428">                    maybeOverrideRetryBackoffMs();</span>
+<span class="fc" id="L1429">                    reenqueue();</span>
+<span class="fc" id="L1430">                    return;</span>
+<span class="pc bpc" id="L1431" title="1 of 4 branches missed.">                } else if (error == Errors.COORDINATOR_LOAD_IN_PROGRESS || error == Errors.UNKNOWN_TOPIC_OR_PARTITION) {</span>
+<span class="fc" id="L1432">                    reenqueue();</span>
+<span class="fc" id="L1433">                    return;</span>
+<span class="fc bfc" id="L1434" title="All 4 branches covered.">                } else if (error == Errors.INVALID_PRODUCER_EPOCH || error == Errors.PRODUCER_FENCED) {</span>
+                    // We could still receive INVALID_PRODUCER_EPOCH from old versioned transaction coordinator,
+                    // just treat it the same as PRODUCE_FENCED.
+<span class="fc" id="L1437">                    fatalError(Errors.PRODUCER_FENCED.exception());</span>
+<span class="fc" id="L1438">                    return;</span>
+<span class="fc bfc" id="L1439" title="All 2 branches covered.">                } else if (error == Errors.TRANSACTIONAL_ID_AUTHORIZATION_FAILED) {</span>
+<span class="fc" id="L1440">                    fatalError(error.exception());</span>
+<span class="fc" id="L1441">                    return;</span>
+<span class="pc bpc" id="L1442" title="1 of 2 branches missed.">                } else if (error == Errors.INVALID_TXN_STATE) {</span>
+<span class="nc" id="L1443">                    fatalError(new KafkaException(error.exception()));</span>
+<span class="nc" id="L1444">                    return;</span>
+<span class="fc bfc" id="L1445" title="All 2 branches covered.">                } else if (error == Errors.TOPIC_AUTHORIZATION_FAILED) {</span>
+<span class="fc" id="L1446">                    unauthorizedTopics.add(topicPartition.topic());</span>
+<span class="fc bfc" id="L1447" title="All 2 branches covered.">                } else if (error == Errors.OPERATION_NOT_ATTEMPTED) {</span>
+<span class="fc" id="L1448">                    log.debug(&quot;Did not attempt to add partition {} to transaction because other partitions in the &quot; +</span>
+                            &quot;batch had errors.&quot;, topicPartition);
+<span class="fc" id="L1450">                    hasPartitionErrors = true;</span>
+<span class="pc bpc" id="L1451" title="2 of 4 branches missed.">                } else if (error == Errors.UNKNOWN_PRODUCER_ID || error == Errors.INVALID_PRODUCER_ID_MAPPING) {</span>
+<span class="fc" id="L1452">                    abortableErrorIfPossible(error.exception());</span>
+<span class="fc" id="L1453">                    return;</span>
+                } else {
+<span class="nc" id="L1455">                    log.error(&quot;Could not add partition {} due to unexpected error {}&quot;, topicPartition, error);</span>
+<span class="nc" id="L1456">                    hasPartitionErrors = true;</span>
+                }
+<span class="fc" id="L1458">            }</span>
+
+<span class="fc" id="L1460">            Set&lt;TopicPartition&gt; partitions = errors.keySet();</span>
+
+            // Remove the partitions from the pending set regardless of the result. We use the presence
+            // of partitions in the pending set to know when it is not safe to send batches. However, if
+            // the partitions failed to be added and we enter an error state, we expect the batches to be
+            // aborted anyway. In this case, we must be able to continue sending the batches which are in
+            // retry for partitions that were successfully added.
+<span class="fc" id="L1467">            pendingPartitionsInTransaction.removeAll(partitions);</span>
+
+<span class="fc bfc" id="L1469" title="All 2 branches covered.">            if (!unauthorizedTopics.isEmpty()) {</span>
+<span class="fc" id="L1470">                abortableError(new TopicAuthorizationException(unauthorizedTopics));</span>
+<span class="pc bpc" id="L1471" title="1 of 2 branches missed.">            } else if (hasPartitionErrors) {</span>
+<span class="nc" id="L1472">                abortableError(new KafkaException(&quot;Could not add partitions to transaction due to errors: &quot; + errors));</span>
+            } else {
+<span class="fc" id="L1474">                log.debug(&quot;Successfully added partitions {} to transaction&quot;, partitions);</span>
+<span class="fc" id="L1475">                partitionsInTransaction.addAll(partitions);</span>
+<span class="fc" id="L1476">                transactionStarted = true;</span>
+<span class="fc" id="L1477">                result.done();</span>
+            }
+<span class="fc" id="L1479">        }</span>
+
+        @Override
+        public long retryBackoffMs() {
+<span class="fc" id="L1483">            return Math.min(TransactionManager.this.retryBackoffMs, this.retryBackoffMs);</span>
+        }
+
+        private void maybeOverrideRetryBackoffMs() {
+            // We only want to reduce the backoff when retrying the first AddPartition which errored out due to a
+            // CONCURRENT_TRANSACTIONS error since this means that the previous transaction is still completing and
+            // we don't want to wait too long before trying to start the new one.
+            //
+            // This is only a temporary fix, the long term solution is being tracked in
+            // https://issues.apache.org/jira/browse/KAFKA-5482
+<span class="pc bpc" id="L1493" title="1 of 2 branches missed.">            if (partitionsInTransaction.isEmpty())</span>
+<span class="fc" id="L1494">                this.retryBackoffMs = ADD_PARTITIONS_RETRY_BACKOFF_MS;</span>
+<span class="fc" id="L1495">        }</span>
+    }
+
+    private class FindCoordinatorHandler extends TxnRequestHandler {
+        private final FindCoordinatorRequest.Builder builder;
+
+<span class="fc" id="L1501">        private FindCoordinatorHandler(FindCoordinatorRequest.Builder builder) {</span>
+<span class="fc" id="L1502">            super(&quot;FindCoordinator&quot;);</span>
+<span class="fc" id="L1503">            this.builder = builder;</span>
+<span class="fc" id="L1504">        }</span>
+
+        @Override
+        FindCoordinatorRequest.Builder requestBuilder() {
+<span class="fc" id="L1508">            return builder;</span>
+        }
+
+        @Override
+        Priority priority() {
+<span class="fc" id="L1513">            return Priority.FIND_COORDINATOR;</span>
+        }
+
+        @Override
+        FindCoordinatorRequest.CoordinatorType coordinatorType() {
+<span class="fc" id="L1518">            return null;</span>
+        }
+
+        @Override
+        String coordinatorKey() {
+<span class="nc" id="L1523">            return null;</span>
+        }
+
+        @Override
+        public void handleResponse(AbstractResponse response) {
+<span class="fc" id="L1528">            CoordinatorType coordinatorType = CoordinatorType.forId(builder.data().keyType());</span>
+
+<span class="fc" id="L1530">            List&lt;Coordinator&gt; coordinators = ((FindCoordinatorResponse) response).coordinators();</span>
+<span class="pc bpc" id="L1531" title="1 of 2 branches missed.">            if (coordinators.size() != 1) {</span>
+<span class="nc" id="L1532">                log.error(&quot;Group coordinator lookup failed: Invalid response containing more than a single coordinator&quot;);</span>
+<span class="nc" id="L1533">                fatalError(new IllegalStateException(&quot;Group coordinator lookup failed: Invalid response containing more than a single coordinator&quot;));</span>
+            }
+<span class="fc" id="L1535">            Coordinator coordinatorData = coordinators.get(0);</span>
+            // For older versions without batching, obtain key from request data since it is not included in response
+<span class="pc bpc" id="L1537" title="1 of 2 branches missed.">            String key = coordinatorData.key() == null ? builder.data().key() : coordinatorData.key();</span>
+<span class="fc" id="L1538">            Errors error = Errors.forCode(coordinatorData.errorCode());</span>
+<span class="fc bfc" id="L1539" title="All 2 branches covered.">            if (error == Errors.NONE) {</span>
+<span class="fc" id="L1540">                Node node = new Node(coordinatorData.nodeId(), coordinatorData.host(), coordinatorData.port());</span>
+<span class="pc bpc" id="L1541" title="1 of 3 branches missed.">                switch (coordinatorType) {</span>
+                    case GROUP:
+<span class="fc" id="L1543">                        consumerGroupCoordinator = node;</span>
+<span class="fc" id="L1544">                        break;</span>
+                    case TRANSACTION:
+<span class="fc" id="L1546">                        transactionCoordinator = node;</span>
+
+                }
+<span class="fc" id="L1549">                result.done();</span>
+<span class="fc" id="L1550">                log.info(&quot;Discovered {} coordinator {}&quot;, coordinatorType.toString().toLowerCase(Locale.ROOT), node);</span>
+<span class="pc bpc" id="L1551" title="1 of 2 branches missed.">            } else if (error == Errors.COORDINATOR_NOT_AVAILABLE) {</span>
+<span class="nc" id="L1552">                reenqueue();</span>
+<span class="fc bfc" id="L1553" title="All 2 branches covered.">            } else if (error == Errors.TRANSACTIONAL_ID_AUTHORIZATION_FAILED) {</span>
+<span class="fc" id="L1554">                fatalError(error.exception());</span>
+<span class="pc bpc" id="L1555" title="1 of 2 branches missed.">            } else if (error == Errors.GROUP_AUTHORIZATION_FAILED) {</span>
+<span class="fc" id="L1556">                abortableError(GroupAuthorizationException.forGroupId(key));</span>
+            } else {
+<span class="nc" id="L1558">                fatalError(new KafkaException(String.format(&quot;Could not find a coordinator with type %s with key %s due to &quot; +</span>
+                        &quot;unexpected error: %s&quot;, coordinatorType, key,
+<span class="nc" id="L1560">                        coordinatorData.errorMessage())));</span>
+            }
+<span class="fc" id="L1562">        }</span>
+    }
+
+    private class EndTxnHandler extends TxnRequestHandler {
+        private final EndTxnRequest.Builder builder;
+
+<span class="fc" id="L1568">        private EndTxnHandler(EndTxnRequest.Builder builder) {</span>
+<span class="fc" id="L1569">            super(&quot;EndTxn(&quot; + builder.data.committed() + &quot;)&quot;);</span>
+<span class="fc" id="L1570">            this.builder = builder;</span>
+<span class="fc" id="L1571">        }</span>
+
+        @Override
+        EndTxnRequest.Builder requestBuilder() {
+<span class="fc" id="L1575">            return builder;</span>
+        }
+
+        @Override
+        Priority priority() {
+<span class="fc" id="L1580">            return Priority.END_TXN;</span>
+        }
+
+        @Override
+        boolean isEndTxn() {
+<span class="fc" id="L1585">            return true;</span>
+        }
+
+        @Override
+        public void handleResponse(AbstractResponse response) {
+<span class="fc" id="L1590">            EndTxnResponse endTxnResponse = (EndTxnResponse) response;</span>
+<span class="fc" id="L1591">            Errors error = endTxnResponse.error();</span>
+
+<span class="fc bfc" id="L1593" title="All 2 branches covered.">            if (error == Errors.NONE) {</span>
+<span class="fc" id="L1594">                completeTransaction();</span>
+<span class="fc" id="L1595">                result.done();</span>
+<span class="pc bpc" id="L1596" title="2 of 4 branches missed.">            } else if (error == Errors.COORDINATOR_NOT_AVAILABLE || error == Errors.NOT_COORDINATOR) {</span>
+<span class="nc" id="L1597">                lookupCoordinator(FindCoordinatorRequest.CoordinatorType.TRANSACTION, transactionalId);</span>
+<span class="nc" id="L1598">                reenqueue();</span>
+<span class="pc bpc" id="L1599" title="2 of 4 branches missed.">            } else if (error == Errors.COORDINATOR_LOAD_IN_PROGRESS || error == Errors.CONCURRENT_TRANSACTIONS) {</span>
+<span class="nc" id="L1600">                reenqueue();</span>
+<span class="pc bpc" id="L1601" title="3 of 4 branches missed.">            } else if (error == Errors.INVALID_PRODUCER_EPOCH || error == Errors.PRODUCER_FENCED) {</span>
+                // We could still receive INVALID_PRODUCER_EPOCH from old versioned transaction coordinator,
+                // just treat it the same as PRODUCE_FENCED.
+<span class="fc" id="L1604">                fatalError(Errors.PRODUCER_FENCED.exception());</span>
+<span class="nc bnc" id="L1605" title="All 2 branches missed.">            } else if (error == Errors.TRANSACTIONAL_ID_AUTHORIZATION_FAILED) {</span>
+<span class="nc" id="L1606">                fatalError(error.exception());</span>
+<span class="nc bnc" id="L1607" title="All 2 branches missed.">            } else if (error == Errors.INVALID_TXN_STATE) {</span>
+<span class="nc" id="L1608">                fatalError(error.exception());</span>
+<span class="nc bnc" id="L1609" title="All 4 branches missed.">            } else if (error == Errors.UNKNOWN_PRODUCER_ID || error == Errors.INVALID_PRODUCER_ID_MAPPING) {</span>
+<span class="nc" id="L1610">                abortableErrorIfPossible(error.exception());</span>
+            } else {
+<span class="nc" id="L1612">                fatalError(new KafkaException(&quot;Unhandled error in EndTxnResponse: &quot; + error.message()));</span>
+            }
+<span class="fc" id="L1614">        }</span>
+    }
+
+    private class AddOffsetsToTxnHandler extends TxnRequestHandler {
+        private final AddOffsetsToTxnRequest.Builder builder;
+        private final Map&lt;TopicPartition, OffsetAndMetadata&gt; offsets;
+        private final ConsumerGroupMetadata groupMetadata;
+
+        private AddOffsetsToTxnHandler(AddOffsetsToTxnRequest.Builder builder,
+                                       Map&lt;TopicPartition, OffsetAndMetadata&gt; offsets,
+<span class="fc" id="L1624">                                       ConsumerGroupMetadata groupMetadata) {</span>
+<span class="fc" id="L1625">            super(&quot;AddOffsetsToTxn&quot;);</span>
+<span class="fc" id="L1626">            this.builder = builder;</span>
+<span class="fc" id="L1627">            this.offsets = offsets;</span>
+<span class="fc" id="L1628">            this.groupMetadata = groupMetadata;</span>
+<span class="fc" id="L1629">        }</span>
+
+        @Override
+        AddOffsetsToTxnRequest.Builder requestBuilder() {
+<span class="fc" id="L1633">            return builder;</span>
+        }
+
+        @Override
+        Priority priority() {
+<span class="fc" id="L1638">            return Priority.ADD_PARTITIONS_OR_OFFSETS;</span>
+        }
+
+        @Override
+        public void handleResponse(AbstractResponse response) {
+<span class="fc" id="L1643">            AddOffsetsToTxnResponse addOffsetsToTxnResponse = (AddOffsetsToTxnResponse) response;</span>
+<span class="fc" id="L1644">            Errors error = Errors.forCode(addOffsetsToTxnResponse.data().errorCode());</span>
+
+<span class="fc bfc" id="L1646" title="All 2 branches covered.">            if (error == Errors.NONE) {</span>
+<span class="fc" id="L1647">                log.debug(&quot;Successfully added partition for consumer group {} to transaction&quot;, builder.data.groupId());</span>
+
+                // note the result is not completed until the TxnOffsetCommit returns
+<span class="fc" id="L1650">                pendingRequests.add(txnOffsetCommitHandler(result, offsets, groupMetadata));</span>
+
+<span class="fc" id="L1652">                transactionStarted = true;</span>
+<span class="pc bpc" id="L1653" title="2 of 4 branches missed.">            } else if (error == Errors.COORDINATOR_NOT_AVAILABLE || error == Errors.NOT_COORDINATOR) {</span>
+<span class="nc" id="L1654">                lookupCoordinator(FindCoordinatorRequest.CoordinatorType.TRANSACTION, transactionalId);</span>
+<span class="nc" id="L1655">                reenqueue();</span>
+<span class="pc bpc" id="L1656" title="2 of 4 branches missed.">            } else if (error == Errors.COORDINATOR_LOAD_IN_PROGRESS || error == Errors.CONCURRENT_TRANSACTIONS) {</span>
+<span class="nc" id="L1657">                reenqueue();</span>
+<span class="pc bpc" id="L1658" title="1 of 4 branches missed.">            } else if (error == Errors.UNKNOWN_PRODUCER_ID || error == Errors.INVALID_PRODUCER_ID_MAPPING) {</span>
+<span class="fc" id="L1659">                abortableErrorIfPossible(error.exception());</span>
+<span class="pc bpc" id="L1660" title="1 of 4 branches missed.">            } else if (error == Errors.INVALID_PRODUCER_EPOCH || error == Errors.PRODUCER_FENCED) {</span>
+                // We could still receive INVALID_PRODUCER_EPOCH from old versioned transaction coordinator,
+                // just treat it the same as PRODUCE_FENCED.
+<span class="fc" id="L1663">                fatalError(Errors.PRODUCER_FENCED.exception());</span>
+<span class="fc bfc" id="L1664" title="All 2 branches covered.">            } else if (error == Errors.TRANSACTIONAL_ID_AUTHORIZATION_FAILED) {</span>
+<span class="fc" id="L1665">                fatalError(error.exception());</span>
+<span class="fc bfc" id="L1666" title="All 2 branches covered.">            } else if (error == Errors.GROUP_AUTHORIZATION_FAILED) {</span>
+<span class="fc" id="L1667">                abortableError(GroupAuthorizationException.forGroupId(builder.data.groupId()));</span>
+            } else {
+<span class="fc" id="L1669">                fatalError(new KafkaException(&quot;Unexpected error in AddOffsetsToTxnResponse: &quot; + error.message()));</span>
+            }
+<span class="fc" id="L1671">        }</span>
+    }
+
+    private class TxnOffsetCommitHandler extends TxnRequestHandler {
+        private final TxnOffsetCommitRequest.Builder builder;
+
+        private TxnOffsetCommitHandler(TransactionalRequestResult result,
+<span class="fc" id="L1678">                                       TxnOffsetCommitRequest.Builder builder) {</span>
+<span class="fc" id="L1679">            super(result);</span>
+<span class="fc" id="L1680">            this.builder = builder;</span>
+<span class="fc" id="L1681">        }</span>
+
+        @Override
+        TxnOffsetCommitRequest.Builder requestBuilder() {
+<span class="fc" id="L1685">            return builder;</span>
+        }
+
+        @Override
+        Priority priority() {
+<span class="fc" id="L1690">            return Priority.ADD_PARTITIONS_OR_OFFSETS;</span>
+        }
+
+        @Override
+        FindCoordinatorRequest.CoordinatorType coordinatorType() {
+<span class="fc" id="L1695">            return FindCoordinatorRequest.CoordinatorType.GROUP;</span>
+        }
+
+        @Override
+        String coordinatorKey() {
+<span class="fc" id="L1700">            return builder.data.groupId();</span>
+        }
+
+        @Override
+        public void handleResponse(AbstractResponse response) {
+<span class="fc" id="L1705">            TxnOffsetCommitResponse txnOffsetCommitResponse = (TxnOffsetCommitResponse) response;</span>
+<span class="fc" id="L1706">            boolean coordinatorReloaded = false;</span>
+<span class="fc" id="L1707">            Map&lt;TopicPartition, Errors&gt; errors = txnOffsetCommitResponse.errors();</span>
+
+<span class="fc" id="L1709">            log.debug(&quot;Received TxnOffsetCommit response for consumer group {}: {}&quot;, builder.data.groupId(),</span>
+                    errors);
+
+<span class="fc bfc" id="L1712" title="All 2 branches covered.">            for (Map.Entry&lt;TopicPartition, Errors&gt; entry : errors.entrySet()) {</span>
+<span class="fc" id="L1713">                TopicPartition topicPartition = entry.getKey();</span>
+<span class="fc" id="L1714">                Errors error = entry.getValue();</span>
+<span class="fc bfc" id="L1715" title="All 2 branches covered.">                if (error == Errors.NONE) {</span>
+<span class="fc" id="L1716">                    pendingTxnOffsetCommits.remove(topicPartition);</span>
+<span class="pc bpc" id="L1717" title="3 of 6 branches missed.">                } else if (error == Errors.COORDINATOR_NOT_AVAILABLE</span>
+                        || error == Errors.NOT_COORDINATOR
+                        || error == Errors.REQUEST_TIMED_OUT) {
+<span class="nc bnc" id="L1720" title="All 2 branches missed.">                    if (!coordinatorReloaded) {</span>
+<span class="nc" id="L1721">                        coordinatorReloaded = true;</span>
+<span class="nc" id="L1722">                        lookupCoordinator(FindCoordinatorRequest.CoordinatorType.GROUP, builder.data.groupId());</span>
+                    }
+<span class="fc bfc" id="L1724" title="All 4 branches covered.">                } else if (error == Errors.UNKNOWN_TOPIC_OR_PARTITION</span>
+                        || error == Errors.COORDINATOR_LOAD_IN_PROGRESS) {
+                    // If the topic is unknown or the coordinator is loading, retry with the current coordinator
+<span class="fc" id="L1727">                    continue;</span>
+<span class="fc bfc" id="L1728" title="All 2 branches covered.">                } else if (error == Errors.GROUP_AUTHORIZATION_FAILED) {</span>
+<span class="fc" id="L1729">                    abortableError(GroupAuthorizationException.forGroupId(builder.data.groupId()));</span>
+<span class="fc" id="L1730">                    break;</span>
+<span class="fc bfc" id="L1731" title="All 2 branches covered.">                } else if (error == Errors.FENCED_INSTANCE_ID) {</span>
+<span class="fc" id="L1732">                    abortableError(error.exception());</span>
+<span class="fc" id="L1733">                    break;</span>
+<span class="fc bfc" id="L1734" title="All 4 branches covered.">                } else if (error == Errors.UNKNOWN_MEMBER_ID</span>
+                        || error == Errors.ILLEGAL_GENERATION) {
+<span class="fc" id="L1736">                    abortableError(new CommitFailedException(&quot;Transaction offset Commit failed &quot; +</span>
+<span class="fc" id="L1737">                        &quot;due to consumer group metadata mismatch: &quot; + error.exception().getMessage()));</span>
+<span class="fc" id="L1738">                    break;</span>
+<span class="pc bpc" id="L1739" title="1 of 2 branches missed.">                } else if (isFatalException(error)) {</span>
+<span class="fc" id="L1740">                    fatalError(error.exception());</span>
+<span class="fc" id="L1741">                    break;</span>
+                } else {
+<span class="nc" id="L1743">                    fatalError(new KafkaException(&quot;Unexpected error in TxnOffsetCommitResponse: &quot; + error.message()));</span>
+<span class="nc" id="L1744">                    break;</span>
+                }
+<span class="fc" id="L1746">            }</span>
+
+<span class="fc bfc" id="L1748" title="All 2 branches covered.">            if (result.isCompleted()) {</span>
+<span class="fc" id="L1749">                pendingTxnOffsetCommits.clear();</span>
+<span class="fc bfc" id="L1750" title="All 2 branches covered.">            } else if (pendingTxnOffsetCommits.isEmpty()) {</span>
+<span class="fc" id="L1751">                result.done();</span>
+            } else {
+                // Retry the commits which failed with a retriable error
+<span class="fc" id="L1754">                reenqueue();</span>
+            }
+<span class="fc" id="L1756">        }</span>
+    }
+
+    private boolean isFatalException(Errors error) {
+<span class="pc bpc" id="L1760" title="1 of 8 branches missed.">        return error == Errors.TRANSACTIONAL_ID_AUTHORIZATION_FAILED</span>
+                   || error == Errors.INVALID_PRODUCER_EPOCH
+                   || error == Errors.PRODUCER_FENCED
+                   || error == Errors.UNSUPPORTED_FOR_MESSAGE_FORMAT;
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

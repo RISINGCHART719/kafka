@@ -1,0 +1,496 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>CreateDelegationTokenResponseData.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common.message</a> &gt; <span class="el_source">CreateDelegationTokenResponseData.java</span></div><h1>CreateDelegationTokenResponseData.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+// THIS CODE IS AUTOMATICALLY GENERATED.  DO NOT EDIT.
+
+package org.apache.kafka.common.message;
+
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import org.apache.kafka.common.errors.UnsupportedVersionException;
+import org.apache.kafka.common.protocol.ApiMessage;
+import org.apache.kafka.common.protocol.MessageSizeAccumulator;
+import org.apache.kafka.common.protocol.MessageUtil;
+import org.apache.kafka.common.protocol.ObjectSerializationCache;
+import org.apache.kafka.common.protocol.Readable;
+import org.apache.kafka.common.protocol.Writable;
+import org.apache.kafka.common.protocol.types.Field;
+import org.apache.kafka.common.protocol.types.RawTaggedField;
+import org.apache.kafka.common.protocol.types.RawTaggedFieldWriter;
+import org.apache.kafka.common.protocol.types.Schema;
+import org.apache.kafka.common.protocol.types.Type;
+import org.apache.kafka.common.utils.ByteUtils;
+import org.apache.kafka.common.utils.Bytes;
+
+import static org.apache.kafka.common.protocol.types.Field.TaggedFieldsSection;
+
+
+public class CreateDelegationTokenResponseData implements ApiMessage {
+    short errorCode;
+    String principalType;
+    String principalName;
+    long issueTimestampMs;
+    long expiryTimestampMs;
+    long maxTimestampMs;
+    String tokenId;
+    byte[] hmac;
+    int throttleTimeMs;
+    private List&lt;RawTaggedField&gt; _unknownTaggedFields;
+    
+<span class="fc" id="L56">    public static final Schema SCHEMA_0 =</span>
+        new Schema(
+            new Field(&quot;error_code&quot;, Type.INT16, &quot;The top-level error, or zero if there was no error.&quot;),
+            new Field(&quot;principal_type&quot;, Type.STRING, &quot;The principal type of the token owner.&quot;),
+            new Field(&quot;principal_name&quot;, Type.STRING, &quot;The name of the token owner.&quot;),
+            new Field(&quot;issue_timestamp_ms&quot;, Type.INT64, &quot;When this token was generated.&quot;),
+            new Field(&quot;expiry_timestamp_ms&quot;, Type.INT64, &quot;When this token expires.&quot;),
+            new Field(&quot;max_timestamp_ms&quot;, Type.INT64, &quot;The maximum lifetime of this token.&quot;),
+            new Field(&quot;token_id&quot;, Type.STRING, &quot;The token UUID.&quot;),
+            new Field(&quot;hmac&quot;, Type.BYTES, &quot;HMAC of the delegation token.&quot;),
+            new Field(&quot;throttle_time_ms&quot;, Type.INT32, &quot;The duration in milliseconds for which the request was throttled due to a quota violation, or zero if the request did not violate any quota.&quot;)
+        );
+    
+<span class="fc" id="L69">    public static final Schema SCHEMA_1 = SCHEMA_0;</span>
+    
+<span class="fc" id="L71">    public static final Schema SCHEMA_2 =</span>
+        new Schema(
+            new Field(&quot;error_code&quot;, Type.INT16, &quot;The top-level error, or zero if there was no error.&quot;),
+            new Field(&quot;principal_type&quot;, Type.COMPACT_STRING, &quot;The principal type of the token owner.&quot;),
+            new Field(&quot;principal_name&quot;, Type.COMPACT_STRING, &quot;The name of the token owner.&quot;),
+            new Field(&quot;issue_timestamp_ms&quot;, Type.INT64, &quot;When this token was generated.&quot;),
+            new Field(&quot;expiry_timestamp_ms&quot;, Type.INT64, &quot;When this token expires.&quot;),
+            new Field(&quot;max_timestamp_ms&quot;, Type.INT64, &quot;The maximum lifetime of this token.&quot;),
+            new Field(&quot;token_id&quot;, Type.COMPACT_STRING, &quot;The token UUID.&quot;),
+            new Field(&quot;hmac&quot;, Type.COMPACT_BYTES, &quot;HMAC of the delegation token.&quot;),
+            new Field(&quot;throttle_time_ms&quot;, Type.INT32, &quot;The duration in milliseconds for which the request was throttled due to a quota violation, or zero if the request did not violate any quota.&quot;),
+<span class="fc" id="L82">            TaggedFieldsSection.of(</span>
+            )
+        );
+    
+<span class="fc" id="L86">    public static final Schema[] SCHEMAS = new Schema[] {</span>
+        SCHEMA_0,
+        SCHEMA_1,
+        SCHEMA_2
+    };
+    
+    public static final short LOWEST_SUPPORTED_VERSION = 0;
+    public static final short HIGHEST_SUPPORTED_VERSION = 2;
+    
+<span class="fc" id="L95">    public CreateDelegationTokenResponseData(Readable _readable, short _version) {</span>
+<span class="fc" id="L96">        read(_readable, _version);</span>
+<span class="fc" id="L97">    }</span>
+    
+<span class="fc" id="L99">    public CreateDelegationTokenResponseData() {</span>
+<span class="fc" id="L100">        this.errorCode = (short) 0;</span>
+<span class="fc" id="L101">        this.principalType = &quot;&quot;;</span>
+<span class="fc" id="L102">        this.principalName = &quot;&quot;;</span>
+<span class="fc" id="L103">        this.issueTimestampMs = 0L;</span>
+<span class="fc" id="L104">        this.expiryTimestampMs = 0L;</span>
+<span class="fc" id="L105">        this.maxTimestampMs = 0L;</span>
+<span class="fc" id="L106">        this.tokenId = &quot;&quot;;</span>
+<span class="fc" id="L107">        this.hmac = Bytes.EMPTY;</span>
+<span class="fc" id="L108">        this.throttleTimeMs = 0;</span>
+<span class="fc" id="L109">    }</span>
+    
+    @Override
+    public short apiKey() {
+<span class="nc" id="L113">        return 38;</span>
+    }
+    
+    @Override
+    public short lowestSupportedVersion() {
+<span class="nc" id="L118">        return 0;</span>
+    }
+    
+    @Override
+    public short highestSupportedVersion() {
+<span class="fc" id="L123">        return 2;</span>
+    }
+    
+    @Override
+    public void read(Readable _readable, short _version) {
+<span class="fc" id="L128">        this.errorCode = _readable.readShort();</span>
+        {
+            int length;
+<span class="fc bfc" id="L131" title="All 2 branches covered.">            if (_version &gt;= 2) {</span>
+<span class="fc" id="L132">                length = _readable.readUnsignedVarint() - 1;</span>
+            } else {
+<span class="fc" id="L134">                length = _readable.readShort();</span>
+            }
+<span class="pc bpc" id="L136" title="1 of 2 branches missed.">            if (length &lt; 0) {</span>
+<span class="nc" id="L137">                throw new RuntimeException(&quot;non-nullable field principalType was serialized as null&quot;);</span>
+<span class="pc bpc" id="L138" title="1 of 2 branches missed.">            } else if (length &gt; 0x7fff) {</span>
+<span class="nc" id="L139">                throw new RuntimeException(&quot;string field principalType had invalid length &quot; + length);</span>
+            } else {
+<span class="fc" id="L141">                this.principalType = _readable.readString(length);</span>
+            }
+        }
+        {
+            int length;
+<span class="fc bfc" id="L146" title="All 2 branches covered.">            if (_version &gt;= 2) {</span>
+<span class="fc" id="L147">                length = _readable.readUnsignedVarint() - 1;</span>
+            } else {
+<span class="fc" id="L149">                length = _readable.readShort();</span>
+            }
+<span class="pc bpc" id="L151" title="1 of 2 branches missed.">            if (length &lt; 0) {</span>
+<span class="nc" id="L152">                throw new RuntimeException(&quot;non-nullable field principalName was serialized as null&quot;);</span>
+<span class="pc bpc" id="L153" title="1 of 2 branches missed.">            } else if (length &gt; 0x7fff) {</span>
+<span class="nc" id="L154">                throw new RuntimeException(&quot;string field principalName had invalid length &quot; + length);</span>
+            } else {
+<span class="fc" id="L156">                this.principalName = _readable.readString(length);</span>
+            }
+        }
+<span class="fc" id="L159">        this.issueTimestampMs = _readable.readLong();</span>
+<span class="fc" id="L160">        this.expiryTimestampMs = _readable.readLong();</span>
+<span class="fc" id="L161">        this.maxTimestampMs = _readable.readLong();</span>
+        {
+            int length;
+<span class="fc bfc" id="L164" title="All 2 branches covered.">            if (_version &gt;= 2) {</span>
+<span class="fc" id="L165">                length = _readable.readUnsignedVarint() - 1;</span>
+            } else {
+<span class="fc" id="L167">                length = _readable.readShort();</span>
+            }
+<span class="pc bpc" id="L169" title="1 of 2 branches missed.">            if (length &lt; 0) {</span>
+<span class="nc" id="L170">                throw new RuntimeException(&quot;non-nullable field tokenId was serialized as null&quot;);</span>
+<span class="pc bpc" id="L171" title="1 of 2 branches missed.">            } else if (length &gt; 0x7fff) {</span>
+<span class="nc" id="L172">                throw new RuntimeException(&quot;string field tokenId had invalid length &quot; + length);</span>
+            } else {
+<span class="fc" id="L174">                this.tokenId = _readable.readString(length);</span>
+            }
+        }
+        {
+            int length;
+<span class="fc bfc" id="L179" title="All 2 branches covered.">            if (_version &gt;= 2) {</span>
+<span class="fc" id="L180">                length = _readable.readUnsignedVarint() - 1;</span>
+            } else {
+<span class="fc" id="L182">                length = _readable.readInt();</span>
+            }
+<span class="pc bpc" id="L184" title="1 of 2 branches missed.">            if (length &lt; 0) {</span>
+<span class="nc" id="L185">                throw new RuntimeException(&quot;non-nullable field hmac was serialized as null&quot;);</span>
+            } else {
+<span class="fc" id="L187">                byte[] newBytes = new byte[length];</span>
+<span class="fc" id="L188">                _readable.readArray(newBytes);</span>
+<span class="fc" id="L189">                this.hmac = newBytes;</span>
+            }
+        }
+<span class="fc" id="L192">        this.throttleTimeMs = _readable.readInt();</span>
+<span class="fc" id="L193">        this._unknownTaggedFields = null;</span>
+<span class="fc bfc" id="L194" title="All 2 branches covered.">        if (_version &gt;= 2) {</span>
+<span class="fc" id="L195">            int _numTaggedFields = _readable.readUnsignedVarint();</span>
+<span class="pc bpc" id="L196" title="1 of 2 branches missed.">            for (int _i = 0; _i &lt; _numTaggedFields; _i++) {</span>
+<span class="nc" id="L197">                int _tag = _readable.readUnsignedVarint();</span>
+<span class="nc" id="L198">                int _size = _readable.readUnsignedVarint();</span>
+<span class="nc" id="L199">                switch (_tag) {</span>
+                    default:
+<span class="nc" id="L201">                        this._unknownTaggedFields = _readable.readUnknownTaggedField(this._unknownTaggedFields, _tag, _size);</span>
+                        break;
+                }
+            }
+        }
+<span class="fc" id="L206">    }</span>
+    
+    @Override
+    public void write(Writable _writable, ObjectSerializationCache _cache, short _version) {
+<span class="fc" id="L210">        doWrite(_writable, _cache, _version);</span>
+<span class="fc" id="L211">    }</span>
+    
+    public void doWrite(Writable _writable, ObjectSerializationCache _cache, short _version) {
+<span class="fc" id="L214">        int _numTaggedFields = 0;</span>
+<span class="fc" id="L215">        _writable.writeShort(errorCode);</span>
+        {
+<span class="fc" id="L217">            byte[] _stringBytes = _cache.getSerializedValue(principalType);</span>
+<span class="fc bfc" id="L218" title="All 2 branches covered.">            if (_version &gt;= 2) {</span>
+<span class="fc" id="L219">                _writable.writeUnsignedVarint(_stringBytes.length + 1);</span>
+            } else {
+<span class="fc" id="L221">                _writable.writeShort((short) _stringBytes.length);</span>
+            }
+<span class="fc" id="L223">            _writable.writeByteArray(_stringBytes);</span>
+        }
+        {
+<span class="fc" id="L226">            byte[] _stringBytes = _cache.getSerializedValue(principalName);</span>
+<span class="fc bfc" id="L227" title="All 2 branches covered.">            if (_version &gt;= 2) {</span>
+<span class="fc" id="L228">                _writable.writeUnsignedVarint(_stringBytes.length + 1);</span>
+            } else {
+<span class="fc" id="L230">                _writable.writeShort((short) _stringBytes.length);</span>
+            }
+<span class="fc" id="L232">            _writable.writeByteArray(_stringBytes);</span>
+        }
+<span class="fc" id="L234">        _writable.writeLong(issueTimestampMs);</span>
+<span class="fc" id="L235">        _writable.writeLong(expiryTimestampMs);</span>
+<span class="fc" id="L236">        _writable.writeLong(maxTimestampMs);</span>
+        {
+<span class="fc" id="L238">            byte[] _stringBytes = _cache.getSerializedValue(tokenId);</span>
+<span class="fc bfc" id="L239" title="All 2 branches covered.">            if (_version &gt;= 2) {</span>
+<span class="fc" id="L240">                _writable.writeUnsignedVarint(_stringBytes.length + 1);</span>
+            } else {
+<span class="fc" id="L242">                _writable.writeShort((short) _stringBytes.length);</span>
+            }
+<span class="fc" id="L244">            _writable.writeByteArray(_stringBytes);</span>
+        }
+<span class="fc bfc" id="L246" title="All 2 branches covered.">        if (_version &gt;= 2) {</span>
+<span class="fc" id="L247">            _writable.writeUnsignedVarint(hmac.length + 1);</span>
+        } else {
+<span class="fc" id="L249">            _writable.writeInt(hmac.length);</span>
+        }
+<span class="fc" id="L251">        _writable.writeByteArray(hmac);</span>
+<span class="fc" id="L252">        _writable.writeInt(throttleTimeMs);</span>
+<span class="fc" id="L253">        RawTaggedFieldWriter _rawWriter = RawTaggedFieldWriter.forFields(_unknownTaggedFields);</span>
+<span class="fc" id="L254">        _numTaggedFields += _rawWriter.numFields();</span>
+<span class="fc bfc" id="L255" title="All 2 branches covered.">        if (_version &gt;= 2) {</span>
+<span class="fc" id="L256">            _writable.writeUnsignedVarint(_numTaggedFields);</span>
+<span class="fc" id="L257">            _rawWriter.writeRawTags(_writable, Integer.MAX_VALUE);</span>
+        } else {
+<span class="pc bpc" id="L259" title="1 of 2 branches missed.">            if (_numTaggedFields &gt; 0) {</span>
+<span class="nc" id="L260">                throw new UnsupportedVersionException(&quot;Tagged fields were set, but version &quot; + _version + &quot; of this message does not support them.&quot;);</span>
+            }
+        }
+<span class="fc" id="L263">    }</span>
+    
+    @Override
+    public void addSize(MessageSizeAccumulator _size, ObjectSerializationCache _cache, short _version) {
+<span class="fc" id="L267">        int _numTaggedFields = 0;</span>
+<span class="fc" id="L268">        _size.addBytes(2);</span>
+        {
+<span class="fc" id="L270">            byte[] _stringBytes = principalType.getBytes(StandardCharsets.UTF_8);</span>
+<span class="pc bpc" id="L271" title="1 of 2 branches missed.">            if (_stringBytes.length &gt; 0x7fff) {</span>
+<span class="nc" id="L272">                throw new RuntimeException(&quot;'principalType' field is too long to be serialized&quot;);</span>
+            }
+<span class="fc" id="L274">            _cache.cacheSerializedValue(principalType, _stringBytes);</span>
+<span class="fc bfc" id="L275" title="All 2 branches covered.">            if (_version &gt;= 2) {</span>
+<span class="fc" id="L276">                _size.addBytes(_stringBytes.length + ByteUtils.sizeOfUnsignedVarint(_stringBytes.length + 1));</span>
+            } else {
+<span class="fc" id="L278">                _size.addBytes(_stringBytes.length + 2);</span>
+            }
+        }
+        {
+<span class="fc" id="L282">            byte[] _stringBytes = principalName.getBytes(StandardCharsets.UTF_8);</span>
+<span class="pc bpc" id="L283" title="1 of 2 branches missed.">            if (_stringBytes.length &gt; 0x7fff) {</span>
+<span class="nc" id="L284">                throw new RuntimeException(&quot;'principalName' field is too long to be serialized&quot;);</span>
+            }
+<span class="fc" id="L286">            _cache.cacheSerializedValue(principalName, _stringBytes);</span>
+<span class="fc bfc" id="L287" title="All 2 branches covered.">            if (_version &gt;= 2) {</span>
+<span class="fc" id="L288">                _size.addBytes(_stringBytes.length + ByteUtils.sizeOfUnsignedVarint(_stringBytes.length + 1));</span>
+            } else {
+<span class="fc" id="L290">                _size.addBytes(_stringBytes.length + 2);</span>
+            }
+        }
+<span class="fc" id="L293">        _size.addBytes(8);</span>
+<span class="fc" id="L294">        _size.addBytes(8);</span>
+<span class="fc" id="L295">        _size.addBytes(8);</span>
+        {
+<span class="fc" id="L297">            byte[] _stringBytes = tokenId.getBytes(StandardCharsets.UTF_8);</span>
+<span class="pc bpc" id="L298" title="1 of 2 branches missed.">            if (_stringBytes.length &gt; 0x7fff) {</span>
+<span class="nc" id="L299">                throw new RuntimeException(&quot;'tokenId' field is too long to be serialized&quot;);</span>
+            }
+<span class="fc" id="L301">            _cache.cacheSerializedValue(tokenId, _stringBytes);</span>
+<span class="fc bfc" id="L302" title="All 2 branches covered.">            if (_version &gt;= 2) {</span>
+<span class="fc" id="L303">                _size.addBytes(_stringBytes.length + ByteUtils.sizeOfUnsignedVarint(_stringBytes.length + 1));</span>
+            } else {
+<span class="fc" id="L305">                _size.addBytes(_stringBytes.length + 2);</span>
+            }
+        }
+        {
+<span class="fc" id="L309">            _size.addBytes(hmac.length);</span>
+<span class="fc bfc" id="L310" title="All 2 branches covered.">            if (_version &gt;= 2) {</span>
+<span class="fc" id="L311">                _size.addBytes(ByteUtils.sizeOfUnsignedVarint(hmac.length + 1));</span>
+            } else {
+<span class="fc" id="L313">                _size.addBytes(4);</span>
+            }
+        }
+<span class="fc" id="L316">        _size.addBytes(4);</span>
+<span class="pc bpc" id="L317" title="1 of 2 branches missed.">        if (_unknownTaggedFields != null) {</span>
+<span class="nc" id="L318">            _numTaggedFields += _unknownTaggedFields.size();</span>
+<span class="nc bnc" id="L319" title="All 2 branches missed.">            for (RawTaggedField _field : _unknownTaggedFields) {</span>
+<span class="nc" id="L320">                _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_field.tag()));</span>
+<span class="nc" id="L321">                _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_field.size()));</span>
+<span class="nc" id="L322">                _size.addBytes(_field.size());</span>
+<span class="nc" id="L323">            }</span>
+        }
+<span class="fc bfc" id="L325" title="All 2 branches covered.">        if (_version &gt;= 2) {</span>
+<span class="fc" id="L326">            _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_numTaggedFields));</span>
+        } else {
+<span class="pc bpc" id="L328" title="1 of 2 branches missed.">            if (_numTaggedFields &gt; 0) {</span>
+<span class="nc" id="L329">                throw new UnsupportedVersionException(&quot;Tagged fields were set, but version &quot; + _version + &quot; of this message does not support them.&quot;);</span>
+            }
+        }
+<span class="fc" id="L332">    }</span>
+    
+    @Override
+    public boolean equals(Object obj) {
+<span class="nc bnc" id="L336" title="All 2 branches missed.">        if (!(obj instanceof CreateDelegationTokenResponseData)) return false;</span>
+<span class="nc" id="L337">        CreateDelegationTokenResponseData other = (CreateDelegationTokenResponseData) obj;</span>
+<span class="nc bnc" id="L338" title="All 2 branches missed.">        if (errorCode != other.errorCode) return false;</span>
+<span class="nc bnc" id="L339" title="All 2 branches missed.">        if (this.principalType == null) {</span>
+<span class="nc bnc" id="L340" title="All 2 branches missed.">            if (other.principalType != null) return false;</span>
+        } else {
+<span class="nc bnc" id="L342" title="All 2 branches missed.">            if (!this.principalType.equals(other.principalType)) return false;</span>
+        }
+<span class="nc bnc" id="L344" title="All 2 branches missed.">        if (this.principalName == null) {</span>
+<span class="nc bnc" id="L345" title="All 2 branches missed.">            if (other.principalName != null) return false;</span>
+        } else {
+<span class="nc bnc" id="L347" title="All 2 branches missed.">            if (!this.principalName.equals(other.principalName)) return false;</span>
+        }
+<span class="nc bnc" id="L349" title="All 2 branches missed.">        if (issueTimestampMs != other.issueTimestampMs) return false;</span>
+<span class="nc bnc" id="L350" title="All 2 branches missed.">        if (expiryTimestampMs != other.expiryTimestampMs) return false;</span>
+<span class="nc bnc" id="L351" title="All 2 branches missed.">        if (maxTimestampMs != other.maxTimestampMs) return false;</span>
+<span class="nc bnc" id="L352" title="All 2 branches missed.">        if (this.tokenId == null) {</span>
+<span class="nc bnc" id="L353" title="All 2 branches missed.">            if (other.tokenId != null) return false;</span>
+        } else {
+<span class="nc bnc" id="L355" title="All 2 branches missed.">            if (!this.tokenId.equals(other.tokenId)) return false;</span>
+        }
+<span class="nc bnc" id="L357" title="All 2 branches missed.">        if (!Arrays.equals(this.hmac, other.hmac)) return false;</span>
+<span class="nc bnc" id="L358" title="All 2 branches missed.">        if (throttleTimeMs != other.throttleTimeMs) return false;</span>
+<span class="nc" id="L359">        return MessageUtil.compareRawTaggedFields(_unknownTaggedFields, other._unknownTaggedFields);</span>
+    }
+    
+    @Override
+    public int hashCode() {
+<span class="nc" id="L364">        int hashCode = 0;</span>
+<span class="nc" id="L365">        hashCode = 31 * hashCode + errorCode;</span>
+<span class="nc bnc" id="L366" title="All 2 branches missed.">        hashCode = 31 * hashCode + (principalType == null ? 0 : principalType.hashCode());</span>
+<span class="nc bnc" id="L367" title="All 2 branches missed.">        hashCode = 31 * hashCode + (principalName == null ? 0 : principalName.hashCode());</span>
+<span class="nc" id="L368">        hashCode = 31 * hashCode + ((int) (issueTimestampMs &gt;&gt; 32) ^ (int) issueTimestampMs);</span>
+<span class="nc" id="L369">        hashCode = 31 * hashCode + ((int) (expiryTimestampMs &gt;&gt; 32) ^ (int) expiryTimestampMs);</span>
+<span class="nc" id="L370">        hashCode = 31 * hashCode + ((int) (maxTimestampMs &gt;&gt; 32) ^ (int) maxTimestampMs);</span>
+<span class="nc bnc" id="L371" title="All 2 branches missed.">        hashCode = 31 * hashCode + (tokenId == null ? 0 : tokenId.hashCode());</span>
+<span class="nc" id="L372">        hashCode = 31 * hashCode + Arrays.hashCode(hmac);</span>
+<span class="nc" id="L373">        hashCode = 31 * hashCode + throttleTimeMs;</span>
+<span class="nc" id="L374">        return hashCode;</span>
+    }
+    
+    @Override
+    public CreateDelegationTokenResponseData duplicate() {
+<span class="nc" id="L379">        CreateDelegationTokenResponseData _duplicate = new CreateDelegationTokenResponseData();</span>
+<span class="nc" id="L380">        _duplicate.errorCode = errorCode;</span>
+<span class="nc" id="L381">        _duplicate.principalType = principalType;</span>
+<span class="nc" id="L382">        _duplicate.principalName = principalName;</span>
+<span class="nc" id="L383">        _duplicate.issueTimestampMs = issueTimestampMs;</span>
+<span class="nc" id="L384">        _duplicate.expiryTimestampMs = expiryTimestampMs;</span>
+<span class="nc" id="L385">        _duplicate.maxTimestampMs = maxTimestampMs;</span>
+<span class="nc" id="L386">        _duplicate.tokenId = tokenId;</span>
+<span class="nc" id="L387">        _duplicate.hmac = MessageUtil.duplicate(hmac);</span>
+<span class="nc" id="L388">        _duplicate.throttleTimeMs = throttleTimeMs;</span>
+<span class="nc" id="L389">        return _duplicate;</span>
+    }
+    
+    @Override
+    public String toString() {
+<span class="fc" id="L394">        return &quot;CreateDelegationTokenResponseData(&quot;</span>
+            + &quot;errorCode=&quot; + errorCode
+<span class="pc bpc" id="L396" title="1 of 2 branches missed.">            + &quot;, principalType=&quot; + ((principalType == null) ? &quot;null&quot; : &quot;'&quot; + principalType.toString() + &quot;'&quot;)</span>
+<span class="pc bpc" id="L397" title="1 of 2 branches missed.">            + &quot;, principalName=&quot; + ((principalName == null) ? &quot;null&quot; : &quot;'&quot; + principalName.toString() + &quot;'&quot;)</span>
+            + &quot;, issueTimestampMs=&quot; + issueTimestampMs
+            + &quot;, expiryTimestampMs=&quot; + expiryTimestampMs
+            + &quot;, maxTimestampMs=&quot; + maxTimestampMs
+<span class="pc bpc" id="L401" title="1 of 2 branches missed.">            + &quot;, tokenId=&quot; + ((tokenId == null) ? &quot;null&quot; : &quot;'&quot; + tokenId.toString() + &quot;'&quot;)</span>
+<span class="fc" id="L402">            + &quot;, hmac=&quot; + Arrays.toString(hmac)</span>
+            + &quot;, throttleTimeMs=&quot; + throttleTimeMs
+            + &quot;)&quot;;
+    }
+    
+    public short errorCode() {
+<span class="fc" id="L408">        return this.errorCode;</span>
+    }
+    
+    public String principalType() {
+<span class="nc" id="L412">        return this.principalType;</span>
+    }
+    
+    public String principalName() {
+<span class="nc" id="L416">        return this.principalName;</span>
+    }
+    
+    public long issueTimestampMs() {
+<span class="nc" id="L420">        return this.issueTimestampMs;</span>
+    }
+    
+    public long expiryTimestampMs() {
+<span class="nc" id="L424">        return this.expiryTimestampMs;</span>
+    }
+    
+    public long maxTimestampMs() {
+<span class="nc" id="L428">        return this.maxTimestampMs;</span>
+    }
+    
+    public String tokenId() {
+<span class="nc" id="L432">        return this.tokenId;</span>
+    }
+    
+    public byte[] hmac() {
+<span class="nc" id="L436">        return this.hmac;</span>
+    }
+    
+    public int throttleTimeMs() {
+<span class="nc" id="L440">        return this.throttleTimeMs;</span>
+    }
+    
+    @Override
+    public List&lt;RawTaggedField&gt; unknownTaggedFields() {
+<span class="nc bnc" id="L445" title="All 2 branches missed.">        if (_unknownTaggedFields == null) {</span>
+<span class="nc" id="L446">            _unknownTaggedFields = new ArrayList&lt;&gt;(0);</span>
+        }
+<span class="nc" id="L448">        return _unknownTaggedFields;</span>
+    }
+    
+    public CreateDelegationTokenResponseData setErrorCode(short v) {
+<span class="fc" id="L452">        this.errorCode = v;</span>
+<span class="fc" id="L453">        return this;</span>
+    }
+    
+    public CreateDelegationTokenResponseData setPrincipalType(String v) {
+<span class="fc" id="L457">        this.principalType = v;</span>
+<span class="fc" id="L458">        return this;</span>
+    }
+    
+    public CreateDelegationTokenResponseData setPrincipalName(String v) {
+<span class="fc" id="L462">        this.principalName = v;</span>
+<span class="fc" id="L463">        return this;</span>
+    }
+    
+    public CreateDelegationTokenResponseData setIssueTimestampMs(long v) {
+<span class="fc" id="L467">        this.issueTimestampMs = v;</span>
+<span class="fc" id="L468">        return this;</span>
+    }
+    
+    public CreateDelegationTokenResponseData setExpiryTimestampMs(long v) {
+<span class="fc" id="L472">        this.expiryTimestampMs = v;</span>
+<span class="fc" id="L473">        return this;</span>
+    }
+    
+    public CreateDelegationTokenResponseData setMaxTimestampMs(long v) {
+<span class="fc" id="L477">        this.maxTimestampMs = v;</span>
+<span class="fc" id="L478">        return this;</span>
+    }
+    
+    public CreateDelegationTokenResponseData setTokenId(String v) {
+<span class="fc" id="L482">        this.tokenId = v;</span>
+<span class="fc" id="L483">        return this;</span>
+    }
+    
+    public CreateDelegationTokenResponseData setHmac(byte[] v) {
+<span class="fc" id="L487">        this.hmac = v;</span>
+<span class="fc" id="L488">        return this;</span>
+    }
+    
+    public CreateDelegationTokenResponseData setThrottleTimeMs(int v) {
+<span class="fc" id="L492">        this.throttleTimeMs = v;</span>
+<span class="fc" id="L493">        return this;</span>
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

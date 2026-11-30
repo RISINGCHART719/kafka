@@ -1,0 +1,127 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>RequestHeader.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common.requests</a> &gt; <span class="el_source">RequestHeader.java</span></div><h1>RequestHeader.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.common.requests;
+
+import org.apache.kafka.common.errors.InvalidRequestException;
+import org.apache.kafka.common.errors.UnsupportedVersionException;
+import org.apache.kafka.common.message.RequestHeaderData;
+import org.apache.kafka.common.protocol.ApiKeys;
+import org.apache.kafka.common.protocol.ByteBufferAccessor;
+import org.apache.kafka.common.protocol.ObjectSerializationCache;
+
+import java.nio.ByteBuffer;
+
+/**
+ * The header for a request in the Kafka protocol
+ */
+public class RequestHeader implements AbstractRequestResponse {
+    private final RequestHeaderData data;
+    private final short headerVersion;
+
+    public RequestHeader(ApiKeys requestApiKey, short requestVersion, String clientId, int correlationId) {
+<span class="fc" id="L36">        this(new RequestHeaderData().</span>
+<span class="fc" id="L37">                setRequestApiKey(requestApiKey.id).</span>
+<span class="fc" id="L38">                setRequestApiVersion(requestVersion).</span>
+<span class="fc" id="L39">                setClientId(clientId).</span>
+<span class="fc" id="L40">                setCorrelationId(correlationId),</span>
+<span class="fc" id="L41">            requestApiKey.requestHeaderVersion(requestVersion));</span>
+<span class="fc" id="L42">    }</span>
+
+<span class="fc" id="L44">    public RequestHeader(RequestHeaderData data, short headerVersion) {</span>
+<span class="fc" id="L45">        this.data = data;</span>
+<span class="fc" id="L46">        this.headerVersion = headerVersion;</span>
+<span class="fc" id="L47">    }</span>
+
+    public ApiKeys apiKey() {
+<span class="fc" id="L50">        return ApiKeys.forId(data.requestApiKey());</span>
+    }
+
+    public short apiVersion() {
+<span class="fc" id="L54">        return data.requestApiVersion();</span>
+    }
+
+    public short headerVersion() {
+<span class="fc" id="L58">        return headerVersion;</span>
+    }
+
+    public String clientId() {
+<span class="fc" id="L62">        return data.clientId();</span>
+    }
+
+    public int correlationId() {
+<span class="fc" id="L66">        return data.correlationId();</span>
+    }
+
+    public RequestHeaderData data() {
+<span class="fc" id="L70">        return data;</span>
+    }
+
+    public void write(ByteBuffer buffer, ObjectSerializationCache serializationCache) {
+<span class="fc" id="L74">        data.write(new ByteBufferAccessor(buffer), serializationCache, headerVersion);</span>
+<span class="fc" id="L75">    }</span>
+
+    public int size(ObjectSerializationCache serializationCache) {
+<span class="fc" id="L78">        return data.size(serializationCache, headerVersion);</span>
+    }
+
+    public ResponseHeader toResponseHeader() {
+<span class="fc" id="L82">        return new ResponseHeader(data.correlationId(), apiKey().responseHeaderVersion(apiVersion()));</span>
+    }
+
+    public static RequestHeader parse(ByteBuffer buffer) {
+<span class="fc" id="L86">        short apiKey = -1;</span>
+        try {
+            // We derive the header version from the request api version, so we read that first.
+            // The request api version is part of `RequestHeaderData`, so we reset the buffer position after the read.
+<span class="fc" id="L90">            int position = buffer.position();</span>
+<span class="fc" id="L91">            apiKey = buffer.getShort();</span>
+<span class="fc" id="L92">            short apiVersion = buffer.getShort();</span>
+<span class="fc" id="L93">            short headerVersion = ApiKeys.forId(apiKey).requestHeaderVersion(apiVersion);</span>
+<span class="fc" id="L94">            buffer.position(position);</span>
+<span class="fc" id="L95">            return new RequestHeader(new RequestHeaderData(</span>
+                new ByteBufferAccessor(buffer), headerVersion), headerVersion);
+<span class="nc" id="L97">        } catch (UnsupportedVersionException e) {</span>
+<span class="nc" id="L98">            throw new InvalidRequestException(&quot;Unknown API key &quot; + apiKey, e);</span>
+<span class="fc" id="L99">        } catch (Throwable ex) {</span>
+<span class="fc" id="L100">            throw new InvalidRequestException(&quot;Error parsing request header. Our best guess of the apiKey is: &quot; +</span>
+                    apiKey, ex);
+        }
+    }
+
+    @Override
+    public String toString() {
+<span class="fc" id="L107">        return &quot;RequestHeader(apiKey=&quot; + apiKey() +</span>
+<span class="fc" id="L108">                &quot;, apiVersion=&quot; + apiVersion() +</span>
+<span class="fc" id="L109">                &quot;, clientId=&quot; + clientId() +</span>
+<span class="fc" id="L110">                &quot;, correlationId=&quot; + correlationId() +</span>
+                &quot;)&quot;;
+    }
+
+    @Override
+    public boolean equals(Object o) {
+<span class="pc bpc" id="L116" title="1 of 2 branches missed.">        if (this == o) return true;</span>
+<span class="pc bpc" id="L117" title="2 of 4 branches missed.">        if (o == null || getClass() != o.getClass()) return false;</span>
+<span class="fc" id="L118">        RequestHeader that = (RequestHeader) o;</span>
+<span class="fc" id="L119">        return this.data.equals(that.data);</span>
+    }
+
+    @Override
+    public int hashCode() {
+<span class="nc" id="L124">        return this.data.hashCode();</span>
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

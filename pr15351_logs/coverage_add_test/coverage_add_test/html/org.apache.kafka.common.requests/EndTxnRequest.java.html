@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>EndTxnRequest.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common.requests</a> &gt; <span class="el_source">EndTxnRequest.java</span></div><h1>EndTxnRequest.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.common.requests;
+
+import org.apache.kafka.common.message.EndTxnRequestData;
+import org.apache.kafka.common.message.EndTxnResponseData;
+import org.apache.kafka.common.protocol.ApiKeys;
+import org.apache.kafka.common.protocol.ByteBufferAccessor;
+import org.apache.kafka.common.protocol.Errors;
+
+import java.nio.ByteBuffer;
+
+public class EndTxnRequest extends AbstractRequest {
+
+    private final EndTxnRequestData data;
+
+    public static class Builder extends AbstractRequest.Builder&lt;EndTxnRequest&gt; {
+        public final EndTxnRequestData data;
+
+        public Builder(EndTxnRequestData data) {
+<span class="fc" id="L35">            super(ApiKeys.END_TXN);</span>
+<span class="fc" id="L36">            this.data = data;</span>
+<span class="fc" id="L37">        }</span>
+
+        @Override
+        public EndTxnRequest build(short version) {
+<span class="fc" id="L41">            return new EndTxnRequest(data, version);</span>
+        }
+
+        @Override
+        public String toString() {
+<span class="nc" id="L46">            return data.toString();</span>
+        }
+    }
+
+    private EndTxnRequest(EndTxnRequestData data, short version) {
+<span class="fc" id="L51">        super(ApiKeys.END_TXN, version);</span>
+<span class="fc" id="L52">        this.data = data;</span>
+<span class="fc" id="L53">    }</span>
+
+    public TransactionResult result() {
+<span class="fc bfc" id="L56" title="All 2 branches covered.">        if (data.committed())</span>
+<span class="fc" id="L57">            return TransactionResult.COMMIT;</span>
+        else
+<span class="fc" id="L59">            return TransactionResult.ABORT;</span>
+    }
+
+    @Override
+    public EndTxnRequestData data() {
+<span class="fc" id="L64">        return data;</span>
+    }
+
+    @Override
+    public EndTxnResponse getErrorResponse(int throttleTimeMs, Throwable e) {
+<span class="fc" id="L69">        return new EndTxnResponse(new EndTxnResponseData()</span>
+<span class="fc" id="L70">                                      .setErrorCode(Errors.forException(e).code())</span>
+<span class="fc" id="L71">                                      .setThrottleTimeMs(throttleTimeMs)</span>
+        );
+    }
+
+    public static EndTxnRequest parse(ByteBuffer buffer, short version) {
+<span class="fc" id="L76">        return new EndTxnRequest(new EndTxnRequestData(new ByteBufferAccessor(buffer), version), version);</span>
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

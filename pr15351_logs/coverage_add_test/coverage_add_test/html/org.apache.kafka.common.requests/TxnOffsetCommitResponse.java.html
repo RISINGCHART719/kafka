@@ -1,0 +1,122 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>TxnOffsetCommitResponse.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common.requests</a> &gt; <span class="el_source">TxnOffsetCommitResponse.java</span></div><h1>TxnOffsetCommitResponse.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.common.requests;
+
+import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.message.TxnOffsetCommitResponseData;
+import org.apache.kafka.common.message.TxnOffsetCommitResponseData.TxnOffsetCommitResponsePartition;
+import org.apache.kafka.common.message.TxnOffsetCommitResponseData.TxnOffsetCommitResponseTopic;
+import org.apache.kafka.common.protocol.ApiKeys;
+import org.apache.kafka.common.protocol.ByteBufferAccessor;
+import org.apache.kafka.common.protocol.Errors;
+
+import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.Map;
+
+/**
+ * Possible error codes:
+ *
+ *   - {@link Errors#INVALID_PRODUCER_EPOCH}
+ *   - {@link Errors#NOT_COORDINATOR}
+ *   - {@link Errors#COORDINATOR_NOT_AVAILABLE}
+ *   - {@link Errors#COORDINATOR_LOAD_IN_PROGRESS}
+ *   - {@link Errors#OFFSET_METADATA_TOO_LARGE}
+ *   - {@link Errors#GROUP_AUTHORIZATION_FAILED}
+ *   - {@link Errors#INVALID_COMMIT_OFFSET_SIZE}
+ *   - {@link Errors#TRANSACTIONAL_ID_AUTHORIZATION_FAILED}
+ *   - {@link Errors#REQUEST_TIMED_OUT}
+ *   - {@link Errors#UNKNOWN_MEMBER_ID}
+ *   - {@link Errors#FENCED_INSTANCE_ID}
+ *   - {@link Errors#ILLEGAL_GENERATION}
+ */
+public class TxnOffsetCommitResponse extends AbstractResponse {
+
+    private final TxnOffsetCommitResponseData data;
+
+    public TxnOffsetCommitResponse(TxnOffsetCommitResponseData data) {
+<span class="fc" id="L53">        super(ApiKeys.TXN_OFFSET_COMMIT);</span>
+<span class="fc" id="L54">        this.data = data;</span>
+<span class="fc" id="L55">    }</span>
+
+    public TxnOffsetCommitResponse(int requestThrottleMs, Map&lt;TopicPartition, Errors&gt; responseData) {
+<span class="fc" id="L58">        super(ApiKeys.TXN_OFFSET_COMMIT);</span>
+<span class="fc" id="L59">        Map&lt;String, TxnOffsetCommitResponseTopic&gt; responseTopicDataMap = new HashMap&lt;&gt;();</span>
+
+<span class="fc bfc" id="L61" title="All 2 branches covered.">        for (Map.Entry&lt;TopicPartition, Errors&gt; entry : responseData.entrySet()) {</span>
+<span class="fc" id="L62">            TopicPartition topicPartition = entry.getKey();</span>
+<span class="fc" id="L63">            String topicName = topicPartition.topic();</span>
+
+<span class="fc" id="L65">            TxnOffsetCommitResponseTopic topic = responseTopicDataMap.getOrDefault(</span>
+<span class="fc" id="L66">                topicName, new TxnOffsetCommitResponseTopic().setName(topicName));</span>
+
+<span class="fc" id="L68">            topic.partitions().add(new TxnOffsetCommitResponsePartition()</span>
+<span class="fc" id="L69">                                       .setErrorCode(entry.getValue().code())</span>
+<span class="fc" id="L70">                                       .setPartitionIndex(topicPartition.partition())</span>
+            );
+<span class="fc" id="L72">            responseTopicDataMap.put(topicName, topic);</span>
+<span class="fc" id="L73">        }</span>
+
+<span class="fc" id="L75">        data = new TxnOffsetCommitResponseData()</span>
+<span class="fc" id="L76">                   .setTopics(new ArrayList&lt;&gt;(responseTopicDataMap.values()))</span>
+<span class="fc" id="L77">                   .setThrottleTimeMs(requestThrottleMs);</span>
+<span class="fc" id="L78">    }</span>
+
+    @Override
+    public TxnOffsetCommitResponseData data() {
+<span class="fc" id="L82">        return data;</span>
+    }
+
+    @Override
+    public int throttleTimeMs() {
+<span class="fc" id="L87">        return data.throttleTimeMs();</span>
+    }
+
+    @Override
+    public Map&lt;Errors, Integer&gt; errorCounts() {
+<span class="fc" id="L92">        return errorCounts(data.topics().stream().flatMap(topic -&gt;</span>
+<span class="fc" id="L93">                topic.partitions().stream().map(partition -&gt;</span>
+<span class="fc" id="L94">                        Errors.forCode(partition.errorCode()))));</span>
+    }
+
+    public Map&lt;TopicPartition, Errors&gt; errors() {
+<span class="fc" id="L98">        Map&lt;TopicPartition, Errors&gt; errorMap = new HashMap&lt;&gt;();</span>
+<span class="fc bfc" id="L99" title="All 2 branches covered.">        for (TxnOffsetCommitResponseTopic topic : data.topics()) {</span>
+<span class="fc bfc" id="L100" title="All 2 branches covered.">            for (TxnOffsetCommitResponsePartition partition : topic.partitions()) {</span>
+<span class="fc" id="L101">                errorMap.put(new TopicPartition(topic.name(), partition.partitionIndex()),</span>
+<span class="fc" id="L102">                             Errors.forCode(partition.errorCode()));</span>
+<span class="fc" id="L103">            }</span>
+<span class="fc" id="L104">        }</span>
+<span class="fc" id="L105">        return errorMap;</span>
+    }
+
+    public static TxnOffsetCommitResponse parse(ByteBuffer buffer, short version) {
+<span class="fc" id="L109">        return new TxnOffsetCommitResponse(new TxnOffsetCommitResponseData(new ByteBufferAccessor(buffer), version));</span>
+    }
+
+    @Override
+    public String toString() {
+<span class="fc" id="L114">        return data.toString();</span>
+    }
+
+    @Override
+    public boolean shouldClientThrottle(short version) {
+<span class="fc bfc" id="L119" title="All 2 branches covered.">        return version &gt;= 1;</span>
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

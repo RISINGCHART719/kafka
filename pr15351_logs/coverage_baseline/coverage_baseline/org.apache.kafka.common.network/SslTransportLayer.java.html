@@ -1,0 +1,1013 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>SslTransportLayer.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common.network</a> &gt; <span class="el_source">SslTransportLayer.java</span></div><h1>SslTransportLayer.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.common.network;
+
+import java.io.IOException;
+import java.io.EOFException;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
+import java.nio.channels.SocketChannel;
+import java.nio.channels.SelectionKey;
+import java.nio.channels.CancelledKeyException;
+
+import java.security.Principal;
+import javax.net.ssl.SSLEngine;
+import javax.net.ssl.SSLEngineResult;
+import javax.net.ssl.SSLEngineResult.HandshakeStatus;
+import javax.net.ssl.SSLEngineResult.Status;
+import javax.net.ssl.SSLException;
+import javax.net.ssl.SSLHandshakeException;
+import javax.net.ssl.SSLKeyException;
+import javax.net.ssl.SSLPeerUnverifiedException;
+import javax.net.ssl.SSLProtocolException;
+import javax.net.ssl.SSLSession;
+
+import org.apache.kafka.common.errors.SslAuthenticationException;
+import org.apache.kafka.common.security.auth.KafkaPrincipal;
+import org.apache.kafka.common.utils.ByteUtils;
+import org.apache.kafka.common.utils.LogContext;
+import org.apache.kafka.common.utils.ByteBufferUnmapper;
+import org.apache.kafka.common.utils.Utils;
+import org.slf4j.Logger;
+
+/*
+ * Transport layer for SSL communication
+ *
+ *
+ * TLS v1.3 notes:
+ *   https://tools.ietf.org/html/rfc8446#section-4.6 : Post-Handshake Messages
+ *   &quot;TLS also allows other messages to be sent after the main handshake.
+ *   These messages use a handshake content type and are encrypted under
+ *   the appropriate application traffic key.&quot;
+ */
+public class SslTransportLayer implements TransportLayer {
+<span class="fc" id="L58">    private enum State {</span>
+        // Initial state
+<span class="fc" id="L60">        NOT_INITIALIZED,</span>
+        // SSLEngine is in handshake mode
+<span class="fc" id="L62">        HANDSHAKE,</span>
+        // SSL handshake failed, connection will be terminated
+<span class="fc" id="L64">        HANDSHAKE_FAILED,</span>
+        // SSLEngine has completed handshake, post-handshake messages may be pending for TLSv1.3
+<span class="fc" id="L66">        POST_HANDSHAKE,</span>
+        // SSLEngine has completed handshake, any post-handshake messages have been processed for TLSv1.3
+        // For TLSv1.3, we move the channel to READY state when incoming data is processed after handshake
+<span class="fc" id="L69">        READY,</span>
+        // Channel is being closed
+<span class="fc" id="L71">        CLOSING</span>
+    }
+
+    private static final String TLS13 = &quot;TLSv1.3&quot;;
+
+    private final String channelId;
+    private final SSLEngine sslEngine;
+    private final SelectionKey key;
+    private final SocketChannel socketChannel;
+    private final ChannelMetadataRegistry metadataRegistry;
+    private final Logger log;
+
+    private HandshakeStatus handshakeStatus;
+    private SSLEngineResult handshakeResult;
+    private State state;
+    private SslAuthenticationException handshakeException;
+    private ByteBuffer netReadBuffer;
+    private ByteBuffer netWriteBuffer;
+    private ByteBuffer appReadBuffer;
+    private ByteBuffer fileChannelBuffer;
+    private boolean hasBytesBuffered;
+
+    public static SslTransportLayer create(String channelId, SelectionKey key, SSLEngine sslEngine,
+                                           ChannelMetadataRegistry metadataRegistry) throws IOException {
+<span class="fc" id="L95">        return new SslTransportLayer(channelId, key, sslEngine, metadataRegistry);</span>
+    }
+
+    // Prefer `create`, only use this in tests
+    SslTransportLayer(String channelId, SelectionKey key, SSLEngine sslEngine,
+<span class="fc" id="L100">                      ChannelMetadataRegistry metadataRegistry) {</span>
+<span class="fc" id="L101">        this.channelId = channelId;</span>
+<span class="fc" id="L102">        this.key = key;</span>
+<span class="fc" id="L103">        this.socketChannel = (SocketChannel) key.channel();</span>
+<span class="fc" id="L104">        this.sslEngine = sslEngine;</span>
+<span class="fc" id="L105">        this.state = State.NOT_INITIALIZED;</span>
+<span class="fc" id="L106">        this.metadataRegistry = metadataRegistry;</span>
+
+<span class="fc" id="L108">        final LogContext logContext = new LogContext(String.format(&quot;[SslTransportLayer channelId=%s key=%s] &quot;, channelId, key));</span>
+<span class="fc" id="L109">        this.log = logContext.logger(getClass());</span>
+<span class="fc" id="L110">    }</span>
+
+    // Visible for testing
+    protected void startHandshake() throws IOException {
+<span class="pc bpc" id="L114" title="1 of 2 branches missed.">        if (state != State.NOT_INITIALIZED)</span>
+<span class="nc" id="L115">            throw new IllegalStateException(&quot;startHandshake() can only be called once, state &quot; + state);</span>
+
+<span class="fc" id="L117">        this.netReadBuffer = ByteBuffer.allocate(netReadBufferSize());</span>
+<span class="fc" id="L118">        this.netWriteBuffer = ByteBuffer.allocate(netWriteBufferSize());</span>
+<span class="fc" id="L119">        this.appReadBuffer = ByteBuffer.allocate(applicationBufferSize());</span>
+<span class="fc" id="L120">        netWriteBuffer.limit(0);</span>
+<span class="fc" id="L121">        netReadBuffer.limit(0);</span>
+
+<span class="fc" id="L123">        state = State.HANDSHAKE;</span>
+        //initiate handshake
+<span class="fc" id="L125">        sslEngine.beginHandshake();</span>
+<span class="fc" id="L126">        handshakeStatus = sslEngine.getHandshakeStatus();</span>
+<span class="fc" id="L127">    }</span>
+
+    @Override
+    public boolean ready() {
+<span class="fc bfc" id="L131" title="All 4 branches covered.">        return state == State.POST_HANDSHAKE || state == State.READY;</span>
+    }
+
+    /**
+     * does socketChannel.finishConnect()
+     */
+    @Override
+    public boolean finishConnect() throws IOException {
+<span class="fc" id="L139">        boolean connected = socketChannel.finishConnect();</span>
+<span class="pc bpc" id="L140" title="1 of 2 branches missed.">        if (connected)</span>
+<span class="fc" id="L141">            key.interestOps(key.interestOps() &amp; ~SelectionKey.OP_CONNECT | SelectionKey.OP_READ);</span>
+<span class="fc" id="L142">        return connected;</span>
+    }
+
+    /**
+     * disconnects selectionKey.
+     */
+    @Override
+    public void disconnect() {
+<span class="fc" id="L150">        key.cancel();</span>
+<span class="fc" id="L151">    }</span>
+
+    @Override
+    public SocketChannel socketChannel() {
+<span class="fc" id="L155">        return socketChannel;</span>
+    }
+
+    @Override
+    public SelectionKey selectionKey() {
+<span class="fc" id="L160">        return key;</span>
+    }
+
+    @Override
+    public boolean isOpen() {
+<span class="nc" id="L165">        return socketChannel.isOpen();</span>
+    }
+
+    @Override
+    public boolean isConnected() {
+<span class="fc" id="L170">        return socketChannel.isConnected();</span>
+    }
+
+    /**
+    * Sends an SSL close message and closes socketChannel.
+    */
+    @Override
+    public void close() throws IOException {
+<span class="fc" id="L178">        State prevState = state;</span>
+<span class="fc bfc" id="L179" title="All 2 branches covered.">        if (state == State.CLOSING) return;</span>
+<span class="fc" id="L180">        state = State.CLOSING;</span>
+<span class="fc" id="L181">        sslEngine.closeOutbound();</span>
+        try {
+<span class="fc bfc" id="L183" title="All 4 branches covered.">            if (prevState != State.NOT_INITIALIZED &amp;&amp; isConnected()) {</span>
+<span class="fc bfc" id="L184" title="All 2 branches covered.">                if (!flush(netWriteBuffer)) {</span>
+<span class="fc" id="L185">                    throw new IOException(&quot;Remaining data in the network buffer, can't send SSL close message.&quot;);</span>
+                }
+                //prep the buffer for the close message
+<span class="fc" id="L188">                netWriteBuffer.clear();</span>
+                //perform the close, since we called sslEngine.closeOutbound
+<span class="fc" id="L190">                SSLEngineResult wrapResult = sslEngine.wrap(ByteUtils.EMPTY_BUF, netWriteBuffer);</span>
+                //we should be in a close state
+<span class="fc bfc" id="L192" title="All 2 branches covered.">                if (wrapResult.getStatus() != SSLEngineResult.Status.CLOSED) {</span>
+<span class="fc" id="L193">                    throw new IOException(&quot;Unexpected status returned by SSLEngine.wrap, expected CLOSED, received &quot; +</span>
+<span class="fc" id="L194">                            wrapResult.getStatus() + &quot;. Will not send close message to peer.&quot;);</span>
+                }
+<span class="fc" id="L196">                netWriteBuffer.flip();</span>
+<span class="fc" id="L197">                flush(netWriteBuffer);</span>
+            }
+<span class="fc" id="L199">        } catch (IOException ie) {</span>
+<span class="fc" id="L200">            log.debug(&quot;Failed to send SSL Close message&quot;, ie);</span>
+        } finally {
+<span class="fc" id="L202">            socketChannel.socket().close();</span>
+<span class="fc" id="L203">            socketChannel.close();</span>
+<span class="fc" id="L204">            netReadBuffer = null;</span>
+<span class="fc" id="L205">            netWriteBuffer = null;</span>
+<span class="fc" id="L206">            appReadBuffer = null;</span>
+<span class="pc bpc" id="L207" title="1 of 2 branches missed.">            if (fileChannelBuffer != null) {</span>
+<span class="nc" id="L208">                ByteBufferUnmapper.unmap(&quot;fileChannelBuffer&quot;, fileChannelBuffer);</span>
+<span class="nc" id="L209">                fileChannelBuffer = null;</span>
+            }
+        }
+<span class="fc" id="L212">    }</span>
+
+    /**
+     * returns true if there are any pending contents in netWriteBuffer
+     */
+    @Override
+    public boolean hasPendingWrites() {
+<span class="fc" id="L219">        return netWriteBuffer.hasRemaining();</span>
+    }
+
+    /**
+     * Reads available bytes from socket channel to `netReadBuffer`.
+     * Visible for testing.
+     * @return  number of bytes read
+     */
+    protected int readFromSocketChannel() throws IOException {
+<span class="fc" id="L228">        return socketChannel.read(netReadBuffer);</span>
+    }
+
+    /**
+    * Flushes the buffer to the network, non blocking.
+    * Visible for testing.
+    * @param buf ByteBuffer
+    * @return boolean true if the buffer has been emptied out, false otherwise
+    * @throws IOException
+    */
+    protected boolean flush(ByteBuffer buf) throws IOException {
+<span class="fc" id="L239">        int remaining = buf.remaining();</span>
+<span class="fc bfc" id="L240" title="All 2 branches covered.">        if (remaining &gt; 0) {</span>
+<span class="fc" id="L241">            int written = socketChannel.write(buf);</span>
+<span class="fc bfc" id="L242" title="All 2 branches covered.">            return written &gt;= remaining;</span>
+        }
+<span class="fc" id="L244">        return true;</span>
+    }
+
+    /**
+    * Performs SSL handshake, non blocking.
+    * Before application data (kafka protocols) can be sent client &amp; kafka broker must
+    * perform ssl handshake.
+    * During the handshake SSLEngine generates encrypted data that will be transported over socketChannel.
+    * Each SSLEngine operation generates SSLEngineResult , of which SSLEngineResult.handshakeStatus field is used to
+    * determine what operation needs to occur to move handshake along.
+    * A typical handshake might look like this.
+    * +-------------+----------------------------------+-------------+
+    * |  client     |  SSL/TLS message                 | HSStatus    |
+    * +-------------+----------------------------------+-------------+
+    * | wrap()      | ClientHello                      | NEED_UNWRAP |
+    * | unwrap()    | ServerHello/Cert/ServerHelloDone | NEED_WRAP   |
+    * | wrap()      | ClientKeyExchange                | NEED_WRAP   |
+    * | wrap()      | ChangeCipherSpec                 | NEED_WRAP   |
+    * | wrap()      | Finished                         | NEED_UNWRAP |
+    * | unwrap()    | ChangeCipherSpec                 | NEED_UNWRAP |
+    * | unwrap()    | Finished                         | FINISHED    |
+    * +-------------+----------------------------------+-------------+
+    *
+    * @throws IOException if read/write fails
+    * @throws SslAuthenticationException if handshake fails with an {@link SSLException}
+    */
+    @Override
+    public void handshake() throws IOException {
+<span class="fc bfc" id="L272" title="All 2 branches covered.">        if (state == State.NOT_INITIALIZED) {</span>
+            try {
+<span class="fc" id="L274">                startHandshake();</span>
+<span class="fc" id="L275">            } catch (SSLException e) {</span>
+<span class="nc" id="L276">                maybeProcessHandshakeFailure(e, false, null);</span>
+<span class="fc" id="L277">            }</span>
+        }
+<span class="pc bpc" id="L279" title="1 of 2 branches missed.">        if (ready())</span>
+<span class="nc" id="L280">            throw renegotiationException();</span>
+<span class="fc bfc" id="L281" title="All 2 branches covered.">        if (state == State.CLOSING)</span>
+<span class="nc" id="L282">            throw closingException();</span>
+
+<span class="fc" id="L284">        int read = 0;</span>
+<span class="fc" id="L285">        boolean readable = key.isReadable();</span>
+        try {
+            // Read any available bytes before attempting any writes to ensure that handshake failures
+            // reported by the peer are processed even if writes fail (since peer closes connection
+            // if handshake fails)
+<span class="fc bfc" id="L290" title="All 2 branches covered.">            if (readable)</span>
+<span class="fc" id="L291">                read = readFromSocketChannel();</span>
+
+<span class="fc" id="L293">            doHandshake();</span>
+<span class="fc bfc" id="L294" title="All 2 branches covered.">            if (ready())</span>
+<span class="fc" id="L295">                updateBytesBuffered(true);</span>
+<span class="fc" id="L296">        } catch (SSLException e) {</span>
+<span class="fc" id="L297">            maybeProcessHandshakeFailure(e, true, null);</span>
+<span class="fc" id="L298">        } catch (IOException e) {</span>
+<span class="fc" id="L299">            maybeThrowSslAuthenticationException();</span>
+
+            // This exception could be due to a write. If there is data available to unwrap in the buffer, or data available
+            // in the socket channel to read and unwrap, process the data so that any SSL handshake exceptions are reported.
+            try {
+                do {
+<span class="fc" id="L305">                    handshakeUnwrap(false, true);</span>
+<span class="fc bfc" id="L306" title="All 4 branches covered.">                } while (readable &amp;&amp; readFromSocketChannel() &gt; 0);</span>
+<span class="nc" id="L307">            } catch (SSLException e1) {</span>
+<span class="nc" id="L308">                maybeProcessHandshakeFailure(e1, false, e);</span>
+<span class="fc" id="L309">            }</span>
+
+            // If we get here, this is not a handshake failure, throw the original IOException
+<span class="fc" id="L312">            throw e;</span>
+<span class="fc" id="L313">        }</span>
+
+        // Read from socket failed, so throw any pending handshake exception or EOF exception.
+<span class="fc bfc" id="L316" title="All 2 branches covered.">        if (read == -1) {</span>
+<span class="fc" id="L317">            maybeThrowSslAuthenticationException();</span>
+<span class="fc" id="L318">            throw new EOFException(&quot;EOF during handshake, handshake status is &quot; + handshakeStatus);</span>
+        }
+<span class="fc" id="L320">    }</span>
+
+    @SuppressWarnings(&quot;fallthrough&quot;)
+    private void doHandshake() throws IOException {
+<span class="fc" id="L324">        boolean read = key.isReadable();</span>
+<span class="fc" id="L325">        boolean write = key.isWritable();</span>
+<span class="fc" id="L326">        handshakeStatus = sslEngine.getHandshakeStatus();</span>
+<span class="fc bfc" id="L327" title="All 2 branches covered.">        if (!flush(netWriteBuffer)) {</span>
+<span class="fc" id="L328">            key.interestOps(key.interestOps() | SelectionKey.OP_WRITE);</span>
+<span class="fc" id="L329">            return;</span>
+        }
+        // Throw any pending handshake exception since `netWriteBuffer` has been flushed
+<span class="fc" id="L332">        maybeThrowSslAuthenticationException();</span>
+
+<span class="pc bpc" id="L334" title="3 of 6 branches missed.">        switch (handshakeStatus) {</span>
+            case NEED_TASK:
+<span class="nc" id="L336">                log.trace(&quot;SSLHandshake NEED_TASK channelId {}, appReadBuffer pos {}, netReadBuffer pos {}, netWriteBuffer pos {}&quot;,</span>
+<span class="nc" id="L337">                          channelId, appReadBuffer.position(), netReadBuffer.position(), netWriteBuffer.position());</span>
+<span class="nc" id="L338">                handshakeStatus = runDelegatedTasks();</span>
+<span class="nc" id="L339">                break;</span>
+            case NEED_WRAP:
+<span class="fc" id="L341">                log.trace(&quot;SSLHandshake NEED_WRAP channelId {}, appReadBuffer pos {}, netReadBuffer pos {}, netWriteBuffer pos {}&quot;,</span>
+<span class="fc" id="L342">                          channelId, appReadBuffer.position(), netReadBuffer.position(), netWriteBuffer.position());</span>
+<span class="fc" id="L343">                handshakeResult = handshakeWrap(write);</span>
+<span class="fc bfc" id="L344" title="All 2 branches covered.">                if (handshakeResult.getStatus() == Status.BUFFER_OVERFLOW) {</span>
+<span class="fc" id="L345">                    int currentNetWriteBufferSize = netWriteBufferSize();</span>
+<span class="fc" id="L346">                    netWriteBuffer.compact();</span>
+<span class="fc" id="L347">                    netWriteBuffer = Utils.ensureCapacity(netWriteBuffer, currentNetWriteBufferSize);</span>
+<span class="fc" id="L348">                    netWriteBuffer.flip();</span>
+<span class="pc bpc" id="L349" title="1 of 2 branches missed.">                    if (netWriteBuffer.limit() &gt; currentNetWriteBufferSize) {</span>
+<span class="nc" id="L350">                        throw new IllegalStateException(&quot;Buffer overflow when available data size (&quot; + netWriteBuffer.limit() +</span>
+                                                        &quot;) &gt; network buffer size (&quot; + currentNetWriteBufferSize + &quot;)&quot;);
+                    }
+<span class="pc bpc" id="L353" title="1 of 2 branches missed.">                } else if (handshakeResult.getStatus() == Status.BUFFER_UNDERFLOW) {</span>
+<span class="nc" id="L354">                    throw new IllegalStateException(&quot;Should not have received BUFFER_UNDERFLOW during handshake WRAP.&quot;);</span>
+<span class="pc bpc" id="L355" title="1 of 2 branches missed.">                } else if (handshakeResult.getStatus() == Status.CLOSED) {</span>
+<span class="nc" id="L356">                    throw new EOFException();</span>
+                }
+<span class="fc" id="L358">                log.trace(&quot;SSLHandshake NEED_WRAP channelId {}, handshakeResult {}, appReadBuffer pos {}, netReadBuffer pos {}, netWriteBuffer pos {}&quot;,</span>
+<span class="fc" id="L359">                       channelId, handshakeResult, appReadBuffer.position(), netReadBuffer.position(), netWriteBuffer.position());</span>
+                //if handshake status is not NEED_UNWRAP or unable to flush netWriteBuffer contents
+                //we will break here otherwise we can do need_unwrap in the same call.
+<span class="fc bfc" id="L362" title="All 4 branches covered.">                if (handshakeStatus != HandshakeStatus.NEED_UNWRAP || !flush(netWriteBuffer)) {</span>
+<span class="fc" id="L363">                    key.interestOps(key.interestOps() | SelectionKey.OP_WRITE);</span>
+<span class="fc" id="L364">                    break;</span>
+                }
+            case NEED_UNWRAP:
+<span class="fc" id="L367">                log.trace(&quot;SSLHandshake NEED_UNWRAP channelId {}, appReadBuffer pos {}, netReadBuffer pos {}, netWriteBuffer pos {}&quot;,</span>
+<span class="fc" id="L368">                          channelId, appReadBuffer.position(), netReadBuffer.position(), netWriteBuffer.position());</span>
+                do {
+<span class="fc" id="L370">                    handshakeResult = handshakeUnwrap(read, false);</span>
+<span class="pc bpc" id="L371" title="1 of 2 branches missed.">                    if (handshakeResult.getStatus() == Status.BUFFER_OVERFLOW) {</span>
+<span class="nc" id="L372">                        int currentAppBufferSize = applicationBufferSize();</span>
+<span class="nc" id="L373">                        appReadBuffer = Utils.ensureCapacity(appReadBuffer, currentAppBufferSize);</span>
+<span class="nc bnc" id="L374" title="All 2 branches missed.">                        if (appReadBuffer.position() &gt; currentAppBufferSize) {</span>
+<span class="nc" id="L375">                            throw new IllegalStateException(&quot;Buffer underflow when available data size (&quot; + appReadBuffer.position() +</span>
+                                                           &quot;) &gt; packet buffer size (&quot; + currentAppBufferSize + &quot;)&quot;);
+                        }
+                    }
+<span class="pc bpc" id="L379" title="1 of 2 branches missed.">                } while (handshakeResult.getStatus() == Status.BUFFER_OVERFLOW);</span>
+<span class="fc bfc" id="L380" title="All 2 branches covered.">                if (handshakeResult.getStatus() == Status.BUFFER_UNDERFLOW) {</span>
+<span class="fc" id="L381">                    int currentNetReadBufferSize = netReadBufferSize();</span>
+<span class="fc" id="L382">                    netReadBuffer = Utils.ensureCapacity(netReadBuffer, currentNetReadBufferSize);</span>
+<span class="pc bpc" id="L383" title="1 of 2 branches missed.">                    if (netReadBuffer.position() &gt; currentNetReadBufferSize) {</span>
+<span class="nc" id="L384">                        throw new IllegalStateException(&quot;Buffer underflow when there is available data&quot;);</span>
+                    }
+<span class="pc bpc" id="L386" title="1 of 2 branches missed.">                } else if (handshakeResult.getStatus() == Status.CLOSED) {</span>
+<span class="nc" id="L387">                    throw new EOFException(&quot;SSL handshake status CLOSED during handshake UNWRAP&quot;);</span>
+                }
+<span class="fc" id="L389">                log.trace(&quot;SSLHandshake NEED_UNWRAP channelId {}, handshakeResult {}, appReadBuffer pos {}, netReadBuffer pos {}, netWriteBuffer pos {}&quot;,</span>
+<span class="fc" id="L390">                          channelId, handshakeResult, appReadBuffer.position(), netReadBuffer.position(), netWriteBuffer.position());</span>
+
+                //if handshakeStatus completed than fall-through to finished status.
+                //after handshake is finished there is no data left to read/write in socketChannel.
+                //so the selector won't invoke this channel if we don't go through the handshakeFinished here.
+<span class="fc bfc" id="L395" title="All 2 branches covered.">                if (handshakeStatus != HandshakeStatus.FINISHED) {</span>
+<span class="fc bfc" id="L396" title="All 2 branches covered.">                    if (handshakeStatus == HandshakeStatus.NEED_WRAP) {</span>
+<span class="fc" id="L397">                        key.interestOps(key.interestOps() | SelectionKey.OP_WRITE);</span>
+<span class="pc bpc" id="L398" title="1 of 2 branches missed.">                    } else if (handshakeStatus == HandshakeStatus.NEED_UNWRAP) {</span>
+<span class="fc" id="L399">                        key.interestOps(key.interestOps() &amp; ~SelectionKey.OP_WRITE);</span>
+                    }
+                    break;
+                }
+            case FINISHED:
+<span class="fc" id="L404">                handshakeFinished();</span>
+<span class="fc" id="L405">                break;</span>
+            case NOT_HANDSHAKING:
+<span class="fc" id="L407">                handshakeFinished();</span>
+<span class="fc" id="L408">                break;</span>
+            default:
+<span class="nc" id="L410">                throw new IllegalStateException(String.format(&quot;Unexpected status [%s]&quot;, handshakeStatus));</span>
+        }
+<span class="fc" id="L412">    }</span>
+
+    private SSLHandshakeException renegotiationException() {
+<span class="fc" id="L415">        return new SSLHandshakeException(&quot;Renegotiation is not supported&quot;);</span>
+    }
+
+    private IllegalStateException closingException() {
+<span class="fc" id="L419">        throw new IllegalStateException(&quot;Channel is in closing state&quot;);</span>
+    }
+
+    /**
+     * Executes the SSLEngine tasks needed.
+     * @return HandshakeStatus
+     */
+    private HandshakeStatus runDelegatedTasks() {
+        for (;;) {
+<span class="fc" id="L428">            Runnable task = delegatedTask();</span>
+<span class="fc bfc" id="L429" title="All 2 branches covered.">            if (task == null) {</span>
+<span class="fc" id="L430">                break;</span>
+            }
+<span class="fc" id="L432">            task.run();</span>
+<span class="fc" id="L433">        }</span>
+<span class="fc" id="L434">        return sslEngine.getHandshakeStatus();</span>
+    }
+
+    /**
+     * Checks if the handshake status is finished
+     * Sets the interestOps for the selectionKey.
+     */
+    private void handshakeFinished() throws IOException {
+        // SSLEngine.getHandshakeStatus is transient and it doesn't record FINISHED status properly.
+        // It can move from FINISHED status to NOT_HANDSHAKING after the handshake is completed.
+        // Hence we also need to check handshakeResult.getHandshakeStatus() if the handshake finished or not
+<span class="pc bpc" id="L445" title="1 of 2 branches missed.">        if (handshakeResult.getHandshakeStatus() == HandshakeStatus.FINISHED) {</span>
+            //we are complete if we have delivered the last packet
+            //remove OP_WRITE if we are complete, otherwise we still have data to write
+<span class="pc bpc" id="L448" title="1 of 2 branches missed.">            if (netWriteBuffer.hasRemaining())</span>
+<span class="nc" id="L449">                key.interestOps(key.interestOps() | SelectionKey.OP_WRITE);</span>
+            else {
+<span class="fc bfc" id="L451" title="All 2 branches covered.">                state = sslEngine.getSession().getProtocol().equals(TLS13) ? State.POST_HANDSHAKE : State.READY;</span>
+<span class="fc" id="L452">                key.interestOps(key.interestOps() &amp; ~SelectionKey.OP_WRITE);</span>
+<span class="fc" id="L453">                SSLSession session = sslEngine.getSession();</span>
+<span class="fc" id="L454">                log.debug(&quot;SSL handshake completed successfully with peerHost '{}' peerPort {} peerPrincipal '{}' cipherSuite '{}'&quot;,</span>
+<span class="fc" id="L455">                        session.getPeerHost(), session.getPeerPort(), peerPrincipal(), session.getCipherSuite());</span>
+<span class="fc" id="L456">                metadataRegistry.registerCipherInformation(</span>
+<span class="fc" id="L457">                    new CipherInformation(session.getCipherSuite(),  session.getProtocol()));</span>
+            }
+
+<span class="fc" id="L460">            log.trace(&quot;SSLHandshake FINISHED channelId {}, appReadBuffer pos {}, netReadBuffer pos {}, netWriteBuffer pos {} &quot;,</span>
+<span class="fc" id="L461">                      channelId, appReadBuffer.position(), netReadBuffer.position(), netWriteBuffer.position());</span>
+        } else {
+<span class="nc" id="L463">            throw new IOException(&quot;NOT_HANDSHAKING during handshake&quot;);</span>
+        }
+<span class="fc" id="L465">    }</span>
+
+    /**
+    * Performs the WRAP function
+    * @param doWrite boolean
+    * @return SSLEngineResult
+    * @throws IOException
+    */
+    private SSLEngineResult handshakeWrap(boolean doWrite) throws IOException {
+<span class="fc" id="L474">        log.trace(&quot;SSLHandshake handshakeWrap {}&quot;, channelId);</span>
+<span class="pc bpc" id="L475" title="1 of 2 branches missed.">        if (netWriteBuffer.hasRemaining())</span>
+<span class="nc" id="L476">            throw new IllegalStateException(&quot;handshakeWrap called with netWriteBuffer not empty&quot;);</span>
+        //this should never be called with a network buffer that contains data
+        //so we can clear it here.
+<span class="fc" id="L479">        netWriteBuffer.clear();</span>
+<span class="fc" id="L480">        SSLEngineResult result = sslEngine.wrap(ByteUtils.EMPTY_BUF, netWriteBuffer);</span>
+        //prepare the results to be written
+<span class="fc" id="L482">        netWriteBuffer.flip();</span>
+<span class="fc" id="L483">        handshakeStatus = result.getHandshakeStatus();</span>
+<span class="fc bfc" id="L484" title="All 2 branches covered.">        if (result.getStatus() == SSLEngineResult.Status.OK &amp;&amp;</span>
+<span class="pc bpc" id="L485" title="1 of 2 branches missed.">            result.getHandshakeStatus() == HandshakeStatus.NEED_TASK) {</span>
+<span class="nc" id="L486">            handshakeStatus = runDelegatedTasks();</span>
+        }
+
+<span class="fc bfc" id="L489" title="All 2 branches covered.">        if (doWrite) flush(netWriteBuffer);</span>
+<span class="fc" id="L490">        return result;</span>
+    }
+
+    /**
+     * Perform handshake unwrap
+     * @param doRead boolean If true, read more from the socket channel
+     * @param ignoreHandshakeStatus If true, continue to unwrap if data available regardless of handshake status
+     * @return SSLEngineResult
+     * @throws IOException
+     */
+    private SSLEngineResult handshakeUnwrap(boolean doRead, boolean ignoreHandshakeStatus) throws IOException {
+<span class="fc" id="L501">        log.trace(&quot;SSLHandshake handshakeUnwrap {}&quot;, channelId);</span>
+        SSLEngineResult result;
+<span class="fc" id="L503">        int read = 0;</span>
+<span class="fc bfc" id="L504" title="All 2 branches covered.">        if (doRead)</span>
+<span class="fc" id="L505">            read = readFromSocketChannel();</span>
+        boolean cont;
+        do {
+            //prepare the buffer with the incoming data
+<span class="fc" id="L509">            int position = netReadBuffer.position();</span>
+<span class="fc" id="L510">            netReadBuffer.flip();</span>
+<span class="fc" id="L511">            result = sslEngine.unwrap(netReadBuffer, appReadBuffer);</span>
+<span class="fc" id="L512">            netReadBuffer.compact();</span>
+<span class="fc" id="L513">            handshakeStatus = result.getHandshakeStatus();</span>
+<span class="fc bfc" id="L514" title="All 2 branches covered.">            if (result.getStatus() == SSLEngineResult.Status.OK &amp;&amp;</span>
+<span class="fc bfc" id="L515" title="All 2 branches covered.">                result.getHandshakeStatus() == HandshakeStatus.NEED_TASK) {</span>
+<span class="fc" id="L516">                handshakeStatus = runDelegatedTasks();</span>
+            }
+<span class="fc bfc" id="L518" title="All 6 branches covered.">            cont = (result.getStatus() == SSLEngineResult.Status.OK &amp;&amp;</span>
+                    handshakeStatus == HandshakeStatus.NEED_UNWRAP) ||
+<span class="fc bfc" id="L520" title="All 2 branches covered.">                    (ignoreHandshakeStatus &amp;&amp; netReadBuffer.position() != position);</span>
+<span class="fc" id="L521">            log.trace(&quot;SSLHandshake handshakeUnwrap: handshakeStatus {} status {}&quot;, handshakeStatus, result.getStatus());</span>
+<span class="fc bfc" id="L522" title="All 4 branches covered.">        } while (netReadBuffer.position() != 0 &amp;&amp; cont);</span>
+
+        // Throw EOF exception for failed read after processing already received data
+        // so that handshake failures are reported correctly
+<span class="fc bfc" id="L526" title="All 2 branches covered.">        if (read == -1)</span>
+<span class="fc" id="L527">            throw new EOFException(&quot;EOF during handshake, handshake status is &quot; + handshakeStatus);</span>
+
+<span class="fc" id="L529">        return result;</span>
+    }
+
+
+    /**
+    * Reads a sequence of bytes from this channel into the given buffer. Reads as much as possible
+    * until either the dst buffer is full or there is no more data in the socket.
+    *
+    * @param dst The buffer into which bytes are to be transferred
+    * @return The number of bytes read, possible zero or -1 if the channel has reached end-of-stream
+    *         and no more data is available
+    * @throws IOException if some other I/O error occurs
+    */
+    @Override
+    public int read(ByteBuffer dst) throws IOException {
+<span class="pc bpc" id="L544" title="1 of 2 branches missed.">        if (state == State.CLOSING) return -1;</span>
+<span class="pc bpc" id="L545" title="1 of 2 branches missed.">        else if (!ready()) return 0;</span>
+
+        //if we have unread decrypted data in appReadBuffer read that into dst buffer.
+<span class="fc" id="L548">        int read = 0;</span>
+<span class="fc bfc" id="L549" title="All 2 branches covered.">        if (appReadBuffer.position() &gt; 0) {</span>
+<span class="fc" id="L550">            read = readFromAppBuffer(dst);</span>
+        }
+
+<span class="fc" id="L553">        boolean readFromNetwork = false;</span>
+<span class="fc" id="L554">        boolean isClosed = false;</span>
+        // Each loop reads at most once from the socket.
+<span class="fc bfc" id="L556" title="All 2 branches covered.">        while (dst.remaining() &gt; 0) {</span>
+<span class="fc" id="L557">            int netread = 0;</span>
+<span class="fc" id="L558">            netReadBuffer = Utils.ensureCapacity(netReadBuffer, netReadBufferSize());</span>
+<span class="pc bpc" id="L559" title="1 of 2 branches missed.">            if (netReadBuffer.remaining() &gt; 0) {</span>
+<span class="fc" id="L560">                netread = readFromSocketChannel();</span>
+<span class="fc bfc" id="L561" title="All 2 branches covered.">                if (netread &gt; 0)</span>
+<span class="fc" id="L562">                    readFromNetwork = true;</span>
+            }
+
+<span class="fc bfc" id="L565" title="All 2 branches covered.">            while (netReadBuffer.position() &gt; 0) {</span>
+<span class="fc" id="L566">                netReadBuffer.flip();</span>
+                SSLEngineResult unwrapResult;
+                try {
+<span class="fc" id="L569">                    unwrapResult = sslEngine.unwrap(netReadBuffer, appReadBuffer);</span>
+<span class="fc bfc" id="L570" title="All 4 branches covered.">                    if (state == State.POST_HANDSHAKE &amp;&amp; appReadBuffer.position() != 0) {</span>
+                        // For TLSv1.3, we have finished processing post-handshake messages since we are now processing data
+<span class="fc" id="L572">                        state = State.READY;</span>
+                    }
+<span class="fc" id="L574">                } catch (SSLException e) {</span>
+                    // For TLSv1.3, handle SSL exceptions while processing post-handshake messages as authentication exceptions
+<span class="pc bpc" id="L576" title="1 of 2 branches missed.">                    if (state == State.POST_HANDSHAKE) {</span>
+<span class="fc" id="L577">                        state = State.HANDSHAKE_FAILED;</span>
+<span class="fc" id="L578">                        throw new SslAuthenticationException(&quot;Failed to process post-handshake messages&quot;, e);</span>
+                    } else
+<span class="nc" id="L580">                        throw e;</span>
+<span class="fc" id="L581">                }</span>
+<span class="fc" id="L582">                netReadBuffer.compact();</span>
+                // reject renegotiation if TLS &lt; 1.3, key updates for TLS 1.3 are allowed
+<span class="fc bfc" id="L584" title="All 2 branches covered.">                if (unwrapResult.getHandshakeStatus() != HandshakeStatus.NOT_HANDSHAKING &amp;&amp;</span>
+<span class="fc bfc" id="L585" title="All 2 branches covered.">                        unwrapResult.getHandshakeStatus() != HandshakeStatus.FINISHED &amp;&amp;</span>
+<span class="fc bfc" id="L586" title="All 2 branches covered.">                        unwrapResult.getStatus() == Status.OK &amp;&amp;</span>
+<span class="fc bfc" id="L587" title="All 2 branches covered.">                        !sslEngine.getSession().getProtocol().equals(TLS13)) {</span>
+<span class="fc" id="L588">                    log.error(&quot;Renegotiation requested, but it is not supported, channelId {}, &quot; +</span>
+                        &quot;appReadBuffer pos {}, netReadBuffer pos {}, netWriteBuffer pos {} handshakeStatus {}&quot;, channelId,
+<span class="fc" id="L590">                        appReadBuffer.position(), netReadBuffer.position(), netWriteBuffer.position(), unwrapResult.getHandshakeStatus());</span>
+<span class="fc" id="L591">                    throw renegotiationException();</span>
+                }
+
+<span class="fc bfc" id="L594" title="All 2 branches covered.">                if (unwrapResult.getStatus() == Status.OK) {</span>
+<span class="fc" id="L595">                    read += readFromAppBuffer(dst);</span>
+<span class="fc bfc" id="L596" title="All 2 branches covered.">                } else if (unwrapResult.getStatus() == Status.BUFFER_OVERFLOW) {</span>
+<span class="fc" id="L597">                    int currentApplicationBufferSize = applicationBufferSize();</span>
+<span class="fc" id="L598">                    appReadBuffer = Utils.ensureCapacity(appReadBuffer, currentApplicationBufferSize);</span>
+<span class="pc bpc" id="L599" title="1 of 2 branches missed.">                    if (appReadBuffer.position() &gt; currentApplicationBufferSize) {</span>
+<span class="nc" id="L600">                        throw new IllegalStateException(&quot;Buffer overflow when available data size (&quot; + appReadBuffer.position() +</span>
+                                                        &quot;) &gt; application buffer size (&quot; + currentApplicationBufferSize + &quot;)&quot;);
+                    }
+
+                    // appReadBuffer will extended upto currentApplicationBufferSize
+                    // we need to read the existing content into dst before we can do unwrap again. If there are no space in dst
+                    // we can break here.
+<span class="fc bfc" id="L607" title="All 2 branches covered.">                    if (dst.hasRemaining())</span>
+<span class="fc" id="L608">                        read += readFromAppBuffer(dst);</span>
+                    else
+                        break;
+<span class="fc bfc" id="L611" title="All 2 branches covered.">                } else if (unwrapResult.getStatus() == Status.BUFFER_UNDERFLOW) {</span>
+<span class="fc" id="L612">                    int currentNetReadBufferSize = netReadBufferSize();</span>
+<span class="fc" id="L613">                    netReadBuffer = Utils.ensureCapacity(netReadBuffer, currentNetReadBufferSize);</span>
+<span class="pc bpc" id="L614" title="1 of 2 branches missed.">                    if (netReadBuffer.position() &gt; currentNetReadBufferSize) {</span>
+<span class="nc" id="L615">                        throw new IllegalStateException(&quot;Buffer underflow when available data size (&quot; + netReadBuffer.position() +</span>
+                                                        &quot;) &gt; packet buffer size (&quot; + currentNetReadBufferSize + &quot;)&quot;);
+                    }
+                    break;
+<span class="pc bpc" id="L619" title="1 of 2 branches missed.">                } else if (unwrapResult.getStatus() == Status.CLOSED) {</span>
+                    // If data has been read and unwrapped, return the data. Close will be handled on the next poll.
+<span class="fc bfc" id="L621" title="All 4 branches covered.">                    if (appReadBuffer.position() == 0 &amp;&amp; read == 0)</span>
+<span class="fc" id="L622">                        throw new EOFException();</span>
+                    else {
+<span class="fc" id="L624">                        isClosed = true;</span>
+<span class="fc" id="L625">                        break;</span>
+                    }
+                }
+<span class="fc" id="L628">            }</span>
+<span class="fc bfc" id="L629" title="All 4 branches covered.">            if (read == 0 &amp;&amp; netread &lt; 0)</span>
+<span class="fc" id="L630">                throw new EOFException(&quot;EOF during read&quot;);</span>
+<span class="fc bfc" id="L631" title="All 4 branches covered.">            if (netread &lt;= 0 || isClosed)</span>
+<span class="fc" id="L632">                break;</span>
+<span class="fc" id="L633">        }</span>
+<span class="fc bfc" id="L634" title="All 4 branches covered.">        updateBytesBuffered(readFromNetwork || read &gt; 0);</span>
+        // If data has been read and unwrapped, return the data even if end-of-stream, channel will be closed
+        // on a subsequent poll.
+<span class="fc" id="L637">        return read;</span>
+    }
+
+
+    /**
+     * Reads a sequence of bytes from this channel into the given buffers.
+     *
+     * @param dsts - The buffers into which bytes are to be transferred.
+     * @return The number of bytes read, possibly zero, or -1 if the channel has reached end-of-stream.
+     * @throws IOException if some other I/O error occurs
+     */
+    @Override
+    public long read(ByteBuffer[] dsts) throws IOException {
+<span class="nc" id="L650">        return read(dsts, 0, dsts.length);</span>
+    }
+
+
+    /**
+     * Reads a sequence of bytes from this channel into a subsequence of the given buffers.
+     * @param dsts - The buffers into which bytes are to be transferred
+     * @param offset - The offset within the buffer array of the first buffer into which bytes are to be transferred; must be non-negative and no larger than dsts.length.
+     * @param length - The maximum number of buffers to be accessed; must be non-negative and no larger than dsts.length - offset
+     * @return The number of bytes read, possibly zero, or -1 if the channel has reached end-of-stream.
+     * @throws IOException if some other I/O error occurs
+     */
+    @Override
+    public long read(ByteBuffer[] dsts, int offset, int length) throws IOException {
+<span class="nc bnc" id="L664" title="All 6 branches missed.">        if ((offset &lt; 0) || (length &lt; 0) || (offset &gt; dsts.length - length))</span>
+<span class="nc" id="L665">            throw new IndexOutOfBoundsException();</span>
+
+<span class="nc" id="L667">        int totalRead = 0;</span>
+<span class="nc" id="L668">        int i = offset;</span>
+<span class="nc bnc" id="L669" title="All 2 branches missed.">        while (i &lt; length) {</span>
+<span class="nc bnc" id="L670" title="All 2 branches missed.">            if (dsts[i].hasRemaining()) {</span>
+<span class="nc" id="L671">                int read = read(dsts[i]);</span>
+<span class="nc bnc" id="L672" title="All 2 branches missed.">                if (read &gt; 0)</span>
+<span class="nc" id="L673">                    totalRead += read;</span>
+                else
+                    break;
+            }
+<span class="nc bnc" id="L677" title="All 2 branches missed.">            if (!dsts[i].hasRemaining()) {</span>
+<span class="nc" id="L678">                i++;</span>
+            }
+        }
+<span class="nc" id="L681">        return totalRead;</span>
+    }
+
+
+    /**
+    * Writes a sequence of bytes to this channel from the given buffer.
+    *
+    * @param src The buffer from which bytes are to be retrieved
+    * @return The number of bytes read from src, possibly zero, or -1 if the channel has reached end-of-stream
+    * @throws IOException If some other I/O error occurs
+    */
+    @Override
+    public int write(ByteBuffer src) throws IOException {
+<span class="pc bpc" id="L694" title="1 of 2 branches missed.">        if (state == State.CLOSING)</span>
+<span class="nc" id="L695">            throw closingException();</span>
+<span class="pc bpc" id="L696" title="1 of 2 branches missed.">        if (!ready())</span>
+<span class="nc" id="L697">            return 0;</span>
+
+<span class="fc" id="L699">        int written = 0;</span>
+<span class="fc bfc" id="L700" title="All 4 branches covered.">        while (flush(netWriteBuffer) &amp;&amp; src.hasRemaining()) {</span>
+<span class="fc" id="L701">            netWriteBuffer.clear();</span>
+<span class="fc" id="L702">            SSLEngineResult wrapResult = sslEngine.wrap(src, netWriteBuffer);</span>
+<span class="fc" id="L703">            netWriteBuffer.flip();</span>
+
+            // reject renegotiation if TLS &lt; 1.3, key updates for TLS 1.3 are allowed
+<span class="fc bfc" id="L706" title="All 2 branches covered.">            if (wrapResult.getHandshakeStatus() != HandshakeStatus.NOT_HANDSHAKING &amp;&amp;</span>
+<span class="pc bpc" id="L707" title="1 of 2 branches missed.">                    wrapResult.getStatus() == Status.OK &amp;&amp;</span>
+<span class="pc bpc" id="L708" title="1 of 2 branches missed.">                    !sslEngine.getSession().getProtocol().equals(TLS13)) {</span>
+<span class="nc" id="L709">                throw renegotiationException();</span>
+            }
+
+<span class="pc bpc" id="L712" title="1 of 2 branches missed.">            if (wrapResult.getStatus() == Status.OK) {</span>
+<span class="fc" id="L713">                written += wrapResult.bytesConsumed();</span>
+<span class="nc bnc" id="L714" title="All 2 branches missed.">            } else if (wrapResult.getStatus() == Status.BUFFER_OVERFLOW) {</span>
+                // BUFFER_OVERFLOW means that the last `wrap` call had no effect, so we expand the buffer and try again
+<span class="nc" id="L716">                netWriteBuffer = Utils.ensureCapacity(netWriteBuffer, netWriteBufferSize());</span>
+<span class="nc" id="L717">                netWriteBuffer.position(netWriteBuffer.limit());</span>
+<span class="nc bnc" id="L718" title="All 2 branches missed.">            } else if (wrapResult.getStatus() == Status.BUFFER_UNDERFLOW) {</span>
+<span class="nc" id="L719">                throw new IllegalStateException(&quot;SSL BUFFER_UNDERFLOW during write&quot;);</span>
+<span class="nc bnc" id="L720" title="All 2 branches missed.">            } else if (wrapResult.getStatus() == Status.CLOSED) {</span>
+<span class="nc" id="L721">                throw new EOFException();</span>
+            }
+<span class="fc" id="L723">        }</span>
+<span class="fc" id="L724">        return written;</span>
+    }
+
+    /**
+    * Writes a sequence of bytes to this channel from the subsequence of the given buffers.
+    *
+    * @param srcs The buffers from which bytes are to be retrieved
+    * @param offset The offset within the buffer array of the first buffer from which bytes are to be retrieved; must be non-negative and no larger than srcs.length.
+    * @param length - The maximum number of buffers to be accessed; must be non-negative and no larger than srcs.length - offset.
+    * @return returns no.of bytes written , possibly zero.
+    * @throws IOException If some other I/O error occurs
+    */
+    @Override
+    public long write(ByteBuffer[] srcs, int offset, int length) throws IOException {
+<span class="pc bpc" id="L738" title="3 of 6 branches missed.">        if ((offset &lt; 0) || (length &lt; 0) || (offset &gt; srcs.length - length))</span>
+<span class="nc" id="L739">            throw new IndexOutOfBoundsException();</span>
+<span class="fc" id="L740">        int totalWritten = 0;</span>
+<span class="fc" id="L741">        int i = offset;</span>
+<span class="fc bfc" id="L742" title="All 2 branches covered.">        while (i &lt; length) {</span>
+<span class="fc bfc" id="L743" title="All 4 branches covered.">            if (srcs[i].hasRemaining() || hasPendingWrites()) {</span>
+<span class="fc" id="L744">                int written = write(srcs[i]);</span>
+<span class="fc bfc" id="L745" title="All 2 branches covered.">                if (written &gt; 0) {</span>
+<span class="fc" id="L746">                    totalWritten += written;</span>
+                }
+            }
+<span class="fc bfc" id="L749" title="All 4 branches covered.">            if (!srcs[i].hasRemaining() &amp;&amp; !hasPendingWrites()) {</span>
+<span class="fc" id="L750">                i++;</span>
+            } else {
+                // if we are unable to write the current buffer to socketChannel we should break,
+                // as we might have reached max socket send buffer size.
+                break;
+            }
+        }
+<span class="fc" id="L757">        return totalWritten;</span>
+    }
+
+    /**
+    * Writes a sequence of bytes to this channel from the given buffers.
+    *
+    * @param srcs The buffers from which bytes are to be retrieved
+    * @return returns no.of bytes consumed by SSLEngine.wrap , possibly zero.
+    * @throws IOException If some other I/O error occurs
+    */
+    @Override
+    public long write(ByteBuffer[] srcs) throws IOException {
+<span class="fc" id="L769">        return write(srcs, 0, srcs.length);</span>
+    }
+
+
+    /**
+     * SSLSession's peerPrincipal for the remote host.
+     * @return Principal
+     */
+    public Principal peerPrincipal() {
+        try {
+<span class="fc" id="L779">            return sslEngine.getSession().getPeerPrincipal();</span>
+<span class="fc" id="L780">        } catch (SSLPeerUnverifiedException se) {</span>
+<span class="fc" id="L781">            log.debug(&quot;SSL peer is not authenticated, returning ANONYMOUS instead&quot;);</span>
+<span class="fc" id="L782">            return KafkaPrincipal.ANONYMOUS;</span>
+        }
+    }
+
+    /**
+     * returns an SSL Session after the handshake is established
+     * throws IllegalStateException if the handshake is not established
+     */
+    public SSLSession sslSession() throws IllegalStateException {
+<span class="fc" id="L791">        return sslEngine.getSession();</span>
+    }
+
+    /**
+     * Adds interestOps to SelectionKey of the TransportLayer
+     * @param ops SelectionKey interestOps
+     */
+    @Override
+    public void addInterestOps(int ops) {
+<span class="pc bpc" id="L800" title="1 of 2 branches missed.">        if (!key.isValid())</span>
+<span class="nc" id="L801">            throw new CancelledKeyException();</span>
+<span class="pc bpc" id="L802" title="1 of 2 branches missed.">        else if (!ready())</span>
+<span class="nc" id="L803">            throw new IllegalStateException(&quot;handshake is not completed&quot;);</span>
+
+<span class="fc" id="L805">        key.interestOps(key.interestOps() | ops);</span>
+<span class="fc" id="L806">    }</span>
+
+    /**
+     * removes interestOps to SelectionKey of the TransportLayer
+     * @param ops SelectionKey interestOps
+     */
+    @Override
+    public void removeInterestOps(int ops) {
+<span class="pc bpc" id="L814" title="1 of 2 branches missed.">        if (!key.isValid())</span>
+<span class="nc" id="L815">            throw new CancelledKeyException();</span>
+<span class="fc bfc" id="L816" title="All 2 branches covered.">        else if (!ready())</span>
+<span class="fc" id="L817">            throw new IllegalStateException(&quot;handshake is not completed&quot;);</span>
+
+<span class="fc" id="L819">        key.interestOps(key.interestOps() &amp; ~ops);</span>
+<span class="fc" id="L820">    }</span>
+
+
+    /**
+     * returns delegatedTask for the SSLEngine.
+     */
+    protected Runnable delegatedTask() {
+<span class="fc" id="L827">        return sslEngine.getDelegatedTask();</span>
+    }
+
+    /**
+     * transfers appReadBuffer contents (decrypted data) into dst bytebuffer
+     * @param dst ByteBuffer
+     */
+    private int readFromAppBuffer(ByteBuffer dst) {
+<span class="fc" id="L835">        appReadBuffer.flip();</span>
+<span class="fc" id="L836">        int remaining = Math.min(appReadBuffer.remaining(), dst.remaining());</span>
+<span class="fc bfc" id="L837" title="All 2 branches covered.">        if (remaining &gt; 0) {</span>
+<span class="fc" id="L838">            int limit = appReadBuffer.limit();</span>
+<span class="fc" id="L839">            appReadBuffer.limit(appReadBuffer.position() + remaining);</span>
+<span class="fc" id="L840">            dst.put(appReadBuffer);</span>
+<span class="fc" id="L841">            appReadBuffer.limit(limit);</span>
+        }
+<span class="fc" id="L843">        appReadBuffer.compact();</span>
+<span class="fc" id="L844">        return remaining;</span>
+    }
+
+    protected int netReadBufferSize() {
+<span class="fc" id="L848">        return sslEngine.getSession().getPacketBufferSize();</span>
+    }
+
+    protected int netWriteBufferSize() {
+<span class="fc" id="L852">        return sslEngine.getSession().getPacketBufferSize();</span>
+    }
+
+    protected int applicationBufferSize() {
+<span class="fc" id="L856">        return sslEngine.getSession().getApplicationBufferSize();</span>
+    }
+
+    protected ByteBuffer netReadBuffer() {
+<span class="fc" id="L860">        return netReadBuffer;</span>
+    }
+
+    // Visibility for testing
+    protected ByteBuffer appReadBuffer() {
+<span class="fc" id="L865">        return appReadBuffer;</span>
+    }
+
+    /**
+     * SSL exceptions are propagated as authentication failures so that clients can avoid
+     * retries and report the failure. If `flush` is true, exceptions are propagated after
+     * any pending outgoing bytes are flushed to ensure that the peer is notified of the failure.
+     */
+    private void handshakeFailure(SSLException sslException, boolean flush) throws IOException {
+        //Release all resources such as internal buffers that SSLEngine is managing
+<span class="fc" id="L875">        sslEngine.closeOutbound();</span>
+        try {
+<span class="fc" id="L877">            sslEngine.closeInbound();</span>
+<span class="nc" id="L878">        } catch (SSLException e) {</span>
+<span class="nc" id="L879">            log.debug(&quot;SSLEngine.closeInBound() raised an exception.&quot;, e);</span>
+<span class="fc" id="L880">        }</span>
+
+<span class="fc" id="L882">        state = State.HANDSHAKE_FAILED;</span>
+<span class="fc" id="L883">        handshakeException = new SslAuthenticationException(&quot;SSL handshake failed&quot;, sslException);</span>
+
+        // Attempt to flush any outgoing bytes. If flush doesn't complete, delay exception handling until outgoing bytes
+        // are flushed. If write fails because remote end has closed the channel, log the I/O exception and  continue to
+        // handle the handshake failure as an authentication exception.
+        try {
+<span class="fc bfc" id="L889" title="All 4 branches covered.">            if (!flush || flush(netWriteBuffer))</span>
+<span class="fc" id="L890">                throw handshakeException;</span>
+<span class="nc" id="L891">        } catch (IOException e) {</span>
+<span class="nc" id="L892">            log.debug(&quot;Failed to flush all bytes before closing channel&quot;, e);</span>
+<span class="nc" id="L893">            throw handshakeException;</span>
+<span class="fc" id="L894">        }</span>
+<span class="fc" id="L895">    }</span>
+
+    // SSL handshake failures are typically thrown as SSLHandshakeException, SSLProtocolException,
+    // SSLPeerUnverifiedException or SSLKeyException if the cause is known. These exceptions indicate
+    // authentication failures (e.g. configuration errors) which should not be retried. But the SSL engine
+    // may also throw exceptions using the base class SSLException in a few cases:
+    //   a) If there are no matching ciphers or TLS version or the private key is invalid, client will be
+    //      unable to process the server message and an SSLException is thrown:
+    //      javax.net.ssl.SSLException: Unrecognized SSL message, plaintext connection?
+    //   b) If server closes the connection gracefully during handshake, client may receive close_notify
+    //      and and an SSLException is thrown:
+    //      javax.net.ssl.SSLException: Received close_notify during handshake
+    // We want to handle a) as a non-retriable SslAuthenticationException and b) as a retriable IOException.
+    // To do this we need to rely on the exception string. Since it is safer to throw a retriable exception
+    // when we are not sure, we will treat only the first exception string as a handshake exception.
+    private void maybeProcessHandshakeFailure(SSLException sslException, boolean flush, IOException ioException) throws IOException {
+<span class="pc bpc" id="L911" title="2 of 8 branches missed.">        if (sslException instanceof SSLHandshakeException || sslException instanceof SSLProtocolException ||</span>
+                sslException instanceof SSLPeerUnverifiedException || sslException instanceof SSLKeyException ||
+<span class="pc bpc" id="L913" title="1 of 2 branches missed.">                sslException.getMessage().contains(&quot;Unrecognized SSL message&quot;) ||</span>
+<span class="nc bnc" id="L914" title="All 2 branches missed.">                sslException.getMessage().contains(&quot;Received fatal alert: &quot;))</span>
+<span class="fc" id="L915">            handshakeFailure(sslException, flush);</span>
+<span class="nc bnc" id="L916" title="All 2 branches missed.">        else if (ioException == null)</span>
+<span class="nc" id="L917">            throw sslException;</span>
+        else {
+<span class="nc" id="L919">            log.debug(&quot;SSLException while unwrapping data after IOException, original IOException will be propagated&quot;, sslException);</span>
+<span class="nc" id="L920">            throw ioException;</span>
+        }
+<span class="fc" id="L922">    }</span>
+
+    // If handshake has already failed, throw the authentication exception.
+    private void maybeThrowSslAuthenticationException() {
+<span class="fc bfc" id="L926" title="All 2 branches covered.">        if (handshakeException != null)</span>
+<span class="fc" id="L927">            throw handshakeException;</span>
+<span class="fc" id="L928">    }</span>
+
+    @Override
+    public boolean isMute() {
+<span class="nc bnc" id="L932" title="All 4 branches missed.">        return key.isValid() &amp;&amp; (key.interestOps() &amp; SelectionKey.OP_READ) == 0;</span>
+    }
+
+    @Override
+    public boolean hasBytesBuffered() {
+<span class="fc" id="L937">        return hasBytesBuffered;</span>
+    }
+
+    // Update `hasBytesBuffered` status. If any bytes were read from the network or
+    // if data was returned from read, `hasBytesBuffered` is set to true if any buffered
+    // data is still remaining. If not, `hasBytesBuffered` is set to false since no progress
+    // can be made until more data is available to read from the network.
+    private void updateBytesBuffered(boolean madeProgress) {
+<span class="fc bfc" id="L945" title="All 2 branches covered.">        if (madeProgress)</span>
+<span class="fc bfc" id="L946" title="All 4 branches covered.">            hasBytesBuffered = netReadBuffer.position() != 0 || appReadBuffer.position() != 0;</span>
+        else
+<span class="fc" id="L948">            hasBytesBuffered = false;</span>
+<span class="fc" id="L949">    }</span>
+
+    @Override
+    public long transferFrom(FileChannel fileChannel, long position, long count) throws IOException {
+<span class="nc bnc" id="L953" title="All 2 branches missed.">        if (state == State.CLOSING)</span>
+<span class="nc" id="L954">            throw closingException();</span>
+<span class="nc bnc" id="L955" title="All 2 branches missed.">        if (state != State.READY)</span>
+<span class="nc" id="L956">            return 0;</span>
+
+<span class="nc bnc" id="L958" title="All 2 branches missed.">        if (!flush(netWriteBuffer))</span>
+<span class="nc" id="L959">            return 0;</span>
+
+<span class="nc" id="L961">        long channelSize = fileChannel.size();</span>
+<span class="nc bnc" id="L962" title="All 2 branches missed.">        if (position &gt; channelSize)</span>
+<span class="nc" id="L963">            return 0;</span>
+<span class="nc" id="L964">        int totalBytesToWrite = (int) Math.min(Math.min(count, channelSize - position), Integer.MAX_VALUE);</span>
+
+<span class="nc bnc" id="L966" title="All 2 branches missed.">        if (fileChannelBuffer == null) {</span>
+            // Pick a size that allows for reasonably efficient disk reads, keeps the memory overhead per connection
+            // manageable and can typically be drained in a single `write` call. The `netWriteBuffer` is typically 16k
+            // and the socket send buffer is 100k by default, so 32k is a good number given the mentioned trade-offs.
+<span class="nc" id="L970">            int transferSize = 32768;</span>
+            // Allocate a direct buffer to avoid one heap to heap buffer copy. SSLEngine copies the source
+            // buffer (fileChannelBuffer) to the destination buffer (netWriteBuffer) and then encrypts in-place.
+            // FileChannel.read() to a heap buffer requires a copy from a direct buffer to a heap buffer, which is not
+            // useful here.
+<span class="nc" id="L975">            fileChannelBuffer = ByteBuffer.allocateDirect(transferSize);</span>
+            // The loop below drains any remaining bytes from the buffer before reading from disk, so we ensure there
+            // are no remaining bytes in the empty buffer
+<span class="nc" id="L978">            fileChannelBuffer.position(fileChannelBuffer.limit());</span>
+        }
+
+<span class="nc" id="L981">        int totalBytesWritten = 0;</span>
+<span class="nc" id="L982">        long pos = position;</span>
+        try {
+<span class="nc bnc" id="L984" title="All 2 branches missed.">            while (totalBytesWritten &lt; totalBytesToWrite) {</span>
+<span class="nc bnc" id="L985" title="All 2 branches missed.">                if (!fileChannelBuffer.hasRemaining()) {</span>
+<span class="nc" id="L986">                    fileChannelBuffer.clear();</span>
+<span class="nc" id="L987">                    int bytesRemaining = totalBytesToWrite - totalBytesWritten;</span>
+<span class="nc bnc" id="L988" title="All 2 branches missed.">                    if (bytesRemaining &lt; fileChannelBuffer.limit())</span>
+<span class="nc" id="L989">                        fileChannelBuffer.limit(bytesRemaining);</span>
+<span class="nc" id="L990">                    int bytesRead = fileChannel.read(fileChannelBuffer, pos);</span>
+<span class="nc bnc" id="L991" title="All 2 branches missed.">                    if (bytesRead &lt;= 0)</span>
+<span class="nc" id="L992">                        break;</span>
+<span class="nc" id="L993">                    fileChannelBuffer.flip();</span>
+                }
+<span class="nc" id="L995">                int networkBytesWritten = write(fileChannelBuffer);</span>
+<span class="nc" id="L996">                totalBytesWritten += networkBytesWritten;</span>
+                // In the case of a partial write we only return the written bytes to the caller. As a result, the
+                // `position` passed in the next `transferFrom` call won't include the bytes remaining in
+                // `fileChannelBuffer`. By draining `fileChannelBuffer` first, we ensure we update `pos` before
+                // we invoke `fileChannel.read`.
+<span class="nc bnc" id="L1001" title="All 2 branches missed.">                if (fileChannelBuffer.hasRemaining())</span>
+<span class="nc" id="L1002">                    break;</span>
+<span class="nc" id="L1003">                pos += networkBytesWritten;</span>
+<span class="nc" id="L1004">            }</span>
+<span class="nc" id="L1005">            return totalBytesWritten;</span>
+<span class="nc" id="L1006">        } catch (IOException e) {</span>
+<span class="nc bnc" id="L1007" title="All 2 branches missed.">            if (totalBytesWritten &gt; 0)</span>
+<span class="nc" id="L1008">                return totalBytesWritten;</span>
+<span class="nc" id="L1009">            throw e;</span>
+        }
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

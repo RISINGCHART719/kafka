@@ -1,0 +1,238 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>StopReplicaRequest.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common.requests</a> &gt; <span class="el_source">StopReplicaRequest.java</span></div><h1>StopReplicaRequest.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.common.requests;
+
+import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.message.StopReplicaRequestData;
+import org.apache.kafka.common.message.StopReplicaRequestData.StopReplicaPartitionState;
+import org.apache.kafka.common.message.StopReplicaRequestData.StopReplicaPartitionV0;
+import org.apache.kafka.common.message.StopReplicaRequestData.StopReplicaTopicV1;
+import org.apache.kafka.common.message.StopReplicaRequestData.StopReplicaTopicState;
+import org.apache.kafka.common.message.StopReplicaResponseData;
+import org.apache.kafka.common.message.StopReplicaResponseData.StopReplicaPartitionError;
+import org.apache.kafka.common.protocol.ApiKeys;
+import org.apache.kafka.common.protocol.ByteBufferAccessor;
+import org.apache.kafka.common.protocol.Errors;
+import org.apache.kafka.common.utils.MappedIterator;
+import org.apache.kafka.common.utils.Utils;
+
+import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
+
+public class StopReplicaRequest extends AbstractControlRequest {
+
+    public static class Builder extends AbstractControlRequest.Builder&lt;StopReplicaRequest&gt; {
+        private final boolean deletePartitions;
+        private final List&lt;StopReplicaTopicState&gt; topicStates;
+
+        public Builder(short version, int controllerId, int controllerEpoch, long brokerEpoch, long maxBrokerEpoch,
+                       boolean deletePartitions, List&lt;StopReplicaTopicState&gt; topicStates) {
+<span class="fc" id="L48">            super(ApiKeys.STOP_REPLICA, version, controllerId, controllerEpoch, brokerEpoch, maxBrokerEpoch);</span>
+<span class="fc" id="L49">            this.deletePartitions = deletePartitions;</span>
+<span class="fc" id="L50">            this.topicStates = topicStates;</span>
+<span class="fc" id="L51">        }</span>
+
+        public StopReplicaRequest build(short version) {
+<span class="fc" id="L54">            StopReplicaRequestData data = new StopReplicaRequestData()</span>
+<span class="fc" id="L55">                .setControllerId(controllerId)</span>
+<span class="fc" id="L56">                .setControllerEpoch(controllerEpoch)</span>
+<span class="fc" id="L57">                .setBrokerEpoch(brokerEpoch)</span>
+<span class="fc" id="L58">                .setBrokerEpoch(brokerEpoch)</span>
+<span class="fc" id="L59">                .setMaxBrokerEpoch(maxBrokerEpoch);</span>
+
+<span class="fc bfc" id="L61" title="All 2 branches covered.">            if (version &gt;= 4) {</span>
+<span class="fc" id="L62">                data.setTopicStates(topicStates);</span>
+<span class="fc bfc" id="L63" title="All 2 branches covered.">            } else if (version &gt;= 1) {</span>
+<span class="fc" id="L64">                data.setDeletePartitions(deletePartitions);</span>
+<span class="fc" id="L65">                List&lt;StopReplicaTopicV1&gt; topics = topicStates.stream().map(topic -&gt;</span>
+<span class="fc" id="L66">                    new StopReplicaTopicV1()</span>
+<span class="fc" id="L67">                        .setName(topic.topicName())</span>
+<span class="fc" id="L68">                        .setPartitionIndexes(topic.partitionStates().stream()</span>
+<span class="fc" id="L69">                            .map(StopReplicaPartitionState::partitionIndex)</span>
+<span class="fc" id="L70">                            .collect(Collectors.toList())))</span>
+<span class="fc" id="L71">                    .collect(Collectors.toList());</span>
+<span class="fc" id="L72">                data.setTopics(topics);</span>
+<span class="fc" id="L73">            } else {</span>
+<span class="fc" id="L74">                data.setDeletePartitions(deletePartitions);</span>
+<span class="fc" id="L75">                List&lt;StopReplicaPartitionV0&gt; partitions = topicStates.stream().flatMap(topic -&gt;</span>
+<span class="fc" id="L76">                    topic.partitionStates().stream().map(partition -&gt;</span>
+<span class="fc" id="L77">                        new StopReplicaPartitionV0()</span>
+<span class="fc" id="L78">                            .setTopicName(topic.topicName())</span>
+<span class="fc" id="L79">                            .setPartitionIndex(partition.partitionIndex())))</span>
+<span class="fc" id="L80">                    .collect(Collectors.toList());</span>
+<span class="fc" id="L81">                data.setUngroupedPartitions(partitions);</span>
+            }
+
+<span class="fc" id="L84">            return new StopReplicaRequest(data, version);</span>
+        }
+
+        @Override
+        public String toString() {
+<span class="nc" id="L89">            StringBuilder bld = new StringBuilder();</span>
+<span class="nc" id="L90">            bld.append(&quot;(type=StopReplicaRequest&quot;).</span>
+<span class="nc" id="L91">                append(&quot;, controllerId=&quot;).append(controllerId).</span>
+<span class="nc" id="L92">                append(&quot;, controllerEpoch=&quot;).append(controllerEpoch).</span>
+<span class="nc" id="L93">                append(&quot;, brokerEpoch=&quot;).append(brokerEpoch).</span>
+<span class="nc" id="L94">                append(&quot;, maxBrokerEpoch=&quot;).append(maxBrokerEpoch).</span>
+<span class="nc" id="L95">                append(&quot;, deletePartitions=&quot;).append(deletePartitions).</span>
+<span class="nc" id="L96">                append(&quot;, topicStates=&quot;).append(Utils.join(topicStates, &quot;,&quot;)).</span>
+<span class="nc" id="L97">                append(&quot;)&quot;);</span>
+<span class="nc" id="L98">            return bld.toString();</span>
+        }
+
+        public List&lt;StopReplicaTopicState&gt; topicStates() {
+<span class="nc" id="L102">            return topicStates;</span>
+        }
+
+        public boolean deletePartitions() {
+<span class="nc" id="L106">            return deletePartitions;</span>
+        }
+
+        public long brokerEpoch() {
+<span class="nc" id="L110">            return brokerEpoch;</span>
+        }
+    }
+
+    private final StopReplicaRequestData data;
+
+    private StopReplicaRequest(StopReplicaRequestData data, short version) {
+<span class="fc" id="L117">        super(ApiKeys.STOP_REPLICA, version);</span>
+<span class="fc" id="L118">        this.data = data;</span>
+<span class="fc" id="L119">    }</span>
+
+    @Override
+    public StopReplicaResponse getErrorResponse(int throttleTimeMs, Throwable e) {
+<span class="fc" id="L123">        Errors error = Errors.forException(e);</span>
+
+<span class="fc" id="L125">        StopReplicaResponseData data = new StopReplicaResponseData();</span>
+<span class="fc" id="L126">        data.setErrorCode(error.code());</span>
+
+<span class="fc" id="L128">        List&lt;StopReplicaPartitionError&gt; partitions = new ArrayList&lt;&gt;();</span>
+<span class="fc bfc" id="L129" title="All 2 branches covered.">        for (StopReplicaTopicState topic : topicStates()) {</span>
+<span class="fc bfc" id="L130" title="All 2 branches covered.">            for (StopReplicaPartitionState partition : topic.partitionStates()) {</span>
+<span class="fc" id="L131">                partitions.add(new StopReplicaPartitionError()</span>
+<span class="fc" id="L132">                    .setTopicName(topic.topicName())</span>
+<span class="fc" id="L133">                    .setPartitionIndex(partition.partitionIndex())</span>
+<span class="fc" id="L134">                    .setErrorCode(error.code()));</span>
+<span class="fc" id="L135">            }</span>
+<span class="fc" id="L136">        }</span>
+<span class="fc" id="L137">        data.setPartitionErrors(partitions);</span>
+
+<span class="fc" id="L139">        return new StopReplicaResponse(data);</span>
+    }
+
+    /**
+     * Note that this method has allocation overhead per iterated element, so callers should copy the result into
+     * another collection if they need to iterate more than once.
+     *
+     * Implementation note: we should strive to avoid allocation overhead per element, see
+     * `UpdateMetadataRequest.partitionStates()` for the preferred approach. That's not possible in this case and
+     * StopReplicaRequest should be relatively rare in comparison to other request types.
+     */
+    public Iterable&lt;StopReplicaTopicState&gt; topicStates() {
+<span class="fc bfc" id="L151" title="All 2 branches covered.">        if (version() &lt; 1) {</span>
+<span class="fc" id="L152">            Map&lt;String, StopReplicaTopicState&gt; topicStates = new HashMap&lt;&gt;();</span>
+<span class="fc bfc" id="L153" title="All 2 branches covered.">            for (StopReplicaPartitionV0 partition : data.ungroupedPartitions()) {</span>
+<span class="fc" id="L154">                StopReplicaTopicState topicState = topicStates.computeIfAbsent(partition.topicName(),</span>
+<span class="fc" id="L155">                    topic -&gt; new StopReplicaTopicState().setTopicName(topic));</span>
+<span class="fc" id="L156">                topicState.partitionStates().add(new StopReplicaPartitionState()</span>
+<span class="fc" id="L157">                    .setPartitionIndex(partition.partitionIndex())</span>
+<span class="fc" id="L158">                    .setDeletePartition(data.deletePartitions()));</span>
+<span class="fc" id="L159">            }</span>
+<span class="fc" id="L160">            return topicStates.values();</span>
+<span class="fc bfc" id="L161" title="All 2 branches covered.">        } else if (version() &lt; 4) {</span>
+<span class="fc" id="L162">            return () -&gt; new MappedIterator&lt;&gt;(data.topics().iterator(), topic -&gt;</span>
+<span class="fc" id="L163">                new StopReplicaTopicState()</span>
+<span class="fc" id="L164">                    .setTopicName(topic.name())</span>
+<span class="fc" id="L165">                    .setPartitionStates(topic.partitionIndexes().stream()</span>
+<span class="fc" id="L166">                        .map(partition -&gt; new StopReplicaPartitionState()</span>
+<span class="fc" id="L167">                            .setPartitionIndex(partition)</span>
+<span class="fc" id="L168">                            .setDeletePartition(data.deletePartitions()))</span>
+<span class="fc" id="L169">                        .collect(Collectors.toList())));</span>
+        } else {
+<span class="fc" id="L171">            return data.topicStates();</span>
+        }
+    }
+
+    public Map&lt;TopicPartition, StopReplicaPartitionState&gt; partitionStates() {
+<span class="fc" id="L176">        Map&lt;TopicPartition, StopReplicaPartitionState&gt; partitionStates = new HashMap&lt;&gt;();</span>
+
+<span class="fc bfc" id="L178" title="All 2 branches covered.">        if (version() &lt; 1) {</span>
+<span class="fc bfc" id="L179" title="All 2 branches covered.">            for (StopReplicaPartitionV0 partition : data.ungroupedPartitions()) {</span>
+<span class="fc" id="L180">                partitionStates.put(</span>
+<span class="fc" id="L181">                    new TopicPartition(partition.topicName(), partition.partitionIndex()),</span>
+                    new StopReplicaPartitionState()
+<span class="fc" id="L183">                        .setPartitionIndex(partition.partitionIndex())</span>
+<span class="fc" id="L184">                        .setDeletePartition(data.deletePartitions()));</span>
+<span class="fc" id="L185">            }</span>
+<span class="fc bfc" id="L186" title="All 2 branches covered.">        } else if (version() &lt; 4) {</span>
+<span class="fc bfc" id="L187" title="All 2 branches covered.">            for (StopReplicaTopicV1 topic : data.topics()) {</span>
+<span class="fc bfc" id="L188" title="All 2 branches covered.">                for (Integer partitionIndex : topic.partitionIndexes()) {</span>
+<span class="fc" id="L189">                    partitionStates.put(</span>
+<span class="fc" id="L190">                        new TopicPartition(topic.name(), partitionIndex),</span>
+                        new StopReplicaPartitionState()
+<span class="fc" id="L192">                            .setPartitionIndex(partitionIndex)</span>
+<span class="fc" id="L193">                            .setDeletePartition(data.deletePartitions()));</span>
+<span class="fc" id="L194">                }</span>
+<span class="fc" id="L195">            }</span>
+        } else {
+<span class="fc bfc" id="L197" title="All 2 branches covered.">            for (StopReplicaTopicState topicState : data.topicStates()) {</span>
+<span class="fc bfc" id="L198" title="All 2 branches covered.">                for (StopReplicaPartitionState partitionState: topicState.partitionStates()) {</span>
+<span class="fc" id="L199">                    partitionStates.put(</span>
+<span class="fc" id="L200">                        new TopicPartition(topicState.topicName(), partitionState.partitionIndex()),</span>
+                        partitionState);
+<span class="fc" id="L202">                }</span>
+<span class="fc" id="L203">            }</span>
+        }
+
+<span class="fc" id="L206">        return partitionStates;</span>
+    }
+
+    @Override
+    public int controllerId() {
+<span class="nc" id="L211">        return data.controllerId();</span>
+    }
+
+    @Override
+    public int controllerEpoch() {
+<span class="nc" id="L216">        return data.controllerEpoch();</span>
+    }
+
+    @Override
+    public long brokerEpoch() {
+<span class="nc" id="L221">        return data.brokerEpoch();</span>
+    }
+
+    @Override
+    public long maxBrokerEpoch() {
+<span class="nc" id="L226">        return data.maxBrokerEpoch();</span>
+    }
+
+    public static StopReplicaRequest parse(ByteBuffer buffer, short version) {
+<span class="fc" id="L230">        return new StopReplicaRequest(new StopReplicaRequestData(new ByteBufferAccessor(buffer), version), version);</span>
+    }
+
+    @Override
+    public StopReplicaRequestData data() {
+<span class="fc" id="L235">        return data;</span>
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

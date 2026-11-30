@@ -1,0 +1,1059 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>FetchSnapshotResponseData.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common.message</a> &gt; <span class="el_source">FetchSnapshotResponseData.java</span></div><h1>FetchSnapshotResponseData.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+// THIS CODE IS AUTOMATICALLY GENERATED.  DO NOT EDIT.
+
+package org.apache.kafka.common.message;
+
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Objects;
+import org.apache.kafka.common.errors.UnsupportedVersionException;
+import org.apache.kafka.common.protocol.ApiMessage;
+import org.apache.kafka.common.protocol.Message;
+import org.apache.kafka.common.protocol.MessageSizeAccumulator;
+import org.apache.kafka.common.protocol.MessageUtil;
+import org.apache.kafka.common.protocol.ObjectSerializationCache;
+import org.apache.kafka.common.protocol.Readable;
+import org.apache.kafka.common.protocol.Writable;
+import org.apache.kafka.common.protocol.types.CompactArrayOf;
+import org.apache.kafka.common.protocol.types.Field;
+import org.apache.kafka.common.protocol.types.RawTaggedField;
+import org.apache.kafka.common.protocol.types.RawTaggedFieldWriter;
+import org.apache.kafka.common.protocol.types.Schema;
+import org.apache.kafka.common.protocol.types.Type;
+import org.apache.kafka.common.record.BaseRecords;
+import org.apache.kafka.common.record.MemoryRecords;
+import org.apache.kafka.common.utils.ByteUtils;
+
+import static org.apache.kafka.common.protocol.types.Field.TaggedFieldsSection;
+
+
+public class FetchSnapshotResponseData implements ApiMessage {
+    int throttleTimeMs;
+    short errorCode;
+    List&lt;TopicSnapshot&gt; topics;
+    private List&lt;RawTaggedField&gt; _unknownTaggedFields;
+    
+<span class="fc" id="L53">    public static final Schema SCHEMA_0 =</span>
+        new Schema(
+            new Field(&quot;throttle_time_ms&quot;, Type.INT32, &quot;The duration in milliseconds for which the request was throttled due to a quota violation, or zero if the request did not violate any quota.&quot;),
+            new Field(&quot;error_code&quot;, Type.INT16, &quot;The top level response error code.&quot;),
+            new Field(&quot;topics&quot;, new CompactArrayOf(TopicSnapshot.SCHEMA_0), &quot;The topics to fetch.&quot;),
+<span class="fc" id="L58">            TaggedFieldsSection.of(</span>
+            )
+        );
+    
+<span class="fc" id="L62">    public static final Schema[] SCHEMAS = new Schema[] {</span>
+        SCHEMA_0
+    };
+    
+    public static final short LOWEST_SUPPORTED_VERSION = 0;
+    public static final short HIGHEST_SUPPORTED_VERSION = 0;
+    
+<span class="nc" id="L69">    public FetchSnapshotResponseData(Readable _readable, short _version) {</span>
+<span class="nc" id="L70">        read(_readable, _version);</span>
+<span class="nc" id="L71">    }</span>
+    
+<span class="fc" id="L73">    public FetchSnapshotResponseData() {</span>
+<span class="fc" id="L74">        this.throttleTimeMs = 0;</span>
+<span class="fc" id="L75">        this.errorCode = (short) 0;</span>
+<span class="fc" id="L76">        this.topics = new ArrayList&lt;TopicSnapshot&gt;(0);</span>
+<span class="fc" id="L77">    }</span>
+    
+    @Override
+    public short apiKey() {
+<span class="nc" id="L81">        return 59;</span>
+    }
+    
+    @Override
+    public short lowestSupportedVersion() {
+<span class="nc" id="L86">        return 0;</span>
+    }
+    
+    @Override
+    public short highestSupportedVersion() {
+<span class="fc" id="L91">        return 0;</span>
+    }
+    
+    @Override
+    public void read(Readable _readable, short _version) {
+<span class="nc" id="L96">        this.throttleTimeMs = _readable.readInt();</span>
+<span class="nc" id="L97">        this.errorCode = _readable.readShort();</span>
+        {
+            int arrayLength;
+<span class="nc" id="L100">            arrayLength = _readable.readUnsignedVarint() - 1;</span>
+<span class="nc bnc" id="L101" title="All 2 branches missed.">            if (arrayLength &lt; 0) {</span>
+<span class="nc" id="L102">                throw new RuntimeException(&quot;non-nullable field topics was serialized as null&quot;);</span>
+            } else {
+<span class="nc" id="L104">                ArrayList&lt;TopicSnapshot&gt; newCollection = new ArrayList&lt;&gt;(arrayLength);</span>
+<span class="nc bnc" id="L105" title="All 2 branches missed.">                for (int i = 0; i &lt; arrayLength; i++) {</span>
+<span class="nc" id="L106">                    newCollection.add(new TopicSnapshot(_readable, _version));</span>
+                }
+<span class="nc" id="L108">                this.topics = newCollection;</span>
+            }
+        }
+<span class="nc" id="L111">        this._unknownTaggedFields = null;</span>
+<span class="nc" id="L112">        int _numTaggedFields = _readable.readUnsignedVarint();</span>
+<span class="nc bnc" id="L113" title="All 2 branches missed.">        for (int _i = 0; _i &lt; _numTaggedFields; _i++) {</span>
+<span class="nc" id="L114">            int _tag = _readable.readUnsignedVarint();</span>
+<span class="nc" id="L115">            int _size = _readable.readUnsignedVarint();</span>
+<span class="nc" id="L116">            switch (_tag) {</span>
+                default:
+<span class="nc" id="L118">                    this._unknownTaggedFields = _readable.readUnknownTaggedField(this._unknownTaggedFields, _tag, _size);</span>
+                    break;
+            }
+        }
+<span class="nc" id="L122">    }</span>
+    
+    @Override
+    public void write(Writable _writable, ObjectSerializationCache _cache, short _version) {
+<span class="nc" id="L126">        doWrite(_writable, _cache, _version);</span>
+<span class="nc" id="L127">    }</span>
+    
+    public void doWrite(Writable _writable, ObjectSerializationCache _cache, short _version) {
+<span class="nc" id="L130">        int _numTaggedFields = 0;</span>
+<span class="nc" id="L131">        _writable.writeInt(throttleTimeMs);</span>
+<span class="nc" id="L132">        _writable.writeShort(errorCode);</span>
+<span class="nc" id="L133">        _writable.writeUnsignedVarint(topics.size() + 1);</span>
+<span class="nc bnc" id="L134" title="All 2 branches missed.">        for (TopicSnapshot topicsElement : topics) {</span>
+<span class="nc" id="L135">            topicsElement.write(_writable, _cache, _version);</span>
+<span class="nc" id="L136">        }</span>
+<span class="nc" id="L137">        RawTaggedFieldWriter _rawWriter = RawTaggedFieldWriter.forFields(_unknownTaggedFields);</span>
+<span class="nc" id="L138">        _numTaggedFields += _rawWriter.numFields();</span>
+<span class="nc" id="L139">        _writable.writeUnsignedVarint(_numTaggedFields);</span>
+<span class="nc" id="L140">        _rawWriter.writeRawTags(_writable, Integer.MAX_VALUE);</span>
+<span class="nc" id="L141">    }</span>
+    
+    @Override
+    public void addSize(MessageSizeAccumulator _size, ObjectSerializationCache _cache, short _version) {
+<span class="nc" id="L145">        int _numTaggedFields = 0;</span>
+<span class="nc" id="L146">        _size.addBytes(4);</span>
+<span class="nc" id="L147">        _size.addBytes(2);</span>
+        {
+<span class="nc" id="L149">            _size.addBytes(ByteUtils.sizeOfUnsignedVarint(topics.size() + 1));</span>
+<span class="nc bnc" id="L150" title="All 2 branches missed.">            for (TopicSnapshot topicsElement : topics) {</span>
+<span class="nc" id="L151">                topicsElement.addSize(_size, _cache, _version);</span>
+<span class="nc" id="L152">            }</span>
+        }
+<span class="nc bnc" id="L154" title="All 2 branches missed.">        if (_unknownTaggedFields != null) {</span>
+<span class="nc" id="L155">            _numTaggedFields += _unknownTaggedFields.size();</span>
+<span class="nc bnc" id="L156" title="All 2 branches missed.">            for (RawTaggedField _field : _unknownTaggedFields) {</span>
+<span class="nc" id="L157">                _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_field.tag()));</span>
+<span class="nc" id="L158">                _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_field.size()));</span>
+<span class="nc" id="L159">                _size.addBytes(_field.size());</span>
+<span class="nc" id="L160">            }</span>
+        }
+<span class="nc" id="L162">        _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_numTaggedFields));</span>
+<span class="nc" id="L163">    }</span>
+    
+    @Override
+    public boolean equals(Object obj) {
+<span class="nc bnc" id="L167" title="All 2 branches missed.">        if (!(obj instanceof FetchSnapshotResponseData)) return false;</span>
+<span class="nc" id="L168">        FetchSnapshotResponseData other = (FetchSnapshotResponseData) obj;</span>
+<span class="nc bnc" id="L169" title="All 2 branches missed.">        if (throttleTimeMs != other.throttleTimeMs) return false;</span>
+<span class="nc bnc" id="L170" title="All 2 branches missed.">        if (errorCode != other.errorCode) return false;</span>
+<span class="nc bnc" id="L171" title="All 2 branches missed.">        if (this.topics == null) {</span>
+<span class="nc bnc" id="L172" title="All 2 branches missed.">            if (other.topics != null) return false;</span>
+        } else {
+<span class="nc bnc" id="L174" title="All 2 branches missed.">            if (!this.topics.equals(other.topics)) return false;</span>
+        }
+<span class="nc" id="L176">        return MessageUtil.compareRawTaggedFields(_unknownTaggedFields, other._unknownTaggedFields);</span>
+    }
+    
+    @Override
+    public int hashCode() {
+<span class="nc" id="L181">        int hashCode = 0;</span>
+<span class="nc" id="L182">        hashCode = 31 * hashCode + throttleTimeMs;</span>
+<span class="nc" id="L183">        hashCode = 31 * hashCode + errorCode;</span>
+<span class="nc bnc" id="L184" title="All 2 branches missed.">        hashCode = 31 * hashCode + (topics == null ? 0 : topics.hashCode());</span>
+<span class="nc" id="L185">        return hashCode;</span>
+    }
+    
+    @Override
+    public FetchSnapshotResponseData duplicate() {
+<span class="nc" id="L190">        FetchSnapshotResponseData _duplicate = new FetchSnapshotResponseData();</span>
+<span class="nc" id="L191">        _duplicate.throttleTimeMs = throttleTimeMs;</span>
+<span class="nc" id="L192">        _duplicate.errorCode = errorCode;</span>
+<span class="nc" id="L193">        ArrayList&lt;TopicSnapshot&gt; newTopics = new ArrayList&lt;TopicSnapshot&gt;(topics.size());</span>
+<span class="nc bnc" id="L194" title="All 2 branches missed.">        for (TopicSnapshot _element : topics) {</span>
+<span class="nc" id="L195">            newTopics.add(_element.duplicate());</span>
+<span class="nc" id="L196">        }</span>
+<span class="nc" id="L197">        _duplicate.topics = newTopics;</span>
+<span class="nc" id="L198">        return _duplicate;</span>
+    }
+    
+    @Override
+    public String toString() {
+<span class="nc" id="L203">        return &quot;FetchSnapshotResponseData(&quot;</span>
+            + &quot;throttleTimeMs=&quot; + throttleTimeMs
+            + &quot;, errorCode=&quot; + errorCode
+<span class="nc" id="L206">            + &quot;, topics=&quot; + MessageUtil.deepToString(topics.iterator())</span>
+            + &quot;)&quot;;
+    }
+    
+    public int throttleTimeMs() {
+<span class="nc" id="L211">        return this.throttleTimeMs;</span>
+    }
+    
+    public short errorCode() {
+<span class="nc" id="L215">        return this.errorCode;</span>
+    }
+    
+    public List&lt;TopicSnapshot&gt; topics() {
+<span class="nc" id="L219">        return this.topics;</span>
+    }
+    
+    @Override
+    public List&lt;RawTaggedField&gt; unknownTaggedFields() {
+<span class="nc bnc" id="L224" title="All 2 branches missed.">        if (_unknownTaggedFields == null) {</span>
+<span class="nc" id="L225">            _unknownTaggedFields = new ArrayList&lt;&gt;(0);</span>
+        }
+<span class="nc" id="L227">        return _unknownTaggedFields;</span>
+    }
+    
+    public FetchSnapshotResponseData setThrottleTimeMs(int v) {
+<span class="nc" id="L231">        this.throttleTimeMs = v;</span>
+<span class="nc" id="L232">        return this;</span>
+    }
+    
+    public FetchSnapshotResponseData setErrorCode(short v) {
+<span class="nc" id="L236">        this.errorCode = v;</span>
+<span class="nc" id="L237">        return this;</span>
+    }
+    
+    public FetchSnapshotResponseData setTopics(List&lt;TopicSnapshot&gt; v) {
+<span class="nc" id="L241">        this.topics = v;</span>
+<span class="nc" id="L242">        return this;</span>
+    }
+    
+    public static class TopicSnapshot implements Message {
+        String name;
+        List&lt;PartitionSnapshot&gt; partitions;
+        private List&lt;RawTaggedField&gt; _unknownTaggedFields;
+        
+<span class="fc" id="L250">        public static final Schema SCHEMA_0 =</span>
+            new Schema(
+                new Field(&quot;name&quot;, Type.COMPACT_STRING, &quot;The name of the topic to fetch.&quot;),
+                new Field(&quot;partitions&quot;, new CompactArrayOf(PartitionSnapshot.SCHEMA_0), &quot;The partitions to fetch.&quot;),
+<span class="fc" id="L254">                TaggedFieldsSection.of(</span>
+                )
+            );
+        
+<span class="fc" id="L258">        public static final Schema[] SCHEMAS = new Schema[] {</span>
+            SCHEMA_0
+        };
+        
+        public static final short LOWEST_SUPPORTED_VERSION = 0;
+        public static final short HIGHEST_SUPPORTED_VERSION = 0;
+        
+<span class="nc" id="L265">        public TopicSnapshot(Readable _readable, short _version) {</span>
+<span class="nc" id="L266">            read(_readable, _version);</span>
+<span class="nc" id="L267">        }</span>
+        
+<span class="nc" id="L269">        public TopicSnapshot() {</span>
+<span class="nc" id="L270">            this.name = &quot;&quot;;</span>
+<span class="nc" id="L271">            this.partitions = new ArrayList&lt;PartitionSnapshot&gt;(0);</span>
+<span class="nc" id="L272">        }</span>
+        
+        
+        @Override
+        public short lowestSupportedVersion() {
+<span class="nc" id="L277">            return 0;</span>
+        }
+        
+        @Override
+        public short highestSupportedVersion() {
+<span class="nc" id="L282">            return 0;</span>
+        }
+        
+        @Override
+        public void read(Readable _readable, short _version) {
+<span class="nc bnc" id="L287" title="All 2 branches missed.">            if (_version &gt; 0) {</span>
+<span class="nc" id="L288">                throw new UnsupportedVersionException(&quot;Can't read version &quot; + _version + &quot; of TopicSnapshot&quot;);</span>
+            }
+            {
+                int length;
+<span class="nc" id="L292">                length = _readable.readUnsignedVarint() - 1;</span>
+<span class="nc bnc" id="L293" title="All 2 branches missed.">                if (length &lt; 0) {</span>
+<span class="nc" id="L294">                    throw new RuntimeException(&quot;non-nullable field name was serialized as null&quot;);</span>
+<span class="nc bnc" id="L295" title="All 2 branches missed.">                } else if (length &gt; 0x7fff) {</span>
+<span class="nc" id="L296">                    throw new RuntimeException(&quot;string field name had invalid length &quot; + length);</span>
+                } else {
+<span class="nc" id="L298">                    this.name = _readable.readString(length);</span>
+                }
+            }
+            {
+                int arrayLength;
+<span class="nc" id="L303">                arrayLength = _readable.readUnsignedVarint() - 1;</span>
+<span class="nc bnc" id="L304" title="All 2 branches missed.">                if (arrayLength &lt; 0) {</span>
+<span class="nc" id="L305">                    throw new RuntimeException(&quot;non-nullable field partitions was serialized as null&quot;);</span>
+                } else {
+<span class="nc" id="L307">                    ArrayList&lt;PartitionSnapshot&gt; newCollection = new ArrayList&lt;&gt;(arrayLength);</span>
+<span class="nc bnc" id="L308" title="All 2 branches missed.">                    for (int i = 0; i &lt; arrayLength; i++) {</span>
+<span class="nc" id="L309">                        newCollection.add(new PartitionSnapshot(_readable, _version));</span>
+                    }
+<span class="nc" id="L311">                    this.partitions = newCollection;</span>
+                }
+            }
+<span class="nc" id="L314">            this._unknownTaggedFields = null;</span>
+<span class="nc" id="L315">            int _numTaggedFields = _readable.readUnsignedVarint();</span>
+<span class="nc bnc" id="L316" title="All 2 branches missed.">            for (int _i = 0; _i &lt; _numTaggedFields; _i++) {</span>
+<span class="nc" id="L317">                int _tag = _readable.readUnsignedVarint();</span>
+<span class="nc" id="L318">                int _size = _readable.readUnsignedVarint();</span>
+<span class="nc" id="L319">                switch (_tag) {</span>
+                    default:
+<span class="nc" id="L321">                        this._unknownTaggedFields = _readable.readUnknownTaggedField(this._unknownTaggedFields, _tag, _size);</span>
+                        break;
+                }
+            }
+<span class="nc" id="L325">        }</span>
+        
+        @Override
+        public void write(Writable _writable, ObjectSerializationCache _cache, short _version) {
+<span class="nc" id="L329">            doWrite(_writable, _cache, _version);</span>
+<span class="nc" id="L330">        }</span>
+        
+        public void doWrite(Writable _writable, ObjectSerializationCache _cache, short _version) {
+<span class="nc" id="L333">            int _numTaggedFields = 0;</span>
+            {
+<span class="nc" id="L335">                byte[] _stringBytes = _cache.getSerializedValue(name);</span>
+<span class="nc" id="L336">                _writable.writeUnsignedVarint(_stringBytes.length + 1);</span>
+<span class="nc" id="L337">                _writable.writeByteArray(_stringBytes);</span>
+            }
+<span class="nc" id="L339">            _writable.writeUnsignedVarint(partitions.size() + 1);</span>
+<span class="nc bnc" id="L340" title="All 2 branches missed.">            for (PartitionSnapshot partitionsElement : partitions) {</span>
+<span class="nc" id="L341">                partitionsElement.write(_writable, _cache, _version);</span>
+<span class="nc" id="L342">            }</span>
+<span class="nc" id="L343">            RawTaggedFieldWriter _rawWriter = RawTaggedFieldWriter.forFields(_unknownTaggedFields);</span>
+<span class="nc" id="L344">            _numTaggedFields += _rawWriter.numFields();</span>
+<span class="nc" id="L345">            _writable.writeUnsignedVarint(_numTaggedFields);</span>
+<span class="nc" id="L346">            _rawWriter.writeRawTags(_writable, Integer.MAX_VALUE);</span>
+<span class="nc" id="L347">        }</span>
+        
+        @Override
+        public void addSize(MessageSizeAccumulator _size, ObjectSerializationCache _cache, short _version) {
+<span class="nc" id="L351">            int _numTaggedFields = 0;</span>
+<span class="nc bnc" id="L352" title="All 2 branches missed.">            if (_version &gt; 0) {</span>
+<span class="nc" id="L353">                throw new UnsupportedVersionException(&quot;Can't size version &quot; + _version + &quot; of TopicSnapshot&quot;);</span>
+            }
+            {
+<span class="nc" id="L356">                byte[] _stringBytes = name.getBytes(StandardCharsets.UTF_8);</span>
+<span class="nc bnc" id="L357" title="All 2 branches missed.">                if (_stringBytes.length &gt; 0x7fff) {</span>
+<span class="nc" id="L358">                    throw new RuntimeException(&quot;'name' field is too long to be serialized&quot;);</span>
+                }
+<span class="nc" id="L360">                _cache.cacheSerializedValue(name, _stringBytes);</span>
+<span class="nc" id="L361">                _size.addBytes(_stringBytes.length + ByteUtils.sizeOfUnsignedVarint(_stringBytes.length + 1));</span>
+            }
+            {
+<span class="nc" id="L364">                _size.addBytes(ByteUtils.sizeOfUnsignedVarint(partitions.size() + 1));</span>
+<span class="nc bnc" id="L365" title="All 2 branches missed.">                for (PartitionSnapshot partitionsElement : partitions) {</span>
+<span class="nc" id="L366">                    partitionsElement.addSize(_size, _cache, _version);</span>
+<span class="nc" id="L367">                }</span>
+            }
+<span class="nc bnc" id="L369" title="All 2 branches missed.">            if (_unknownTaggedFields != null) {</span>
+<span class="nc" id="L370">                _numTaggedFields += _unknownTaggedFields.size();</span>
+<span class="nc bnc" id="L371" title="All 2 branches missed.">                for (RawTaggedField _field : _unknownTaggedFields) {</span>
+<span class="nc" id="L372">                    _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_field.tag()));</span>
+<span class="nc" id="L373">                    _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_field.size()));</span>
+<span class="nc" id="L374">                    _size.addBytes(_field.size());</span>
+<span class="nc" id="L375">                }</span>
+            }
+<span class="nc" id="L377">            _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_numTaggedFields));</span>
+<span class="nc" id="L378">        }</span>
+        
+        @Override
+        public boolean equals(Object obj) {
+<span class="nc bnc" id="L382" title="All 2 branches missed.">            if (!(obj instanceof TopicSnapshot)) return false;</span>
+<span class="nc" id="L383">            TopicSnapshot other = (TopicSnapshot) obj;</span>
+<span class="nc bnc" id="L384" title="All 2 branches missed.">            if (this.name == null) {</span>
+<span class="nc bnc" id="L385" title="All 2 branches missed.">                if (other.name != null) return false;</span>
+            } else {
+<span class="nc bnc" id="L387" title="All 2 branches missed.">                if (!this.name.equals(other.name)) return false;</span>
+            }
+<span class="nc bnc" id="L389" title="All 2 branches missed.">            if (this.partitions == null) {</span>
+<span class="nc bnc" id="L390" title="All 2 branches missed.">                if (other.partitions != null) return false;</span>
+            } else {
+<span class="nc bnc" id="L392" title="All 2 branches missed.">                if (!this.partitions.equals(other.partitions)) return false;</span>
+            }
+<span class="nc" id="L394">            return MessageUtil.compareRawTaggedFields(_unknownTaggedFields, other._unknownTaggedFields);</span>
+        }
+        
+        @Override
+        public int hashCode() {
+<span class="nc" id="L399">            int hashCode = 0;</span>
+<span class="nc bnc" id="L400" title="All 2 branches missed.">            hashCode = 31 * hashCode + (name == null ? 0 : name.hashCode());</span>
+<span class="nc bnc" id="L401" title="All 2 branches missed.">            hashCode = 31 * hashCode + (partitions == null ? 0 : partitions.hashCode());</span>
+<span class="nc" id="L402">            return hashCode;</span>
+        }
+        
+        @Override
+        public TopicSnapshot duplicate() {
+<span class="nc" id="L407">            TopicSnapshot _duplicate = new TopicSnapshot();</span>
+<span class="nc" id="L408">            _duplicate.name = name;</span>
+<span class="nc" id="L409">            ArrayList&lt;PartitionSnapshot&gt; newPartitions = new ArrayList&lt;PartitionSnapshot&gt;(partitions.size());</span>
+<span class="nc bnc" id="L410" title="All 2 branches missed.">            for (PartitionSnapshot _element : partitions) {</span>
+<span class="nc" id="L411">                newPartitions.add(_element.duplicate());</span>
+<span class="nc" id="L412">            }</span>
+<span class="nc" id="L413">            _duplicate.partitions = newPartitions;</span>
+<span class="nc" id="L414">            return _duplicate;</span>
+        }
+        
+        @Override
+        public String toString() {
+<span class="nc" id="L419">            return &quot;TopicSnapshot(&quot;</span>
+<span class="nc bnc" id="L420" title="All 2 branches missed.">                + &quot;name=&quot; + ((name == null) ? &quot;null&quot; : &quot;'&quot; + name.toString() + &quot;'&quot;)</span>
+<span class="nc" id="L421">                + &quot;, partitions=&quot; + MessageUtil.deepToString(partitions.iterator())</span>
+                + &quot;)&quot;;
+        }
+        
+        public String name() {
+<span class="nc" id="L426">            return this.name;</span>
+        }
+        
+        public List&lt;PartitionSnapshot&gt; partitions() {
+<span class="nc" id="L430">            return this.partitions;</span>
+        }
+        
+        @Override
+        public List&lt;RawTaggedField&gt; unknownTaggedFields() {
+<span class="nc bnc" id="L435" title="All 2 branches missed.">            if (_unknownTaggedFields == null) {</span>
+<span class="nc" id="L436">                _unknownTaggedFields = new ArrayList&lt;&gt;(0);</span>
+            }
+<span class="nc" id="L438">            return _unknownTaggedFields;</span>
+        }
+        
+        public TopicSnapshot setName(String v) {
+<span class="nc" id="L442">            this.name = v;</span>
+<span class="nc" id="L443">            return this;</span>
+        }
+        
+        public TopicSnapshot setPartitions(List&lt;PartitionSnapshot&gt; v) {
+<span class="nc" id="L447">            this.partitions = v;</span>
+<span class="nc" id="L448">            return this;</span>
+        }
+    }
+    
+    public static class PartitionSnapshot implements Message {
+        int index;
+        short errorCode;
+        SnapshotId snapshotId;
+        LeaderIdAndEpoch currentLeader;
+        long size;
+        long position;
+        BaseRecords unalignedRecords;
+        private List&lt;RawTaggedField&gt; _unknownTaggedFields;
+        
+<span class="fc" id="L462">        public static final Schema SCHEMA_0 =</span>
+            new Schema(
+                new Field(&quot;index&quot;, Type.INT32, &quot;The partition index.&quot;),
+                new Field(&quot;error_code&quot;, Type.INT16, &quot;The error code, or 0 if there was no fetch error.&quot;),
+                new Field(&quot;snapshot_id&quot;, SnapshotId.SCHEMA_0, &quot;The snapshot endOffset and epoch fetched&quot;),
+                new Field(&quot;size&quot;, Type.INT64, &quot;The total size of the snapshot.&quot;),
+                new Field(&quot;position&quot;, Type.INT64, &quot;The starting byte position within the snapshot included in the Bytes field.&quot;),
+                new Field(&quot;unaligned_records&quot;, Type.COMPACT_RECORDS, &quot;Snapshot data in records format which may not be aligned on an offset boundary&quot;),
+<span class="fc" id="L470">                TaggedFieldsSection.of(</span>
+<span class="fc" id="L471">                    0, new Field(&quot;current_leader&quot;, LeaderIdAndEpoch.SCHEMA_0, &quot;&quot;)</span>
+                )
+            );
+        
+<span class="fc" id="L475">        public static final Schema[] SCHEMAS = new Schema[] {</span>
+            SCHEMA_0
+        };
+        
+        public static final short LOWEST_SUPPORTED_VERSION = 0;
+        public static final short HIGHEST_SUPPORTED_VERSION = 0;
+        
+<span class="nc" id="L482">        public PartitionSnapshot(Readable _readable, short _version) {</span>
+<span class="nc" id="L483">            read(_readable, _version);</span>
+<span class="nc" id="L484">        }</span>
+        
+<span class="nc" id="L486">        public PartitionSnapshot() {</span>
+<span class="nc" id="L487">            this.index = 0;</span>
+<span class="nc" id="L488">            this.errorCode = (short) 0;</span>
+<span class="nc" id="L489">            this.snapshotId = new SnapshotId();</span>
+<span class="nc" id="L490">            this.currentLeader = new LeaderIdAndEpoch();</span>
+<span class="nc" id="L491">            this.size = 0L;</span>
+<span class="nc" id="L492">            this.position = 0L;</span>
+<span class="nc" id="L493">            this.unalignedRecords = null;</span>
+<span class="nc" id="L494">        }</span>
+        
+        
+        @Override
+        public short lowestSupportedVersion() {
+<span class="nc" id="L499">            return 0;</span>
+        }
+        
+        @Override
+        public short highestSupportedVersion() {
+<span class="nc" id="L504">            return 0;</span>
+        }
+        
+        @Override
+        public void read(Readable _readable, short _version) {
+<span class="nc bnc" id="L509" title="All 2 branches missed.">            if (_version &gt; 0) {</span>
+<span class="nc" id="L510">                throw new UnsupportedVersionException(&quot;Can't read version &quot; + _version + &quot; of PartitionSnapshot&quot;);</span>
+            }
+<span class="nc" id="L512">            this.index = _readable.readInt();</span>
+<span class="nc" id="L513">            this.errorCode = _readable.readShort();</span>
+            {
+<span class="nc" id="L515">                this.snapshotId = new SnapshotId(_readable, _version);</span>
+            }
+            {
+<span class="nc" id="L518">                this.currentLeader = new LeaderIdAndEpoch();</span>
+            }
+<span class="nc" id="L520">            this.size = _readable.readLong();</span>
+<span class="nc" id="L521">            this.position = _readable.readLong();</span>
+            {
+                int length;
+<span class="nc" id="L524">                length = _readable.readUnsignedVarint() - 1;</span>
+<span class="nc bnc" id="L525" title="All 2 branches missed.">                if (length &lt; 0) {</span>
+<span class="nc" id="L526">                    throw new RuntimeException(&quot;non-nullable field unalignedRecords was serialized as null&quot;);</span>
+                } else {
+<span class="nc" id="L528">                    this.unalignedRecords = _readable.readRecords(length);</span>
+                }
+            }
+<span class="nc" id="L531">            this._unknownTaggedFields = null;</span>
+<span class="nc" id="L532">            int _numTaggedFields = _readable.readUnsignedVarint();</span>
+<span class="nc bnc" id="L533" title="All 2 branches missed.">            for (int _i = 0; _i &lt; _numTaggedFields; _i++) {</span>
+<span class="nc" id="L534">                int _tag = _readable.readUnsignedVarint();</span>
+<span class="nc" id="L535">                int _size = _readable.readUnsignedVarint();</span>
+<span class="nc bnc" id="L536" title="All 2 branches missed.">                switch (_tag) {</span>
+                    case 0: {
+<span class="nc" id="L538">                        this.currentLeader = new LeaderIdAndEpoch(_readable, _version);</span>
+<span class="nc" id="L539">                        break;</span>
+                    }
+                    default:
+<span class="nc" id="L542">                        this._unknownTaggedFields = _readable.readUnknownTaggedField(this._unknownTaggedFields, _tag, _size);</span>
+                        break;
+                }
+            }
+<span class="nc" id="L546">        }</span>
+        
+        @Override
+        public void write(Writable _writable, ObjectSerializationCache _cache, short _version) {
+<span class="nc" id="L550">            doWrite(_writable, _cache, _version);</span>
+<span class="nc" id="L551">        }</span>
+        
+        public void doWrite(Writable _writable, ObjectSerializationCache _cache, short _version) {
+<span class="nc" id="L554">            int _numTaggedFields = 0;</span>
+<span class="nc" id="L555">            _writable.writeInt(index);</span>
+<span class="nc" id="L556">            _writable.writeShort(errorCode);</span>
+<span class="nc" id="L557">            snapshotId.write(_writable, _cache, _version);</span>
+<span class="nc bnc" id="L558" title="All 2 branches missed.">            if (!this.currentLeader.equals(new LeaderIdAndEpoch())) {</span>
+<span class="nc" id="L559">                _numTaggedFields++;</span>
+            }
+<span class="nc" id="L561">            _writable.writeLong(size);</span>
+<span class="nc" id="L562">            _writable.writeLong(position);</span>
+<span class="nc" id="L563">            _writable.writeUnsignedVarint(unalignedRecords.sizeInBytes() + 1);</span>
+<span class="nc" id="L564">            _writable.writeRecords(unalignedRecords);</span>
+<span class="nc" id="L565">            RawTaggedFieldWriter _rawWriter = RawTaggedFieldWriter.forFields(_unknownTaggedFields);</span>
+<span class="nc" id="L566">            _numTaggedFields += _rawWriter.numFields();</span>
+<span class="nc" id="L567">            _writable.writeUnsignedVarint(_numTaggedFields);</span>
+            {
+<span class="nc bnc" id="L569" title="All 2 branches missed.">                if (!this.currentLeader.equals(new LeaderIdAndEpoch())) {</span>
+<span class="nc" id="L570">                    _writable.writeUnsignedVarint(0);</span>
+<span class="nc" id="L571">                    _writable.writeUnsignedVarint(this.currentLeader.size(_cache, _version));</span>
+<span class="nc" id="L572">                    currentLeader.write(_writable, _cache, _version);</span>
+                }
+            }
+<span class="nc" id="L575">            _rawWriter.writeRawTags(_writable, Integer.MAX_VALUE);</span>
+<span class="nc" id="L576">        }</span>
+        
+        @Override
+        public void addSize(MessageSizeAccumulator _size, ObjectSerializationCache _cache, short _version) {
+<span class="nc" id="L580">            int _numTaggedFields = 0;</span>
+<span class="nc bnc" id="L581" title="All 2 branches missed.">            if (_version &gt; 0) {</span>
+<span class="nc" id="L582">                throw new UnsupportedVersionException(&quot;Can't size version &quot; + _version + &quot; of PartitionSnapshot&quot;);</span>
+            }
+<span class="nc" id="L584">            _size.addBytes(4);</span>
+<span class="nc" id="L585">            _size.addBytes(2);</span>
+            {
+<span class="nc" id="L587">                int _sizeBeforeStruct = _size.totalSize();</span>
+<span class="nc" id="L588">                this.snapshotId.addSize(_size, _cache, _version);</span>
+<span class="nc" id="L589">                int _structSize = _size.totalSize() - _sizeBeforeStruct;</span>
+            }
+            {
+<span class="nc bnc" id="L592" title="All 2 branches missed.">                if (!this.currentLeader.equals(new LeaderIdAndEpoch())) {</span>
+<span class="nc" id="L593">                    _numTaggedFields++;</span>
+<span class="nc" id="L594">                    _size.addBytes(1);</span>
+<span class="nc" id="L595">                    int _sizeBeforeStruct = _size.totalSize();</span>
+<span class="nc" id="L596">                    this.currentLeader.addSize(_size, _cache, _version);</span>
+<span class="nc" id="L597">                    int _structSize = _size.totalSize() - _sizeBeforeStruct;</span>
+<span class="nc" id="L598">                    _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_structSize));</span>
+                }
+            }
+<span class="nc" id="L601">            _size.addBytes(8);</span>
+<span class="nc" id="L602">            _size.addBytes(8);</span>
+            {
+<span class="nc" id="L604">                _size.addZeroCopyBytes(unalignedRecords.sizeInBytes());</span>
+<span class="nc" id="L605">                _size.addBytes(ByteUtils.sizeOfUnsignedVarint(unalignedRecords.sizeInBytes() + 1));</span>
+            }
+<span class="nc bnc" id="L607" title="All 2 branches missed.">            if (_unknownTaggedFields != null) {</span>
+<span class="nc" id="L608">                _numTaggedFields += _unknownTaggedFields.size();</span>
+<span class="nc bnc" id="L609" title="All 2 branches missed.">                for (RawTaggedField _field : _unknownTaggedFields) {</span>
+<span class="nc" id="L610">                    _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_field.tag()));</span>
+<span class="nc" id="L611">                    _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_field.size()));</span>
+<span class="nc" id="L612">                    _size.addBytes(_field.size());</span>
+<span class="nc" id="L613">                }</span>
+            }
+<span class="nc" id="L615">            _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_numTaggedFields));</span>
+<span class="nc" id="L616">        }</span>
+        
+        @Override
+        public boolean equals(Object obj) {
+<span class="nc bnc" id="L620" title="All 2 branches missed.">            if (!(obj instanceof PartitionSnapshot)) return false;</span>
+<span class="nc" id="L621">            PartitionSnapshot other = (PartitionSnapshot) obj;</span>
+<span class="nc bnc" id="L622" title="All 2 branches missed.">            if (index != other.index) return false;</span>
+<span class="nc bnc" id="L623" title="All 2 branches missed.">            if (errorCode != other.errorCode) return false;</span>
+<span class="nc bnc" id="L624" title="All 2 branches missed.">            if (this.snapshotId == null) {</span>
+<span class="nc bnc" id="L625" title="All 2 branches missed.">                if (other.snapshotId != null) return false;</span>
+            } else {
+<span class="nc bnc" id="L627" title="All 2 branches missed.">                if (!this.snapshotId.equals(other.snapshotId)) return false;</span>
+            }
+<span class="nc bnc" id="L629" title="All 2 branches missed.">            if (this.currentLeader == null) {</span>
+<span class="nc bnc" id="L630" title="All 2 branches missed.">                if (other.currentLeader != null) return false;</span>
+            } else {
+<span class="nc bnc" id="L632" title="All 2 branches missed.">                if (!this.currentLeader.equals(other.currentLeader)) return false;</span>
+            }
+<span class="nc bnc" id="L634" title="All 2 branches missed.">            if (size != other.size) return false;</span>
+<span class="nc bnc" id="L635" title="All 2 branches missed.">            if (position != other.position) return false;</span>
+<span class="nc bnc" id="L636" title="All 2 branches missed.">            if (!Objects.equals(this.unalignedRecords, other.unalignedRecords)) return false;</span>
+<span class="nc" id="L637">            return MessageUtil.compareRawTaggedFields(_unknownTaggedFields, other._unknownTaggedFields);</span>
+        }
+        
+        @Override
+        public int hashCode() {
+<span class="nc" id="L642">            int hashCode = 0;</span>
+<span class="nc" id="L643">            hashCode = 31 * hashCode + index;</span>
+<span class="nc" id="L644">            hashCode = 31 * hashCode + errorCode;</span>
+<span class="nc bnc" id="L645" title="All 2 branches missed.">            hashCode = 31 * hashCode + (snapshotId == null ? 0 : snapshotId.hashCode());</span>
+<span class="nc bnc" id="L646" title="All 2 branches missed.">            hashCode = 31 * hashCode + (currentLeader == null ? 0 : currentLeader.hashCode());</span>
+<span class="nc" id="L647">            hashCode = 31 * hashCode + ((int) (size &gt;&gt; 32) ^ (int) size);</span>
+<span class="nc" id="L648">            hashCode = 31 * hashCode + ((int) (position &gt;&gt; 32) ^ (int) position);</span>
+<span class="nc" id="L649">            hashCode = 31 * hashCode + Objects.hashCode(unalignedRecords);</span>
+<span class="nc" id="L650">            return hashCode;</span>
+        }
+        
+        @Override
+        public PartitionSnapshot duplicate() {
+<span class="nc" id="L655">            PartitionSnapshot _duplicate = new PartitionSnapshot();</span>
+<span class="nc" id="L656">            _duplicate.index = index;</span>
+<span class="nc" id="L657">            _duplicate.errorCode = errorCode;</span>
+<span class="nc" id="L658">            _duplicate.snapshotId = snapshotId.duplicate();</span>
+<span class="nc" id="L659">            _duplicate.currentLeader = currentLeader.duplicate();</span>
+<span class="nc" id="L660">            _duplicate.size = size;</span>
+<span class="nc" id="L661">            _duplicate.position = position;</span>
+<span class="nc" id="L662">            _duplicate.unalignedRecords = MemoryRecords.readableRecords(((MemoryRecords) unalignedRecords).buffer().duplicate());</span>
+<span class="nc" id="L663">            return _duplicate;</span>
+        }
+        
+        @Override
+        public String toString() {
+<span class="nc" id="L668">            return &quot;PartitionSnapshot(&quot;</span>
+                + &quot;index=&quot; + index
+                + &quot;, errorCode=&quot; + errorCode
+<span class="nc" id="L671">                + &quot;, snapshotId=&quot; + snapshotId.toString()</span>
+<span class="nc" id="L672">                + &quot;, currentLeader=&quot; + currentLeader.toString()</span>
+                + &quot;, size=&quot; + size
+                + &quot;, position=&quot; + position
+                + &quot;, unalignedRecords=&quot; + unalignedRecords
+                + &quot;)&quot;;
+        }
+        
+        public int index() {
+<span class="nc" id="L680">            return this.index;</span>
+        }
+        
+        public short errorCode() {
+<span class="nc" id="L684">            return this.errorCode;</span>
+        }
+        
+        public SnapshotId snapshotId() {
+<span class="nc" id="L688">            return this.snapshotId;</span>
+        }
+        
+        public LeaderIdAndEpoch currentLeader() {
+<span class="nc" id="L692">            return this.currentLeader;</span>
+        }
+        
+        public long size() {
+<span class="nc" id="L696">            return this.size;</span>
+        }
+        
+        public long position() {
+<span class="nc" id="L700">            return this.position;</span>
+        }
+        
+        public BaseRecords unalignedRecords() {
+<span class="nc" id="L704">            return this.unalignedRecords;</span>
+        }
+        
+        @Override
+        public List&lt;RawTaggedField&gt; unknownTaggedFields() {
+<span class="nc bnc" id="L709" title="All 2 branches missed.">            if (_unknownTaggedFields == null) {</span>
+<span class="nc" id="L710">                _unknownTaggedFields = new ArrayList&lt;&gt;(0);</span>
+            }
+<span class="nc" id="L712">            return _unknownTaggedFields;</span>
+        }
+        
+        public PartitionSnapshot setIndex(int v) {
+<span class="nc" id="L716">            this.index = v;</span>
+<span class="nc" id="L717">            return this;</span>
+        }
+        
+        public PartitionSnapshot setErrorCode(short v) {
+<span class="nc" id="L721">            this.errorCode = v;</span>
+<span class="nc" id="L722">            return this;</span>
+        }
+        
+        public PartitionSnapshot setSnapshotId(SnapshotId v) {
+<span class="nc" id="L726">            this.snapshotId = v;</span>
+<span class="nc" id="L727">            return this;</span>
+        }
+        
+        public PartitionSnapshot setCurrentLeader(LeaderIdAndEpoch v) {
+<span class="nc" id="L731">            this.currentLeader = v;</span>
+<span class="nc" id="L732">            return this;</span>
+        }
+        
+        public PartitionSnapshot setSize(long v) {
+<span class="nc" id="L736">            this.size = v;</span>
+<span class="nc" id="L737">            return this;</span>
+        }
+        
+        public PartitionSnapshot setPosition(long v) {
+<span class="nc" id="L741">            this.position = v;</span>
+<span class="nc" id="L742">            return this;</span>
+        }
+        
+        public PartitionSnapshot setUnalignedRecords(BaseRecords v) {
+<span class="nc" id="L746">            this.unalignedRecords = v;</span>
+<span class="nc" id="L747">            return this;</span>
+        }
+    }
+    
+    public static class SnapshotId implements Message {
+        long endOffset;
+        int epoch;
+        private List&lt;RawTaggedField&gt; _unknownTaggedFields;
+        
+<span class="fc" id="L756">        public static final Schema SCHEMA_0 =</span>
+            new Schema(
+                new Field(&quot;end_offset&quot;, Type.INT64, &quot;&quot;),
+                new Field(&quot;epoch&quot;, Type.INT32, &quot;&quot;),
+<span class="fc" id="L760">                TaggedFieldsSection.of(</span>
+                )
+            );
+        
+<span class="fc" id="L764">        public static final Schema[] SCHEMAS = new Schema[] {</span>
+            SCHEMA_0
+        };
+        
+        public static final short LOWEST_SUPPORTED_VERSION = 0;
+        public static final short HIGHEST_SUPPORTED_VERSION = 0;
+        
+<span class="nc" id="L771">        public SnapshotId(Readable _readable, short _version) {</span>
+<span class="nc" id="L772">            read(_readable, _version);</span>
+<span class="nc" id="L773">        }</span>
+        
+<span class="nc" id="L775">        public SnapshotId() {</span>
+<span class="nc" id="L776">            this.endOffset = 0L;</span>
+<span class="nc" id="L777">            this.epoch = 0;</span>
+<span class="nc" id="L778">        }</span>
+        
+        
+        @Override
+        public short lowestSupportedVersion() {
+<span class="nc" id="L783">            return 0;</span>
+        }
+        
+        @Override
+        public short highestSupportedVersion() {
+<span class="nc" id="L788">            return 0;</span>
+        }
+        
+        @Override
+        public void read(Readable _readable, short _version) {
+<span class="nc bnc" id="L793" title="All 2 branches missed.">            if (_version &gt; 0) {</span>
+<span class="nc" id="L794">                throw new UnsupportedVersionException(&quot;Can't read version &quot; + _version + &quot; of SnapshotId&quot;);</span>
+            }
+<span class="nc" id="L796">            this.endOffset = _readable.readLong();</span>
+<span class="nc" id="L797">            this.epoch = _readable.readInt();</span>
+<span class="nc" id="L798">            this._unknownTaggedFields = null;</span>
+<span class="nc" id="L799">            int _numTaggedFields = _readable.readUnsignedVarint();</span>
+<span class="nc bnc" id="L800" title="All 2 branches missed.">            for (int _i = 0; _i &lt; _numTaggedFields; _i++) {</span>
+<span class="nc" id="L801">                int _tag = _readable.readUnsignedVarint();</span>
+<span class="nc" id="L802">                int _size = _readable.readUnsignedVarint();</span>
+<span class="nc" id="L803">                switch (_tag) {</span>
+                    default:
+<span class="nc" id="L805">                        this._unknownTaggedFields = _readable.readUnknownTaggedField(this._unknownTaggedFields, _tag, _size);</span>
+                        break;
+                }
+            }
+<span class="nc" id="L809">        }</span>
+        
+        @Override
+        public void write(Writable _writable, ObjectSerializationCache _cache, short _version) {
+<span class="nc" id="L813">            doWrite(_writable, _cache, _version);</span>
+<span class="nc" id="L814">        }</span>
+        
+        public void doWrite(Writable _writable, ObjectSerializationCache _cache, short _version) {
+<span class="nc" id="L817">            int _numTaggedFields = 0;</span>
+<span class="nc" id="L818">            _writable.writeLong(endOffset);</span>
+<span class="nc" id="L819">            _writable.writeInt(epoch);</span>
+<span class="nc" id="L820">            RawTaggedFieldWriter _rawWriter = RawTaggedFieldWriter.forFields(_unknownTaggedFields);</span>
+<span class="nc" id="L821">            _numTaggedFields += _rawWriter.numFields();</span>
+<span class="nc" id="L822">            _writable.writeUnsignedVarint(_numTaggedFields);</span>
+<span class="nc" id="L823">            _rawWriter.writeRawTags(_writable, Integer.MAX_VALUE);</span>
+<span class="nc" id="L824">        }</span>
+        
+        @Override
+        public void addSize(MessageSizeAccumulator _size, ObjectSerializationCache _cache, short _version) {
+<span class="nc" id="L828">            int _numTaggedFields = 0;</span>
+<span class="nc bnc" id="L829" title="All 2 branches missed.">            if (_version &gt; 0) {</span>
+<span class="nc" id="L830">                throw new UnsupportedVersionException(&quot;Can't size version &quot; + _version + &quot; of SnapshotId&quot;);</span>
+            }
+<span class="nc" id="L832">            _size.addBytes(8);</span>
+<span class="nc" id="L833">            _size.addBytes(4);</span>
+<span class="nc bnc" id="L834" title="All 2 branches missed.">            if (_unknownTaggedFields != null) {</span>
+<span class="nc" id="L835">                _numTaggedFields += _unknownTaggedFields.size();</span>
+<span class="nc bnc" id="L836" title="All 2 branches missed.">                for (RawTaggedField _field : _unknownTaggedFields) {</span>
+<span class="nc" id="L837">                    _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_field.tag()));</span>
+<span class="nc" id="L838">                    _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_field.size()));</span>
+<span class="nc" id="L839">                    _size.addBytes(_field.size());</span>
+<span class="nc" id="L840">                }</span>
+            }
+<span class="nc" id="L842">            _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_numTaggedFields));</span>
+<span class="nc" id="L843">        }</span>
+        
+        @Override
+        public boolean equals(Object obj) {
+<span class="nc bnc" id="L847" title="All 2 branches missed.">            if (!(obj instanceof SnapshotId)) return false;</span>
+<span class="nc" id="L848">            SnapshotId other = (SnapshotId) obj;</span>
+<span class="nc bnc" id="L849" title="All 2 branches missed.">            if (endOffset != other.endOffset) return false;</span>
+<span class="nc bnc" id="L850" title="All 2 branches missed.">            if (epoch != other.epoch) return false;</span>
+<span class="nc" id="L851">            return MessageUtil.compareRawTaggedFields(_unknownTaggedFields, other._unknownTaggedFields);</span>
+        }
+        
+        @Override
+        public int hashCode() {
+<span class="nc" id="L856">            int hashCode = 0;</span>
+<span class="nc" id="L857">            hashCode = 31 * hashCode + ((int) (endOffset &gt;&gt; 32) ^ (int) endOffset);</span>
+<span class="nc" id="L858">            hashCode = 31 * hashCode + epoch;</span>
+<span class="nc" id="L859">            return hashCode;</span>
+        }
+        
+        @Override
+        public SnapshotId duplicate() {
+<span class="nc" id="L864">            SnapshotId _duplicate = new SnapshotId();</span>
+<span class="nc" id="L865">            _duplicate.endOffset = endOffset;</span>
+<span class="nc" id="L866">            _duplicate.epoch = epoch;</span>
+<span class="nc" id="L867">            return _duplicate;</span>
+        }
+        
+        @Override
+        public String toString() {
+<span class="nc" id="L872">            return &quot;SnapshotId(&quot;</span>
+                + &quot;endOffset=&quot; + endOffset
+                + &quot;, epoch=&quot; + epoch
+                + &quot;)&quot;;
+        }
+        
+        public long endOffset() {
+<span class="nc" id="L879">            return this.endOffset;</span>
+        }
+        
+        public int epoch() {
+<span class="nc" id="L883">            return this.epoch;</span>
+        }
+        
+        @Override
+        public List&lt;RawTaggedField&gt; unknownTaggedFields() {
+<span class="nc bnc" id="L888" title="All 2 branches missed.">            if (_unknownTaggedFields == null) {</span>
+<span class="nc" id="L889">                _unknownTaggedFields = new ArrayList&lt;&gt;(0);</span>
+            }
+<span class="nc" id="L891">            return _unknownTaggedFields;</span>
+        }
+        
+        public SnapshotId setEndOffset(long v) {
+<span class="nc" id="L895">            this.endOffset = v;</span>
+<span class="nc" id="L896">            return this;</span>
+        }
+        
+        public SnapshotId setEpoch(int v) {
+<span class="nc" id="L900">            this.epoch = v;</span>
+<span class="nc" id="L901">            return this;</span>
+        }
+    }
+    
+    public static class LeaderIdAndEpoch implements Message {
+        int leaderId;
+        int leaderEpoch;
+        private List&lt;RawTaggedField&gt; _unknownTaggedFields;
+        
+<span class="fc" id="L910">        public static final Schema SCHEMA_0 =</span>
+            new Schema(
+                new Field(&quot;leader_id&quot;, Type.INT32, &quot;The ID of the current leader or -1 if the leader is unknown.&quot;),
+                new Field(&quot;leader_epoch&quot;, Type.INT32, &quot;The latest known leader epoch&quot;),
+<span class="fc" id="L914">                TaggedFieldsSection.of(</span>
+                )
+            );
+        
+<span class="fc" id="L918">        public static final Schema[] SCHEMAS = new Schema[] {</span>
+            SCHEMA_0
+        };
+        
+        public static final short LOWEST_SUPPORTED_VERSION = 0;
+        public static final short HIGHEST_SUPPORTED_VERSION = 0;
+        
+<span class="nc" id="L925">        public LeaderIdAndEpoch(Readable _readable, short _version) {</span>
+<span class="nc" id="L926">            read(_readable, _version);</span>
+<span class="nc" id="L927">        }</span>
+        
+<span class="nc" id="L929">        public LeaderIdAndEpoch() {</span>
+<span class="nc" id="L930">            this.leaderId = 0;</span>
+<span class="nc" id="L931">            this.leaderEpoch = 0;</span>
+<span class="nc" id="L932">        }</span>
+        
+        
+        @Override
+        public short lowestSupportedVersion() {
+<span class="nc" id="L937">            return 0;</span>
+        }
+        
+        @Override
+        public short highestSupportedVersion() {
+<span class="nc" id="L942">            return 0;</span>
+        }
+        
+        @Override
+        public void read(Readable _readable, short _version) {
+<span class="nc bnc" id="L947" title="All 2 branches missed.">            if (_version &gt; 0) {</span>
+<span class="nc" id="L948">                throw new UnsupportedVersionException(&quot;Can't read version &quot; + _version + &quot; of LeaderIdAndEpoch&quot;);</span>
+            }
+<span class="nc" id="L950">            this.leaderId = _readable.readInt();</span>
+<span class="nc" id="L951">            this.leaderEpoch = _readable.readInt();</span>
+<span class="nc" id="L952">            this._unknownTaggedFields = null;</span>
+<span class="nc" id="L953">            int _numTaggedFields = _readable.readUnsignedVarint();</span>
+<span class="nc bnc" id="L954" title="All 2 branches missed.">            for (int _i = 0; _i &lt; _numTaggedFields; _i++) {</span>
+<span class="nc" id="L955">                int _tag = _readable.readUnsignedVarint();</span>
+<span class="nc" id="L956">                int _size = _readable.readUnsignedVarint();</span>
+<span class="nc" id="L957">                switch (_tag) {</span>
+                    default:
+<span class="nc" id="L959">                        this._unknownTaggedFields = _readable.readUnknownTaggedField(this._unknownTaggedFields, _tag, _size);</span>
+                        break;
+                }
+            }
+<span class="nc" id="L963">        }</span>
+        
+        @Override
+        public void write(Writable _writable, ObjectSerializationCache _cache, short _version) {
+<span class="nc" id="L967">            doWrite(_writable, _cache, _version);</span>
+<span class="nc" id="L968">        }</span>
+        
+        public void doWrite(Writable _writable, ObjectSerializationCache _cache, short _version) {
+<span class="nc" id="L971">            int _numTaggedFields = 0;</span>
+<span class="nc" id="L972">            _writable.writeInt(leaderId);</span>
+<span class="nc" id="L973">            _writable.writeInt(leaderEpoch);</span>
+<span class="nc" id="L974">            RawTaggedFieldWriter _rawWriter = RawTaggedFieldWriter.forFields(_unknownTaggedFields);</span>
+<span class="nc" id="L975">            _numTaggedFields += _rawWriter.numFields();</span>
+<span class="nc" id="L976">            _writable.writeUnsignedVarint(_numTaggedFields);</span>
+<span class="nc" id="L977">            _rawWriter.writeRawTags(_writable, Integer.MAX_VALUE);</span>
+<span class="nc" id="L978">        }</span>
+        
+        @Override
+        public void addSize(MessageSizeAccumulator _size, ObjectSerializationCache _cache, short _version) {
+<span class="nc" id="L982">            int _numTaggedFields = 0;</span>
+<span class="nc bnc" id="L983" title="All 2 branches missed.">            if (_version &gt; 0) {</span>
+<span class="nc" id="L984">                throw new UnsupportedVersionException(&quot;Can't size version &quot; + _version + &quot; of LeaderIdAndEpoch&quot;);</span>
+            }
+<span class="nc" id="L986">            _size.addBytes(4);</span>
+<span class="nc" id="L987">            _size.addBytes(4);</span>
+<span class="nc bnc" id="L988" title="All 2 branches missed.">            if (_unknownTaggedFields != null) {</span>
+<span class="nc" id="L989">                _numTaggedFields += _unknownTaggedFields.size();</span>
+<span class="nc bnc" id="L990" title="All 2 branches missed.">                for (RawTaggedField _field : _unknownTaggedFields) {</span>
+<span class="nc" id="L991">                    _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_field.tag()));</span>
+<span class="nc" id="L992">                    _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_field.size()));</span>
+<span class="nc" id="L993">                    _size.addBytes(_field.size());</span>
+<span class="nc" id="L994">                }</span>
+            }
+<span class="nc" id="L996">            _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_numTaggedFields));</span>
+<span class="nc" id="L997">        }</span>
+        
+        @Override
+        public boolean equals(Object obj) {
+<span class="nc bnc" id="L1001" title="All 2 branches missed.">            if (!(obj instanceof LeaderIdAndEpoch)) return false;</span>
+<span class="nc" id="L1002">            LeaderIdAndEpoch other = (LeaderIdAndEpoch) obj;</span>
+<span class="nc bnc" id="L1003" title="All 2 branches missed.">            if (leaderId != other.leaderId) return false;</span>
+<span class="nc bnc" id="L1004" title="All 2 branches missed.">            if (leaderEpoch != other.leaderEpoch) return false;</span>
+<span class="nc" id="L1005">            return MessageUtil.compareRawTaggedFields(_unknownTaggedFields, other._unknownTaggedFields);</span>
+        }
+        
+        @Override
+        public int hashCode() {
+<span class="nc" id="L1010">            int hashCode = 0;</span>
+<span class="nc" id="L1011">            hashCode = 31 * hashCode + leaderId;</span>
+<span class="nc" id="L1012">            hashCode = 31 * hashCode + leaderEpoch;</span>
+<span class="nc" id="L1013">            return hashCode;</span>
+        }
+        
+        @Override
+        public LeaderIdAndEpoch duplicate() {
+<span class="nc" id="L1018">            LeaderIdAndEpoch _duplicate = new LeaderIdAndEpoch();</span>
+<span class="nc" id="L1019">            _duplicate.leaderId = leaderId;</span>
+<span class="nc" id="L1020">            _duplicate.leaderEpoch = leaderEpoch;</span>
+<span class="nc" id="L1021">            return _duplicate;</span>
+        }
+        
+        @Override
+        public String toString() {
+<span class="nc" id="L1026">            return &quot;LeaderIdAndEpoch(&quot;</span>
+                + &quot;leaderId=&quot; + leaderId
+                + &quot;, leaderEpoch=&quot; + leaderEpoch
+                + &quot;)&quot;;
+        }
+        
+        public int leaderId() {
+<span class="nc" id="L1033">            return this.leaderId;</span>
+        }
+        
+        public int leaderEpoch() {
+<span class="nc" id="L1037">            return this.leaderEpoch;</span>
+        }
+        
+        @Override
+        public List&lt;RawTaggedField&gt; unknownTaggedFields() {
+<span class="nc bnc" id="L1042" title="All 2 branches missed.">            if (_unknownTaggedFields == null) {</span>
+<span class="nc" id="L1043">                _unknownTaggedFields = new ArrayList&lt;&gt;(0);</span>
+            }
+<span class="nc" id="L1045">            return _unknownTaggedFields;</span>
+        }
+        
+        public LeaderIdAndEpoch setLeaderId(int v) {
+<span class="nc" id="L1049">            this.leaderId = v;</span>
+<span class="nc" id="L1050">            return this;</span>
+        }
+        
+        public LeaderIdAndEpoch setLeaderEpoch(int v) {
+<span class="nc" id="L1054">            this.leaderEpoch = v;</span>
+<span class="nc" id="L1055">            return this;</span>
+        }
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

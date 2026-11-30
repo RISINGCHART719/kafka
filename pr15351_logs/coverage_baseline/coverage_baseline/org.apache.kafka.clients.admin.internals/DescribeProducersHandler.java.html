@@ -1,0 +1,207 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>DescribeProducersHandler.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.clients.admin.internals</a> &gt; <span class="el_source">DescribeProducersHandler.java</span></div><h1>DescribeProducersHandler.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.clients.admin.internals;
+
+import org.apache.kafka.clients.admin.DescribeProducersOptions;
+import org.apache.kafka.clients.admin.DescribeProducersResult.PartitionProducerState;
+import org.apache.kafka.clients.admin.ProducerState;
+import org.apache.kafka.common.Node;
+import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.errors.InvalidTopicException;
+import org.apache.kafka.common.errors.TopicAuthorizationException;
+import org.apache.kafka.common.message.DescribeProducersRequestData;
+import org.apache.kafka.common.message.DescribeProducersResponseData;
+import org.apache.kafka.common.protocol.Errors;
+import org.apache.kafka.common.requests.AbstractResponse;
+import org.apache.kafka.common.requests.ApiError;
+import org.apache.kafka.common.requests.DescribeProducersRequest;
+import org.apache.kafka.common.requests.DescribeProducersResponse;
+import org.apache.kafka.common.utils.CollectionUtils;
+import org.apache.kafka.common.utils.LogContext;
+import org.slf4j.Logger;
+
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.OptionalInt;
+import java.util.OptionalLong;
+import java.util.Set;
+import java.util.stream.Collectors;
+
+public class DescribeProducersHandler implements AdminApiHandler&lt;TopicPartition, PartitionProducerState&gt; {
+    private final Logger log;
+    private final DescribeProducersOptions options;
+    private final AdminApiLookupStrategy&lt;TopicPartition&gt; lookupStrategy;
+
+    public DescribeProducersHandler(
+        DescribeProducersOptions options,
+        LogContext logContext
+<span class="fc" id="L57">    ) {</span>
+<span class="fc" id="L58">        this.options = options;</span>
+<span class="fc" id="L59">        this.log = logContext.logger(DescribeProducersHandler.class);</span>
+
+<span class="fc bfc" id="L61" title="All 2 branches covered.">        if (options.brokerId().isPresent()) {</span>
+<span class="fc" id="L62">            this.lookupStrategy = new StaticBrokerStrategy&lt;&gt;(options.brokerId().getAsInt());</span>
+        } else {
+<span class="fc" id="L64">            this.lookupStrategy = new PartitionLeaderStrategy(logContext);</span>
+        }
+<span class="fc" id="L66">    }</span>
+
+    public static AdminApiFuture.SimpleAdminApiFuture&lt;TopicPartition, PartitionProducerState&gt; newFuture(
+        Collection&lt;TopicPartition&gt; topicPartitions
+    ) {
+<span class="fc" id="L71">        return AdminApiFuture.forKeys(new HashSet&lt;&gt;(topicPartitions));</span>
+    }
+
+    @Override
+    public String apiName() {
+<span class="fc" id="L76">        return &quot;describeProducers&quot;;</span>
+    }
+
+    @Override
+    public AdminApiLookupStrategy&lt;TopicPartition&gt; lookupStrategy() {
+<span class="fc" id="L81">        return lookupStrategy;</span>
+    }
+
+    @Override
+    public DescribeProducersRequest.Builder buildRequest(
+        int brokerId,
+        Set&lt;TopicPartition&gt; topicPartitions
+    ) {
+<span class="fc" id="L89">        DescribeProducersRequestData request = new DescribeProducersRequestData();</span>
+<span class="fc" id="L90">        DescribeProducersRequest.Builder builder = new DescribeProducersRequest.Builder(request);</span>
+
+<span class="fc" id="L92">        CollectionUtils.groupPartitionsByTopic(</span>
+            topicPartitions,
+<span class="fc" id="L94">            builder::addTopic,</span>
+<span class="fc" id="L95">            (topicRequest, partitionId) -&gt; topicRequest.partitionIndexes().add(partitionId)</span>
+        );
+
+<span class="fc" id="L98">        return builder;</span>
+    }
+
+    private void handlePartitionError(
+        TopicPartition topicPartition,
+        ApiError apiError,
+        Map&lt;TopicPartition, Throwable&gt; failed,
+        List&lt;TopicPartition&gt; unmapped
+    ) {
+<span class="fc bfc" id="L107" title="All 5 branches covered.">        switch (apiError.error()) {</span>
+            case NOT_LEADER_OR_FOLLOWER:
+<span class="fc bfc" id="L109" title="All 2 branches covered.">                if (options.brokerId().isPresent()) {</span>
+                    // Typically these errors are retriable, but if the user specified the brokerId
+                    // explicitly, then they are fatal.
+<span class="fc" id="L112">                    int brokerId = options.brokerId().getAsInt();</span>
+<span class="fc" id="L113">                    log.error(&quot;Not leader error in `DescribeProducers` response for partition {} &quot; +</span>
+<span class="fc" id="L114">                        &quot;for brokerId {} set in options&quot;, topicPartition, brokerId, apiError.exception());</span>
+<span class="fc" id="L115">                    failed.put(topicPartition, apiError.error().exception(&quot;Failed to describe active producers &quot; +</span>
+                        &quot;for partition &quot; + topicPartition + &quot; on brokerId &quot; + brokerId));
+<span class="fc" id="L117">                } else {</span>
+                    // Otherwise, we unmap the partition so that we can find the new leader
+<span class="fc" id="L119">                    log.debug(&quot;Not leader error in `DescribeProducers` response for partition {}. &quot; +</span>
+                        &quot;Will retry later.&quot;, topicPartition);
+<span class="fc" id="L121">                    unmapped.add(topicPartition);</span>
+                }
+<span class="fc" id="L123">                break;</span>
+
+            case UNKNOWN_TOPIC_OR_PARTITION:
+<span class="fc" id="L126">                log.debug(&quot;Unknown topic/partition error in `DescribeProducers` response for partition {}. &quot; +</span>
+                    &quot;Will retry later.&quot;, topicPartition);
+<span class="fc" id="L128">                break;</span>
+
+            case INVALID_TOPIC_EXCEPTION:
+<span class="fc" id="L131">                log.error(&quot;Invalid topic in `DescribeProducers` response for partition {}&quot;,</span>
+<span class="fc" id="L132">                    topicPartition, apiError.exception());</span>
+<span class="fc" id="L133">                failed.put(topicPartition, new InvalidTopicException(</span>
+                    &quot;Failed to fetch metadata for partition &quot; + topicPartition
+<span class="fc" id="L135">                        + &quot; due to invalid topic error: &quot; + apiError.messageWithFallback(),</span>
+<span class="fc" id="L136">                    Collections.singleton(topicPartition.topic())));</span>
+<span class="fc" id="L137">                break;</span>
+
+            case TOPIC_AUTHORIZATION_FAILED:
+<span class="fc" id="L140">                log.error(&quot;Authorization failed in `DescribeProducers` response for partition {}&quot;,</span>
+<span class="fc" id="L141">                    topicPartition, apiError.exception());</span>
+<span class="fc" id="L142">                failed.put(topicPartition, new TopicAuthorizationException(&quot;Failed to describe &quot; +</span>
+                    &quot;active producers for partition &quot; + topicPartition + &quot; due to authorization failure on topic&quot; +
+<span class="fc" id="L144">                    &quot; `&quot; + topicPartition.topic() + &quot;`&quot;, Collections.singleton(topicPartition.topic())));</span>
+<span class="fc" id="L145">                break;</span>
+
+            default:
+<span class="fc" id="L148">                log.error(&quot;Unexpected error in `DescribeProducers` response for partition {}&quot;,</span>
+<span class="fc" id="L149">                    topicPartition, apiError.exception());</span>
+<span class="fc" id="L150">                failed.put(topicPartition, apiError.error().exception(&quot;Failed to describe active &quot; +</span>
+                    &quot;producers for partition &quot; + topicPartition + &quot; due to unexpected error&quot;));
+                break;
+        }
+<span class="fc" id="L154">    }</span>
+
+    @Override
+    public ApiResult&lt;TopicPartition, PartitionProducerState&gt; handleResponse(
+        Node broker,
+        Set&lt;TopicPartition&gt; keys,
+        AbstractResponse abstractResponse
+    ) {
+<span class="fc" id="L162">        DescribeProducersResponse response = (DescribeProducersResponse) abstractResponse;</span>
+<span class="fc" id="L163">        Map&lt;TopicPartition, PartitionProducerState&gt; completed = new HashMap&lt;&gt;();</span>
+<span class="fc" id="L164">        Map&lt;TopicPartition, Throwable&gt; failed = new HashMap&lt;&gt;();</span>
+<span class="fc" id="L165">        List&lt;TopicPartition&gt; unmapped = new ArrayList&lt;&gt;();</span>
+
+<span class="fc bfc" id="L167" title="All 2 branches covered.">        for (DescribeProducersResponseData.TopicResponse topicResponse : response.data().topics()) {</span>
+<span class="fc bfc" id="L168" title="All 2 branches covered.">            for (DescribeProducersResponseData.PartitionResponse partitionResponse : topicResponse.partitions()) {</span>
+<span class="fc" id="L169">                TopicPartition topicPartition = new TopicPartition(</span>
+<span class="fc" id="L170">                    topicResponse.name(), partitionResponse.partitionIndex());</span>
+
+<span class="fc" id="L172">                Errors error = Errors.forCode(partitionResponse.errorCode());</span>
+<span class="fc bfc" id="L173" title="All 2 branches covered.">                if (error != Errors.NONE) {</span>
+<span class="fc" id="L174">                    ApiError apiError = new ApiError(error, partitionResponse.errorMessage());</span>
+<span class="fc" id="L175">                    handlePartitionError(topicPartition, apiError, failed, unmapped);</span>
+<span class="fc" id="L176">                    continue;</span>
+                }
+
+<span class="fc" id="L179">                List&lt;ProducerState&gt; activeProducers = partitionResponse.activeProducers().stream()</span>
+<span class="fc" id="L180">                    .map(activeProducer -&gt; {</span>
+                        OptionalLong currentTransactionFirstOffset =
+<span class="fc bfc" id="L182" title="All 2 branches covered.">                            activeProducer.currentTxnStartOffset() &lt; 0 ?</span>
+<span class="fc" id="L183">                                OptionalLong.empty() :</span>
+<span class="fc" id="L184">                                OptionalLong.of(activeProducer.currentTxnStartOffset());</span>
+                        OptionalInt coordinatorEpoch =
+<span class="fc bfc" id="L186" title="All 2 branches covered.">                            activeProducer.coordinatorEpoch() &lt; 0 ?</span>
+<span class="fc" id="L187">                                OptionalInt.empty() :</span>
+<span class="fc" id="L188">                                OptionalInt.of(activeProducer.coordinatorEpoch());</span>
+
+<span class="fc" id="L190">                        return new ProducerState(</span>
+<span class="fc" id="L191">                            activeProducer.producerId(),</span>
+<span class="fc" id="L192">                            activeProducer.producerEpoch(),</span>
+<span class="fc" id="L193">                            activeProducer.lastSequence(),</span>
+<span class="fc" id="L194">                            activeProducer.lastTimestamp(),</span>
+                            coordinatorEpoch,
+                            currentTransactionFirstOffset
+                        );
+<span class="fc" id="L198">                    }).collect(Collectors.toList());</span>
+
+<span class="fc" id="L200">                completed.put(topicPartition, new PartitionProducerState(activeProducers));</span>
+<span class="fc" id="L201">            }</span>
+<span class="fc" id="L202">        }</span>
+<span class="fc" id="L203">        return new ApiResult&lt;&gt;(completed, failed, unmapped);</span>
+    }
+
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

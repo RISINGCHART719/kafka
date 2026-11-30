@@ -1,0 +1,119 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>DescribeLogDirsResult.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.clients.admin</a> &gt; <span class="el_source">DescribeLogDirsResult.java</span></div><h1>DescribeLogDirsResult.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.kafka.clients.admin;
+
+import org.apache.kafka.common.KafkaFuture;
+import org.apache.kafka.common.annotation.InterfaceStability;
+import java.util.HashMap;
+import java.util.Collection;
+import java.util.Map;
+import java.util.concurrent.ExecutionException;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
+
+import org.apache.kafka.common.protocol.Errors;
+import org.apache.kafka.common.requests.DescribeLogDirsResponse;
+
+
+/**
+ * The result of the {@link Admin#describeLogDirs(Collection)} call.
+ *
+ * The API of this class is evolving, see {@link Admin} for details.
+ */
+@InterfaceStability.Evolving
+public class DescribeLogDirsResult {
+    private final Map&lt;Integer, KafkaFuture&lt;Map&lt;String, LogDirDescription&gt;&gt;&gt; futures;
+
+<span class="fc" id="L42">    DescribeLogDirsResult(Map&lt;Integer, KafkaFuture&lt;Map&lt;String, LogDirDescription&gt;&gt;&gt; futures) {</span>
+<span class="fc" id="L43">        this.futures = futures;</span>
+<span class="fc" id="L44">    }</span>
+
+    /**
+     * Return a map from brokerId to future which can be used to check the information of partitions on each individual broker.
+     * @deprecated Deprecated Since Kafka 2.7. Use {@link #descriptions()}.
+     */
+    @Deprecated
+    @SuppressWarnings(&quot;deprecation&quot;)
+    public Map&lt;Integer, KafkaFuture&lt;Map&lt;String, DescribeLogDirsResponse.LogDirInfo&gt;&gt;&gt; values() {
+<span class="fc" id="L53">        return descriptions().entrySet().stream()</span>
+<span class="fc" id="L54">            .collect(Collectors.toMap(</span>
+                Map.Entry::getKey,
+<span class="fc" id="L56">                entry -&gt; entry.getValue().thenApply(map -&gt; convertMapValues(map))));</span>
+    }
+
+    @SuppressWarnings(&quot;deprecation&quot;)
+    private Map&lt;String, DescribeLogDirsResponse.LogDirInfo&gt; convertMapValues(Map&lt;String, LogDirDescription&gt; map) {
+<span class="fc" id="L61">        Stream&lt;Map.Entry&lt;String, LogDirDescription&gt;&gt; stream = map.entrySet().stream();</span>
+<span class="fc" id="L62">        return stream.collect(Collectors.toMap(</span>
+            Map.Entry::getKey,
+            infoEntry -&gt; {
+<span class="fc" id="L65">                LogDirDescription logDir = infoEntry.getValue();</span>
+<span class="fc bfc" id="L66" title="All 2 branches covered.">                return new DescribeLogDirsResponse.LogDirInfo(logDir.error() == null ? Errors.NONE : Errors.forException(logDir.error()),</span>
+<span class="fc" id="L67">                    logDir.replicaInfos().entrySet().stream().collect(Collectors.toMap(</span>
+                        Map.Entry::getKey,
+<span class="fc" id="L69">                        replicaEntry -&gt; new DescribeLogDirsResponse.ReplicaInfo(</span>
+<span class="fc" id="L70">                            replicaEntry.getValue().size(),</span>
+<span class="fc" id="L71">                            replicaEntry.getValue().offsetLag(),</span>
+<span class="fc" id="L72">                            replicaEntry.getValue().isFuture())</span>
+                )));
+            }));
+    }
+
+    /**
+     * Return a map from brokerId to future which can be used to check the information of partitions on each individual broker.
+     * The result of the future is a map from broker log directory path to a description of that log directory.
+     */
+    public Map&lt;Integer, KafkaFuture&lt;Map&lt;String, LogDirDescription&gt;&gt;&gt; descriptions() {
+<span class="fc" id="L82">        return futures;</span>
+    }
+
+    /**
+     * Return a future which succeeds only if all the brokers have responded without error
+     * @deprecated Deprecated Since Kafka 2.7. Use {@link #allDescriptions()}.
+     */
+    @Deprecated
+    @SuppressWarnings(&quot;deprecation&quot;)
+    public KafkaFuture&lt;Map&lt;Integer, Map&lt;String, DescribeLogDirsResponse.LogDirInfo&gt;&gt;&gt; all() {
+<span class="fc" id="L92">        return allDescriptions().thenApply(map -&gt; map.entrySet().stream().collect(Collectors.toMap(</span>
+<span class="fc" id="L93">            entry -&gt; entry.getKey(),</span>
+<span class="fc" id="L94">            entry -&gt; convertMapValues(entry.getValue())</span>
+        )));
+    }
+
+    /**
+     * Return a future which succeeds only if all the brokers have responded without error.
+     * The result of the future is a map from brokerId to a map from broker log directory path
+     * to a description of that log directory.
+     */
+    public KafkaFuture&lt;Map&lt;Integer, Map&lt;String, LogDirDescription&gt;&gt;&gt; allDescriptions() {
+<span class="fc" id="L104">        return KafkaFuture.allOf(futures.values().toArray(new KafkaFuture[0])).</span>
+<span class="fc" id="L105">            thenApply(v -&gt; {</span>
+<span class="fc" id="L106">                Map&lt;Integer, Map&lt;String, LogDirDescription&gt;&gt; descriptions = new HashMap&lt;&gt;(futures.size());</span>
+<span class="fc bfc" id="L107" title="All 2 branches covered.">                for (Map.Entry&lt;Integer, KafkaFuture&lt;Map&lt;String, LogDirDescription&gt;&gt;&gt; entry : futures.entrySet()) {</span>
+                    try {
+<span class="fc" id="L109">                        descriptions.put(entry.getKey(), entry.getValue().get());</span>
+<span class="nc" id="L110">                    } catch (InterruptedException | ExecutionException e) {</span>
+                        // This should be unreachable, because allOf ensured that all the futures completed successfully.
+<span class="nc" id="L112">                        throw new RuntimeException(e);</span>
+<span class="fc" id="L113">                    }</span>
+<span class="fc" id="L114">                }</span>
+<span class="fc" id="L115">                return descriptions;</span>
+            });
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

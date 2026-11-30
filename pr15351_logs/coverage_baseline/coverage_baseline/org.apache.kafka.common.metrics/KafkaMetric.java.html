@@ -1,0 +1,87 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>KafkaMetric.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common.metrics</a> &gt; <span class="el_source">KafkaMetric.java</span></div><h1>KafkaMetric.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.common.metrics;
+
+import org.apache.kafka.common.Metric;
+import org.apache.kafka.common.MetricName;
+import org.apache.kafka.common.utils.Time;
+
+public final class KafkaMetric implements Metric {
+
+    private MetricName metricName;
+    private final Object lock;
+    private final Time time;
+    private final MetricValueProvider&lt;?&gt; metricValueProvider;
+    private MetricConfig config;
+
+    // public for testing
+    public KafkaMetric(Object lock, MetricName metricName, MetricValueProvider&lt;?&gt; valueProvider,
+<span class="fc" id="L33">            MetricConfig config, Time time) {</span>
+<span class="fc" id="L34">        this.metricName = metricName;</span>
+<span class="fc" id="L35">        this.lock = lock;</span>
+<span class="pc bpc" id="L36" title="1 of 4 branches missed.">        if (!(valueProvider instanceof Measurable) &amp;&amp; !(valueProvider instanceof Gauge))</span>
+<span class="nc" id="L37">            throw new IllegalArgumentException(&quot;Unsupported metric value provider of class &quot; + valueProvider.getClass());</span>
+<span class="fc" id="L38">        this.metricValueProvider = valueProvider;</span>
+<span class="fc" id="L39">        this.config = config;</span>
+<span class="fc" id="L40">        this.time = time;</span>
+<span class="fc" id="L41">    }</span>
+
+    public MetricConfig config() {
+<span class="fc" id="L44">        return this.config;</span>
+    }
+
+    @Override
+    public MetricName metricName() {
+<span class="fc" id="L49">        return this.metricName;</span>
+    }
+
+    @Override
+    public Object metricValue() {
+<span class="fc" id="L54">        long now = time.milliseconds();</span>
+<span class="fc" id="L55">        synchronized (this.lock) {</span>
+<span class="fc bfc" id="L56" title="All 2 branches covered.">            if (this.metricValueProvider instanceof Measurable)</span>
+<span class="fc" id="L57">                return ((Measurable) metricValueProvider).measure(config, now);</span>
+<span class="pc bpc" id="L58" title="1 of 2 branches missed.">            else if (this.metricValueProvider instanceof Gauge)</span>
+<span class="fc" id="L59">                return ((Gauge&lt;?&gt;) metricValueProvider).value(config, now);</span>
+            else
+<span class="nc" id="L61">                throw new IllegalStateException(&quot;Not a valid metric: &quot; + this.metricValueProvider.getClass());</span>
+        }
+    }
+
+    public Measurable measurable() {
+<span class="pc bpc" id="L66" title="1 of 2 branches missed.">        if (this.metricValueProvider instanceof Measurable)</span>
+<span class="fc" id="L67">            return (Measurable) metricValueProvider;</span>
+        else
+<span class="nc" id="L69">            throw new IllegalStateException(&quot;Not a measurable: &quot; + this.metricValueProvider.getClass());</span>
+    }
+
+    double measurableValue(long timeMs) {
+<span class="fc" id="L73">        synchronized (this.lock) {</span>
+<span class="pc bpc" id="L74" title="1 of 2 branches missed.">            if (this.metricValueProvider instanceof Measurable)</span>
+<span class="fc" id="L75">                return ((Measurable) metricValueProvider).measure(config, timeMs);</span>
+            else
+<span class="nc" id="L77">                return 0;</span>
+        }
+    }
+
+    public void config(MetricConfig config) {
+<span class="fc" id="L82">        synchronized (lock) {</span>
+<span class="fc" id="L83">            this.config = config;</span>
+<span class="fc" id="L84">        }</span>
+<span class="fc" id="L85">    }</span>
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

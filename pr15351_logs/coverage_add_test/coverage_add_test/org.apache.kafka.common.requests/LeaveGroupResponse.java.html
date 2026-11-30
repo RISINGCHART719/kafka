@@ -1,0 +1,154 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>LeaveGroupResponse.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common.requests</a> &gt; <span class="el_source">LeaveGroupResponse.java</span></div><h1>LeaveGroupResponse.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.common.requests;
+
+import org.apache.kafka.common.message.LeaveGroupResponseData;
+import org.apache.kafka.common.message.LeaveGroupResponseData.MemberResponse;
+import org.apache.kafka.common.protocol.ApiKeys;
+import org.apache.kafka.common.protocol.ByteBufferAccessor;
+import org.apache.kafka.common.protocol.Errors;
+
+import java.nio.ByteBuffer;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+
+/**
+ * Possible error codes.
+ *
+ * Top level errors:
+ * - {@link Errors#COORDINATOR_LOAD_IN_PROGRESS}
+ * - {@link Errors#COORDINATOR_NOT_AVAILABLE}
+ * - {@link Errors#NOT_COORDINATOR}
+ * - {@link Errors#GROUP_AUTHORIZATION_FAILED}
+ *
+ * Member level errors:
+ * - {@link Errors#FENCED_INSTANCE_ID}
+ * - {@link Errors#UNKNOWN_MEMBER_ID}
+ *
+ * If the top level error code is set, normally this indicates that broker early stops the request
+ * handling due to some severe global error, so it is expected to see the member level errors to be empty.
+ * For older version response, we may populate member level error towards top level because older client
+ * couldn't parse member level.
+ */
+public class LeaveGroupResponse extends AbstractResponse {
+
+    private final LeaveGroupResponseData data;
+
+    public LeaveGroupResponse(LeaveGroupResponseData data) {
+<span class="fc" id="L54">        super(ApiKeys.LEAVE_GROUP);</span>
+<span class="fc" id="L55">        this.data = data;</span>
+<span class="fc" id="L56">    }</span>
+
+    public LeaveGroupResponse(List&lt;MemberResponse&gt; memberResponses,
+                              Errors topLevelError,
+                              final int throttleTimeMs,
+                              final short version) {
+<span class="fc" id="L62">        super(ApiKeys.LEAVE_GROUP);</span>
+<span class="fc bfc" id="L63" title="All 2 branches covered.">        if (version &lt;= 2) {</span>
+            // Populate member level error.
+<span class="fc" id="L65">            final short errorCode = getError(topLevelError, memberResponses).code();</span>
+
+<span class="fc" id="L67">            this.data = new LeaveGroupResponseData()</span>
+<span class="fc" id="L68">                            .setErrorCode(errorCode);</span>
+<span class="fc" id="L69">        } else {</span>
+<span class="fc" id="L70">            this.data = new LeaveGroupResponseData()</span>
+<span class="fc" id="L71">                            .setErrorCode(topLevelError.code())</span>
+<span class="fc" id="L72">                            .setMembers(memberResponses);</span>
+        }
+
+<span class="fc bfc" id="L75" title="All 2 branches covered.">        if (version &gt;= 1) {</span>
+<span class="fc" id="L76">            this.data.setThrottleTimeMs(throttleTimeMs);</span>
+        }
+<span class="fc" id="L78">    }</span>
+
+    @Override
+    public int throttleTimeMs() {
+<span class="fc" id="L82">        return data.throttleTimeMs();</span>
+    }
+
+    public List&lt;MemberResponse&gt; memberResponses() {
+<span class="fc" id="L86">        return data.members();</span>
+    }
+
+    public Errors error() {
+<span class="fc" id="L90">        return getError(Errors.forCode(data.errorCode()), data.members());</span>
+    }
+
+    public Errors topLevelError() {
+<span class="fc" id="L94">        return Errors.forCode(data.errorCode());</span>
+    }
+
+    private static Errors getError(Errors topLevelError, List&lt;MemberResponse&gt; memberResponses) {
+<span class="fc bfc" id="L98" title="All 2 branches covered.">        if (topLevelError != Errors.NONE) {</span>
+<span class="fc" id="L99">            return topLevelError;</span>
+        } else {
+<span class="fc bfc" id="L101" title="All 2 branches covered.">            for (MemberResponse memberResponse : memberResponses) {</span>
+<span class="fc" id="L102">                Errors memberError = Errors.forCode(memberResponse.errorCode());</span>
+<span class="fc bfc" id="L103" title="All 2 branches covered.">                if (memberError != Errors.NONE) {</span>
+<span class="fc" id="L104">                    return memberError;</span>
+                }
+<span class="fc" id="L106">            }</span>
+<span class="fc" id="L107">            return Errors.NONE;</span>
+        }
+    }
+
+    @Override
+    public Map&lt;Errors, Integer&gt; errorCounts() {
+<span class="fc" id="L113">        Map&lt;Errors, Integer&gt; combinedErrorCounts = new HashMap&lt;&gt;();</span>
+        // Top level error.
+<span class="fc" id="L115">        updateErrorCounts(combinedErrorCounts, Errors.forCode(data.errorCode()));</span>
+
+        // Member level error.
+<span class="fc" id="L118">        data.members().forEach(memberResponse -&gt; {</span>
+<span class="fc" id="L119">            updateErrorCounts(combinedErrorCounts, Errors.forCode(memberResponse.errorCode()));</span>
+<span class="fc" id="L120">        });</span>
+<span class="fc" id="L121">        return combinedErrorCounts;</span>
+    }
+
+    @Override
+    public LeaveGroupResponseData data() {
+<span class="fc" id="L126">        return data;</span>
+    }
+
+    public static LeaveGroupResponse parse(ByteBuffer buffer, short version) {
+<span class="fc" id="L130">        return new LeaveGroupResponse(new LeaveGroupResponseData(new ByteBufferAccessor(buffer), version));</span>
+    }
+
+    @Override
+    public boolean shouldClientThrottle(short version) {
+<span class="fc bfc" id="L135" title="All 2 branches covered.">        return version &gt;= 2;</span>
+    }
+
+    @Override
+    public boolean equals(Object other) {
+<span class="pc bpc" id="L140" title="1 of 2 branches missed.">        return other instanceof LeaveGroupResponse &amp;&amp;</span>
+<span class="pc bpc" id="L141" title="1 of 2 branches missed.">                   ((LeaveGroupResponse) other).data.equals(this.data);</span>
+    }
+
+    @Override
+    public int hashCode() {
+<span class="fc" id="L146">        return Objects.hashCode(data);</span>
+    }
+
+    @Override
+    public String toString() {
+<span class="fc" id="L151">        return data.toString();</span>
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

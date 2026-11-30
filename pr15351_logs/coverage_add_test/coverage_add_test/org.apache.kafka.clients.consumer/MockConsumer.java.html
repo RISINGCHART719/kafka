@@ -1,0 +1,578 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>MockConsumer.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.clients.consumer</a> &gt; <span class="el_source">MockConsumer.java</span></div><h1>MockConsumer.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.clients.consumer;
+
+import org.apache.kafka.clients.Metadata;
+import org.apache.kafka.clients.consumer.internals.NoOpConsumerRebalanceListener;
+import org.apache.kafka.clients.consumer.internals.SubscriptionState;
+import org.apache.kafka.common.KafkaException;
+import org.apache.kafka.common.Metric;
+import org.apache.kafka.common.MetricName;
+import org.apache.kafka.common.PartitionInfo;
+import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.errors.WakeupException;
+import org.apache.kafka.common.utils.LogContext;
+
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedList;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.OptionalLong;
+import java.util.Queue;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+
+import static java.util.Collections.singleton;
+import static org.apache.kafka.clients.consumer.KafkaConsumer.DEFAULT_CLOSE_TIMEOUT_MS;
+
+
+/**
+ * A mock of the {@link Consumer} interface you can use for testing code that uses Kafka. This class is &lt;i&gt; not
+ * threadsafe &lt;/i&gt;. However, you can use the {@link #schedulePollTask(Runnable)} method to write multithreaded tests
+ * where a driver thread waits for {@link #poll(Duration)} to be called by a background thread and then can safely perform
+ * operations during a callback.
+ */
+public class MockConsumer&lt;K, V&gt; implements Consumer&lt;K, V&gt; {
+
+    private final Map&lt;String, List&lt;PartitionInfo&gt;&gt; partitions;
+    private final SubscriptionState subscriptions;
+    private final Map&lt;TopicPartition, Long&gt; beginningOffsets;
+    private final Map&lt;TopicPartition, Long&gt; endOffsets;
+    private final Map&lt;TopicPartition, OffsetAndMetadata&gt; committed;
+    private final Queue&lt;Runnable&gt; pollTasks;
+    private final Set&lt;TopicPartition&gt; paused;
+
+    private Map&lt;TopicPartition, List&lt;ConsumerRecord&lt;K, V&gt;&gt;&gt; records;
+    private KafkaException pollException;
+    private KafkaException offsetsException;
+    private AtomicBoolean wakeup;
+    private Duration lastPollTimeout;
+    private boolean closed;
+    private boolean shouldRebalance;
+
+<span class="fc" id="L75">    public MockConsumer(OffsetResetStrategy offsetResetStrategy) {</span>
+<span class="fc" id="L76">        this.subscriptions = new SubscriptionState(new LogContext(), offsetResetStrategy);</span>
+<span class="fc" id="L77">        this.partitions = new HashMap&lt;&gt;();</span>
+<span class="fc" id="L78">        this.records = new HashMap&lt;&gt;();</span>
+<span class="fc" id="L79">        this.paused = new HashSet&lt;&gt;();</span>
+<span class="fc" id="L80">        this.closed = false;</span>
+<span class="fc" id="L81">        this.beginningOffsets = new HashMap&lt;&gt;();</span>
+<span class="fc" id="L82">        this.endOffsets = new HashMap&lt;&gt;();</span>
+<span class="fc" id="L83">        this.pollTasks = new LinkedList&lt;&gt;();</span>
+<span class="fc" id="L84">        this.pollException = null;</span>
+<span class="fc" id="L85">        this.wakeup = new AtomicBoolean(false);</span>
+<span class="fc" id="L86">        this.committed = new HashMap&lt;&gt;();</span>
+<span class="fc" id="L87">        this.shouldRebalance = false;</span>
+<span class="fc" id="L88">    }</span>
+
+    @Override
+    public synchronized Set&lt;TopicPartition&gt; assignment() {
+<span class="fc" id="L92">        return this.subscriptions.assignedPartitions();</span>
+    }
+
+    /** Simulate a rebalance event. */
+    public synchronized void rebalance(Collection&lt;TopicPartition&gt; newAssignment) {
+        // TODO: Rebalance callbacks
+<span class="fc" id="L98">        this.records.clear();</span>
+<span class="fc" id="L99">        this.subscriptions.assignFromSubscribed(newAssignment);</span>
+<span class="fc" id="L100">    }</span>
+
+    @Override
+    public synchronized Set&lt;String&gt; subscription() {
+<span class="nc" id="L104">        return this.subscriptions.subscription();</span>
+    }
+
+    @Override
+    public synchronized void subscribe(Collection&lt;String&gt; topics) {
+<span class="fc" id="L109">        subscribe(topics, new NoOpConsumerRebalanceListener());</span>
+<span class="fc" id="L110">    }</span>
+
+    @Override
+    public synchronized void subscribe(Pattern pattern, final ConsumerRebalanceListener listener) {
+<span class="nc" id="L114">        ensureNotClosed();</span>
+<span class="nc" id="L115">        committed.clear();</span>
+<span class="nc" id="L116">        this.subscriptions.subscribe(pattern, listener);</span>
+<span class="nc" id="L117">        Set&lt;String&gt; topicsToSubscribe = new HashSet&lt;&gt;();</span>
+<span class="nc bnc" id="L118" title="All 2 branches missed.">        for (String topic: partitions.keySet()) {</span>
+<span class="nc bnc" id="L119" title="All 2 branches missed.">            if (pattern.matcher(topic).matches() &amp;&amp;</span>
+<span class="nc bnc" id="L120" title="All 2 branches missed.">                !subscriptions.subscription().contains(topic))</span>
+<span class="nc" id="L121">                topicsToSubscribe.add(topic);</span>
+<span class="nc" id="L122">        }</span>
+<span class="nc" id="L123">        ensureNotClosed();</span>
+<span class="nc" id="L124">        this.subscriptions.subscribeFromPattern(topicsToSubscribe);</span>
+<span class="nc" id="L125">        final Set&lt;TopicPartition&gt; assignedPartitions = new HashSet&lt;&gt;();</span>
+<span class="nc bnc" id="L126" title="All 2 branches missed.">        for (final String topic : topicsToSubscribe) {</span>
+<span class="nc bnc" id="L127" title="All 2 branches missed.">            for (final PartitionInfo info : this.partitions.get(topic)) {</span>
+<span class="nc" id="L128">                assignedPartitions.add(new TopicPartition(topic, info.partition()));</span>
+<span class="nc" id="L129">            }</span>
+
+<span class="nc" id="L131">        }</span>
+<span class="nc" id="L132">        subscriptions.assignFromSubscribed(assignedPartitions);</span>
+<span class="nc" id="L133">    }</span>
+
+    @Override
+    public synchronized void subscribe(Pattern pattern) {
+<span class="nc" id="L137">        subscribe(pattern, new NoOpConsumerRebalanceListener());</span>
+<span class="nc" id="L138">    }</span>
+
+    @Override
+    public synchronized void subscribe(Collection&lt;String&gt; topics, final ConsumerRebalanceListener listener) {
+<span class="fc" id="L142">        ensureNotClosed();</span>
+<span class="fc" id="L143">        committed.clear();</span>
+<span class="fc" id="L144">        this.subscriptions.subscribe(new HashSet&lt;&gt;(topics), listener);</span>
+<span class="fc" id="L145">    }</span>
+
+    @Override
+    public synchronized void assign(Collection&lt;TopicPartition&gt; partitions) {
+<span class="fc" id="L149">        ensureNotClosed();</span>
+<span class="fc" id="L150">        committed.clear();</span>
+<span class="fc" id="L151">        this.subscriptions.assignFromUser(new HashSet&lt;&gt;(partitions));</span>
+<span class="fc" id="L152">    }</span>
+
+    @Override
+    public synchronized void unsubscribe() {
+<span class="nc" id="L156">        ensureNotClosed();</span>
+<span class="nc" id="L157">        committed.clear();</span>
+<span class="nc" id="L158">        subscriptions.unsubscribe();</span>
+<span class="nc" id="L159">    }</span>
+
+    @Deprecated
+    @Override
+    public synchronized ConsumerRecords&lt;K, V&gt; poll(long timeout) {
+<span class="fc" id="L164">        return poll(Duration.ofMillis(timeout));</span>
+    }
+
+    @Override
+    public synchronized ConsumerRecords&lt;K, V&gt; poll(final Duration timeout) {
+<span class="fc" id="L169">        ensureNotClosed();</span>
+
+<span class="fc" id="L171">        lastPollTimeout = timeout;</span>
+
+        // Synchronize around the entire execution so new tasks to be triggered on subsequent poll calls can be added in
+        // the callback
+<span class="fc" id="L175">        synchronized (pollTasks) {</span>
+<span class="fc" id="L176">            Runnable task = pollTasks.poll();</span>
+<span class="pc bpc" id="L177" title="1 of 2 branches missed.">            if (task != null)</span>
+<span class="nc" id="L178">                task.run();</span>
+<span class="fc" id="L179">        }</span>
+
+<span class="pc bpc" id="L181" title="1 of 2 branches missed.">        if (wakeup.get()) {</span>
+<span class="nc" id="L182">            wakeup.set(false);</span>
+<span class="nc" id="L183">            throw new WakeupException();</span>
+        }
+
+<span class="pc bpc" id="L186" title="1 of 2 branches missed.">        if (pollException != null) {</span>
+<span class="nc" id="L187">            RuntimeException exception = this.pollException;</span>
+<span class="nc" id="L188">            this.pollException = null;</span>
+<span class="nc" id="L189">            throw exception;</span>
+        }
+
+        // Handle seeks that need to wait for a poll() call to be processed
+<span class="fc bfc" id="L193" title="All 2 branches covered.">        for (TopicPartition tp : subscriptions.assignedPartitions())</span>
+<span class="fc bfc" id="L194" title="All 2 branches covered.">            if (!subscriptions.hasValidPosition(tp))</span>
+<span class="fc" id="L195">                updateFetchPosition(tp);</span>
+
+        // update the consumed offset
+<span class="fc" id="L198">        final Map&lt;TopicPartition, List&lt;ConsumerRecord&lt;K, V&gt;&gt;&gt; results = new HashMap&lt;&gt;();</span>
+<span class="fc" id="L199">        final List&lt;TopicPartition&gt; toClear = new ArrayList&lt;&gt;();</span>
+
+<span class="fc bfc" id="L201" title="All 2 branches covered.">        for (Map.Entry&lt;TopicPartition, List&lt;ConsumerRecord&lt;K, V&gt;&gt;&gt; entry : this.records.entrySet()) {</span>
+<span class="fc bfc" id="L202" title="All 2 branches covered.">            if (!subscriptions.isPaused(entry.getKey())) {</span>
+<span class="fc" id="L203">                final List&lt;ConsumerRecord&lt;K, V&gt;&gt; recs = entry.getValue();</span>
+<span class="fc bfc" id="L204" title="All 2 branches covered.">                for (final ConsumerRecord&lt;K, V&gt; rec : recs) {</span>
+<span class="fc" id="L205">                    long position = subscriptions.position(entry.getKey()).offset;</span>
+
+<span class="pc bpc" id="L207" title="1 of 4 branches missed.">                    if (beginningOffsets.get(entry.getKey()) != null &amp;&amp; beginningOffsets.get(entry.getKey()) &gt; position) {</span>
+<span class="nc" id="L208">                        throw new OffsetOutOfRangeException(Collections.singletonMap(entry.getKey(), position));</span>
+                    }
+
+<span class="pc bpc" id="L211" title="1 of 4 branches missed.">                    if (assignment().contains(entry.getKey()) &amp;&amp; rec.offset() &gt;= position) {</span>
+<span class="fc" id="L212">                        results.computeIfAbsent(entry.getKey(), partition -&gt; new ArrayList&lt;&gt;()).add(rec);</span>
+<span class="fc" id="L213">                        Metadata.LeaderAndEpoch leaderAndEpoch = new Metadata.LeaderAndEpoch(Optional.empty(), rec.leaderEpoch());</span>
+<span class="fc" id="L214">                        SubscriptionState.FetchPosition newPosition = new SubscriptionState.FetchPosition(</span>
+<span class="fc" id="L215">                                rec.offset() + 1, rec.leaderEpoch(), leaderAndEpoch);</span>
+<span class="fc" id="L216">                        subscriptions.position(entry.getKey(), newPosition);</span>
+                    }
+<span class="fc" id="L218">                }</span>
+<span class="fc" id="L219">                toClear.add(entry.getKey());</span>
+            }
+<span class="fc" id="L221">        }</span>
+
+<span class="fc" id="L223">        toClear.forEach(p -&gt; this.records.remove(p));</span>
+<span class="fc" id="L224">        return new ConsumerRecords&lt;&gt;(results);</span>
+    }
+
+    public synchronized void addRecord(ConsumerRecord&lt;K, V&gt; record) {
+<span class="fc" id="L228">        ensureNotClosed();</span>
+<span class="fc" id="L229">        TopicPartition tp = new TopicPartition(record.topic(), record.partition());</span>
+<span class="fc" id="L230">        Set&lt;TopicPartition&gt; currentAssigned = this.subscriptions.assignedPartitions();</span>
+<span class="pc bpc" id="L231" title="1 of 2 branches missed.">        if (!currentAssigned.contains(tp))</span>
+<span class="nc" id="L232">            throw new IllegalStateException(&quot;Cannot add records for a partition that is not assigned to the consumer&quot;);</span>
+<span class="fc" id="L233">        List&lt;ConsumerRecord&lt;K, V&gt;&gt; recs = this.records.computeIfAbsent(tp, k -&gt; new ArrayList&lt;&gt;());</span>
+<span class="fc" id="L234">        recs.add(record);</span>
+<span class="fc" id="L235">    }</span>
+
+    /**
+     * @deprecated Use {@link #setPollException(KafkaException)} instead
+     */
+    @Deprecated
+    public synchronized void setException(KafkaException exception) {
+<span class="nc" id="L242">        setPollException(exception);</span>
+<span class="nc" id="L243">    }</span>
+
+    public synchronized void setPollException(KafkaException exception) {
+<span class="nc" id="L246">        this.pollException = exception;</span>
+<span class="nc" id="L247">    }</span>
+
+    public synchronized void setOffsetsException(KafkaException exception) {
+<span class="nc" id="L250">        this.offsetsException = exception;</span>
+<span class="nc" id="L251">    }</span>
+
+    @Override
+    public synchronized void commitAsync(Map&lt;TopicPartition, OffsetAndMetadata&gt; offsets, OffsetCommitCallback callback) {
+<span class="fc" id="L255">        ensureNotClosed();</span>
+<span class="fc bfc" id="L256" title="All 2 branches covered.">        for (Map.Entry&lt;TopicPartition, OffsetAndMetadata&gt; entry : offsets.entrySet())</span>
+<span class="fc" id="L257">            committed.put(entry.getKey(), entry.getValue());</span>
+<span class="pc bpc" id="L258" title="1 of 2 branches missed.">        if (callback != null) {</span>
+<span class="nc" id="L259">            callback.onComplete(offsets, null);</span>
+        }
+<span class="fc" id="L261">    }</span>
+
+    @Override
+    public synchronized void commitSync(Map&lt;TopicPartition, OffsetAndMetadata&gt; offsets) {
+<span class="fc" id="L265">        commitAsync(offsets, null);</span>
+<span class="fc" id="L266">    }</span>
+
+    @Override
+    public synchronized void commitAsync() {
+<span class="nc" id="L270">        commitAsync(null);</span>
+<span class="nc" id="L271">    }</span>
+
+    @Override
+    public synchronized void commitAsync(OffsetCommitCallback callback) {
+<span class="nc" id="L275">        ensureNotClosed();</span>
+<span class="nc" id="L276">        commitAsync(this.subscriptions.allConsumed(), callback);</span>
+<span class="nc" id="L277">    }</span>
+
+    @Override
+    public synchronized void commitSync() {
+<span class="fc" id="L281">        commitSync(this.subscriptions.allConsumed());</span>
+<span class="fc" id="L282">    }</span>
+
+    @Override
+    public synchronized void commitSync(Duration timeout) {
+<span class="nc" id="L286">        commitSync(this.subscriptions.allConsumed());</span>
+<span class="nc" id="L287">    }</span>
+
+    @Override
+    public void commitSync(Map&lt;TopicPartition, OffsetAndMetadata&gt; offsets, final Duration timeout) {
+<span class="nc" id="L291">        commitSync(offsets);</span>
+<span class="nc" id="L292">    }</span>
+
+    @Override
+    public synchronized void seek(TopicPartition partition, long offset) {
+<span class="fc" id="L296">        ensureNotClosed();</span>
+<span class="fc" id="L297">        subscriptions.seek(partition, offset);</span>
+<span class="fc" id="L298">    }</span>
+
+    @Override
+    public void seek(TopicPartition partition, OffsetAndMetadata offsetAndMetadata) {
+<span class="nc" id="L302">        ensureNotClosed();</span>
+<span class="nc" id="L303">        subscriptions.seek(partition, offsetAndMetadata.offset());</span>
+<span class="nc" id="L304">    }</span>
+
+    @Deprecated
+    @Override
+    public synchronized OffsetAndMetadata committed(final TopicPartition partition) {
+<span class="nc" id="L309">        return committed(singleton(partition)).get(partition);</span>
+    }
+
+    @Deprecated
+    @Override
+    public OffsetAndMetadata committed(final TopicPartition partition, final Duration timeout) {
+<span class="nc" id="L315">        return committed(partition);</span>
+    }
+
+    @Override
+    public synchronized Map&lt;TopicPartition, OffsetAndMetadata&gt; committed(final Set&lt;TopicPartition&gt; partitions) {
+<span class="fc" id="L320">        ensureNotClosed();</span>
+
+<span class="fc" id="L322">        return partitions.stream()</span>
+<span class="fc" id="L323">            .filter(committed::containsKey)</span>
+<span class="pc bpc" id="L324" title="1 of 2 branches missed.">            .collect(Collectors.toMap(tp -&gt; tp, tp -&gt; subscriptions.isAssigned(tp) ?</span>
+<span class="pc" id="L325">                committed.get(tp) : new OffsetAndMetadata(0)));</span>
+    }
+
+    @Override
+    public synchronized Map&lt;TopicPartition, OffsetAndMetadata&gt; committed(final Set&lt;TopicPartition&gt; partitions, final Duration timeout) {
+<span class="nc" id="L330">        return committed(partitions);</span>
+    }
+
+    @Override
+    public synchronized long position(TopicPartition partition) {
+<span class="fc" id="L335">        ensureNotClosed();</span>
+<span class="pc bpc" id="L336" title="1 of 2 branches missed.">        if (!this.subscriptions.isAssigned(partition))</span>
+<span class="nc" id="L337">            throw new IllegalArgumentException(&quot;You can only check the position for partitions assigned to this consumer.&quot;);</span>
+<span class="fc" id="L338">        SubscriptionState.FetchPosition position = this.subscriptions.position(partition);</span>
+<span class="pc bpc" id="L339" title="1 of 2 branches missed.">        if (position == null) {</span>
+<span class="nc" id="L340">            updateFetchPosition(partition);</span>
+<span class="nc" id="L341">            position = this.subscriptions.position(partition);</span>
+        }
+<span class="fc" id="L343">        return position.offset;</span>
+    }
+
+    @Override
+    public synchronized long position(TopicPartition partition, final Duration timeout) {
+<span class="nc" id="L348">        return position(partition);</span>
+    }
+
+    @Override
+    public synchronized void seekToBeginning(Collection&lt;TopicPartition&gt; partitions) {
+<span class="fc" id="L353">        ensureNotClosed();</span>
+<span class="fc" id="L354">        subscriptions.requestOffsetReset(partitions, OffsetResetStrategy.EARLIEST);</span>
+<span class="fc" id="L355">    }</span>
+
+    public synchronized void updateBeginningOffsets(Map&lt;TopicPartition, Long&gt; newOffsets) {
+<span class="fc" id="L358">        beginningOffsets.putAll(newOffsets);</span>
+<span class="fc" id="L359">    }</span>
+
+    @Override
+    public synchronized void seekToEnd(Collection&lt;TopicPartition&gt; partitions) {
+<span class="fc" id="L363">        ensureNotClosed();</span>
+<span class="fc" id="L364">        subscriptions.requestOffsetReset(partitions, OffsetResetStrategy.LATEST);</span>
+<span class="fc" id="L365">    }</span>
+
+    public synchronized void updateEndOffsets(final Map&lt;TopicPartition, Long&gt; newOffsets) {
+<span class="fc" id="L368">        endOffsets.putAll(newOffsets);</span>
+<span class="fc" id="L369">    }</span>
+
+    @Override
+    public synchronized Map&lt;MetricName, ? extends Metric&gt; metrics() {
+<span class="nc" id="L373">        ensureNotClosed();</span>
+<span class="nc" id="L374">        return Collections.emptyMap();</span>
+    }
+
+    @Override
+    public synchronized List&lt;PartitionInfo&gt; partitionsFor(String topic) {
+<span class="nc" id="L379">        ensureNotClosed();</span>
+<span class="nc" id="L380">        return this.partitions.getOrDefault(topic, Collections.emptyList());</span>
+    }
+
+    @Override
+    public synchronized Map&lt;String, List&lt;PartitionInfo&gt;&gt; listTopics() {
+<span class="nc" id="L385">        ensureNotClosed();</span>
+<span class="nc" id="L386">        return partitions;</span>
+    }
+
+    public synchronized void updatePartitions(String topic, List&lt;PartitionInfo&gt; partitions) {
+<span class="nc" id="L390">        ensureNotClosed();</span>
+<span class="nc" id="L391">        this.partitions.put(topic, partitions);</span>
+<span class="nc" id="L392">    }</span>
+
+    @Override
+    public synchronized void pause(Collection&lt;TopicPartition&gt; partitions) {
+<span class="fc bfc" id="L396" title="All 2 branches covered.">        for (TopicPartition partition : partitions) {</span>
+<span class="fc" id="L397">            subscriptions.pause(partition);</span>
+<span class="fc" id="L398">            paused.add(partition);</span>
+<span class="fc" id="L399">        }</span>
+<span class="fc" id="L400">    }</span>
+
+    @Override
+    public synchronized void resume(Collection&lt;TopicPartition&gt; partitions) {
+<span class="fc bfc" id="L404" title="All 2 branches covered.">        for (TopicPartition partition : partitions) {</span>
+<span class="fc" id="L405">            subscriptions.resume(partition);</span>
+<span class="fc" id="L406">            paused.remove(partition);</span>
+<span class="fc" id="L407">        }</span>
+<span class="fc" id="L408">    }</span>
+
+    @Override
+    public synchronized Map&lt;TopicPartition, OffsetAndTimestamp&gt; offsetsForTimes(Map&lt;TopicPartition, Long&gt; timestampsToSearch) {
+<span class="nc" id="L412">        throw new UnsupportedOperationException(&quot;Not implemented yet.&quot;);</span>
+    }
+
+    @Override
+    public synchronized Map&lt;TopicPartition, Long&gt; beginningOffsets(Collection&lt;TopicPartition&gt; partitions) {
+<span class="nc bnc" id="L417" title="All 2 branches missed.">        if (offsetsException != null) {</span>
+<span class="nc" id="L418">            RuntimeException exception = this.offsetsException;</span>
+<span class="nc" id="L419">            this.offsetsException = null;</span>
+<span class="nc" id="L420">            throw exception;</span>
+        }
+<span class="nc" id="L422">        Map&lt;TopicPartition, Long&gt; result = new HashMap&lt;&gt;();</span>
+<span class="nc bnc" id="L423" title="All 2 branches missed.">        for (TopicPartition tp : partitions) {</span>
+<span class="nc" id="L424">            Long beginningOffset = beginningOffsets.get(tp);</span>
+<span class="nc bnc" id="L425" title="All 2 branches missed.">            if (beginningOffset == null)</span>
+<span class="nc" id="L426">                throw new IllegalStateException(&quot;The partition &quot; + tp + &quot; does not have a beginning offset.&quot;);</span>
+<span class="nc" id="L427">            result.put(tp, beginningOffset);</span>
+<span class="nc" id="L428">        }</span>
+<span class="nc" id="L429">        return result;</span>
+    }
+
+    @Override
+    public synchronized Map&lt;TopicPartition, Long&gt; endOffsets(Collection&lt;TopicPartition&gt; partitions) {
+<span class="pc bpc" id="L434" title="1 of 2 branches missed.">        if (offsetsException != null) {</span>
+<span class="nc" id="L435">            RuntimeException exception = this.offsetsException;</span>
+<span class="nc" id="L436">            this.offsetsException = null;</span>
+<span class="nc" id="L437">            throw exception;</span>
+        }
+<span class="fc" id="L439">        Map&lt;TopicPartition, Long&gt; result = new HashMap&lt;&gt;();</span>
+<span class="fc bfc" id="L440" title="All 2 branches covered.">        for (TopicPartition tp : partitions) {</span>
+<span class="fc" id="L441">            Long endOffset = endOffsets.get(tp);</span>
+<span class="pc bpc" id="L442" title="1 of 2 branches missed.">            if (endOffset == null)</span>
+<span class="nc" id="L443">                throw new IllegalStateException(&quot;The partition &quot; + tp + &quot; does not have an end offset.&quot;);</span>
+<span class="fc" id="L444">            result.put(tp, endOffset);</span>
+<span class="fc" id="L445">        }</span>
+<span class="fc" id="L446">        return result;</span>
+    }
+
+    @Override
+    public void close() {
+<span class="nc" id="L451">        close(Duration.ofMillis(DEFAULT_CLOSE_TIMEOUT_MS));</span>
+<span class="nc" id="L452">    }</span>
+
+    @Override
+    public synchronized void close(Duration timeout) {
+<span class="nc" id="L456">        this.closed = true;</span>
+<span class="nc" id="L457">    }</span>
+
+    public synchronized boolean closed() {
+<span class="nc" id="L460">        return this.closed;</span>
+    }
+
+    @Override
+    public synchronized void wakeup() {
+<span class="nc" id="L465">        wakeup.set(true);</span>
+<span class="nc" id="L466">    }</span>
+
+    /**
+     * Schedule a task to be executed during a poll(). One enqueued task will be executed per {@link #poll(Duration)}
+     * invocation. You can use this repeatedly to mock out multiple responses to poll invocations.
+     * @param task the task to be executed
+     */
+    public synchronized void schedulePollTask(Runnable task) {
+<span class="nc" id="L474">        synchronized (pollTasks) {</span>
+<span class="nc" id="L475">            pollTasks.add(task);</span>
+<span class="nc" id="L476">        }</span>
+<span class="nc" id="L477">    }</span>
+
+    public synchronized void scheduleNopPollTask() {
+<span class="nc" id="L480">        schedulePollTask(() -&gt; { });</span>
+<span class="nc" id="L481">    }</span>
+
+    public synchronized Set&lt;TopicPartition&gt; paused() {
+<span class="nc" id="L484">        return Collections.unmodifiableSet(new HashSet&lt;&gt;(paused));</span>
+    }
+
+    private void ensureNotClosed() {
+<span class="pc bpc" id="L488" title="1 of 2 branches missed.">        if (this.closed)</span>
+<span class="nc" id="L489">            throw new IllegalStateException(&quot;This consumer has already been closed.&quot;);</span>
+<span class="fc" id="L490">    }</span>
+
+    private void updateFetchPosition(TopicPartition tp) {
+<span class="fc bfc" id="L493" title="All 2 branches covered.">        if (subscriptions.isOffsetResetNeeded(tp)) {</span>
+<span class="fc" id="L494">            resetOffsetPosition(tp);</span>
+<span class="pc bpc" id="L495" title="1 of 2 branches missed.">        } else if (!committed.containsKey(tp)) {</span>
+<span class="fc" id="L496">            subscriptions.requestOffsetReset(tp);</span>
+<span class="fc" id="L497">            resetOffsetPosition(tp);</span>
+        } else {
+<span class="nc" id="L499">            subscriptions.seek(tp, committed.get(tp).offset());</span>
+        }
+<span class="fc" id="L501">    }</span>
+
+    private void resetOffsetPosition(TopicPartition tp) {
+<span class="fc" id="L504">        OffsetResetStrategy strategy = subscriptions.resetStrategy(tp);</span>
+        Long offset;
+<span class="fc bfc" id="L506" title="All 2 branches covered.">        if (strategy == OffsetResetStrategy.EARLIEST) {</span>
+<span class="fc" id="L507">            offset = beginningOffsets.get(tp);</span>
+<span class="pc bpc" id="L508" title="1 of 2 branches missed.">            if (offset == null)</span>
+<span class="nc" id="L509">                throw new IllegalStateException(&quot;MockConsumer didn't have beginning offset specified, but tried to seek to beginning&quot;);</span>
+<span class="pc bpc" id="L510" title="1 of 2 branches missed.">        } else if (strategy == OffsetResetStrategy.LATEST) {</span>
+<span class="fc" id="L511">            offset = endOffsets.get(tp);</span>
+<span class="pc bpc" id="L512" title="1 of 2 branches missed.">            if (offset == null)</span>
+<span class="nc" id="L513">                throw new IllegalStateException(&quot;MockConsumer didn't have end offset specified, but tried to seek to end&quot;);</span>
+        } else {
+<span class="nc" id="L515">            throw new NoOffsetForPartitionException(tp);</span>
+        }
+<span class="fc" id="L517">        seek(tp, offset);</span>
+<span class="fc" id="L518">    }</span>
+
+    @Override
+    public List&lt;PartitionInfo&gt; partitionsFor(String topic, Duration timeout) {
+<span class="nc" id="L522">        return partitionsFor(topic);</span>
+    }
+
+    @Override
+    public Map&lt;String, List&lt;PartitionInfo&gt;&gt; listTopics(Duration timeout) {
+<span class="nc" id="L527">        return listTopics();</span>
+    }
+
+    @Override
+    public Map&lt;TopicPartition, OffsetAndTimestamp&gt; offsetsForTimes(Map&lt;TopicPartition, Long&gt; timestampsToSearch,
+            Duration timeout) {
+<span class="nc" id="L533">        return offsetsForTimes(timestampsToSearch);</span>
+    }
+
+    @Override
+    public Map&lt;TopicPartition, Long&gt; beginningOffsets(Collection&lt;TopicPartition&gt; partitions, Duration timeout) {
+<span class="nc" id="L538">        return beginningOffsets(partitions);</span>
+    }
+
+    @Override
+    public Map&lt;TopicPartition, Long&gt; endOffsets(Collection&lt;TopicPartition&gt; partitions, Duration timeout) {
+<span class="nc" id="L543">        return endOffsets(partitions);</span>
+    }
+
+    @Override
+    public OptionalLong currentLag(TopicPartition topicPartition) {
+<span class="nc bnc" id="L548" title="All 2 branches missed.">        if (endOffsets.containsKey(topicPartition)) {</span>
+<span class="nc" id="L549">            return OptionalLong.of(endOffsets.get(topicPartition) - position(topicPartition));</span>
+        } else {
+            // if the test doesn't bother to set an end offset, we assume it wants to model being caught up.
+<span class="nc" id="L552">            return OptionalLong.of(0L);</span>
+        }
+    }
+
+    @Override
+    public ConsumerGroupMetadata groupMetadata() {
+<span class="fc" id="L558">        return new ConsumerGroupMetadata(&quot;dummy.group.id&quot;, 1, &quot;1&quot;, Optional.empty());</span>
+    }
+
+    @Override
+    public void enforceRebalance() {
+<span class="nc" id="L563">        shouldRebalance = true;</span>
+<span class="nc" id="L564">    }</span>
+
+    public boolean shouldRebalance() {
+<span class="nc" id="L567">        return shouldRebalance;</span>
+    }
+
+    public void resetShouldRebalance() {
+<span class="nc" id="L571">        shouldRebalance = false;</span>
+<span class="nc" id="L572">    }</span>
+
+    public Duration lastPollTimeout() {
+<span class="nc" id="L575">        return lastPollTimeout;</span>
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

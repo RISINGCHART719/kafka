@@ -1,0 +1,918 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>MemoryRecordsBuilder.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common.record</a> &gt; <span class="el_source">MemoryRecordsBuilder.java</span></div><h1>MemoryRecordsBuilder.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.common.record;
+
+import org.apache.kafka.common.KafkaException;
+import org.apache.kafka.common.header.Header;
+import org.apache.kafka.common.message.LeaderChangeMessage;
+import org.apache.kafka.common.message.SnapshotHeaderRecord;
+import org.apache.kafka.common.message.SnapshotFooterRecord;
+import org.apache.kafka.common.protocol.MessageUtil;
+import org.apache.kafka.common.protocol.types.Struct;
+import org.apache.kafka.common.utils.ByteBufferOutputStream;
+import org.apache.kafka.common.utils.Utils;
+
+import java.io.DataOutputStream;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.nio.ByteBuffer;
+
+import static org.apache.kafka.common.utils.Utils.wrapNullable;
+
+/**
+ * This class is used to write new log data in memory, i.e. this is the write path for {@link MemoryRecords}.
+ * It transparently handles compression and exposes methods for appending new records, possibly with message
+ * format conversion.
+ *
+ * In cases where keeping memory retention low is important and there's a gap between the time that record appends stop
+ * and the builder is closed (e.g. the Producer), it's important to call `closeForRecordAppends` when the former happens.
+ * This will release resources like compression buffers that can be relatively large (64 KB for LZ4).
+ */
+public class MemoryRecordsBuilder implements AutoCloseable {
+    // TODO(viswamy): Revert this change once all brokers are on Message_v2
+    private static final String INTERNAL_HEADER_PREFIX = &quot;_&quot;;
+
+    private static final float COMPRESSION_RATE_ESTIMATION_FACTOR = 1.05f;
+<span class="fc" id="L50">    private static final DataOutputStream CLOSED_STREAM = new DataOutputStream(new OutputStream() {</span>
+        @Override
+        public void write(int b) {
+<span class="nc" id="L53">            throw new IllegalStateException(&quot;MemoryRecordsBuilder is closed for record appends&quot;);</span>
+        }
+    });
+
+    private final TimestampType timestampType;
+    private final CompressionType compressionType;
+    // Used to hold a reference to the underlying ByteBuffer so that we can write the record batch header and access
+    // the written bytes. ByteBufferOutputStream allocates a new ByteBuffer if the existing one is not large enough,
+    // so it's not safe to hold a direct reference to the underlying ByteBuffer.
+    private final ByteBufferOutputStream bufferStream;
+    private final byte magic;
+    private final int initialPosition;
+    private final long baseOffset;
+    private final long logAppendTime;
+    private final boolean isControlBatch;
+    private final int partitionLeaderEpoch;
+    private final int writeLimit;
+    private final int batchHeaderSizeInBytes;
+
+    // Use a conservative estimate of the compression ratio. The producer overrides this using statistics
+    // from previous batches before appending any records.
+<span class="fc" id="L74">    private float estimatedCompressionRatio = 1.0F;</span>
+
+    // Used to append records, may compress data on the fly
+    private DataOutputStream appendStream;
+    private boolean isTransactional;
+<span class="fc" id="L79">    private boolean usePassthrough = false;</span>
+    private long producerId;
+    private short producerEpoch;
+    private int baseSequence;
+<span class="fc" id="L83">    private int uncompressedRecordsSizeInBytes = 0; // Number of bytes (excluding the header) written before compression</span>
+<span class="fc" id="L84">    private int numRecords = 0;</span>
+<span class="fc" id="L85">    private float actualCompressionRatio = 1;</span>
+<span class="fc" id="L86">    private long maxTimestamp = RecordBatch.NO_TIMESTAMP;</span>
+<span class="fc" id="L87">    private long offsetOfMaxTimestamp = -1;</span>
+<span class="fc" id="L88">    private Long lastOffset = null;</span>
+<span class="fc" id="L89">    private Long firstTimestamp = null;</span>
+
+    private MemoryRecords builtRecords;
+<span class="fc" id="L92">    private boolean aborted = false;</span>
+
+    public MemoryRecordsBuilder(ByteBufferOutputStream bufferStream,
+                                byte magic,
+                                CompressionType compressionType,
+                                TimestampType timestampType,
+                                long baseOffset,
+                                long logAppendTime,
+                                long producerId,
+                                short producerEpoch,
+                                int baseSequence,
+                                boolean isTransactional,
+                                boolean isControlBatch,
+                                int partitionLeaderEpoch,
+<span class="fc" id="L106">                                int writeLimit) {</span>
+<span class="pc bpc" id="L107" title="1 of 4 branches missed.">        if (magic &gt; RecordBatch.MAGIC_VALUE_V0 &amp;&amp; timestampType == TimestampType.NO_TIMESTAMP_TYPE)</span>
+<span class="nc" id="L108">            throw new IllegalArgumentException(&quot;TimestampType must be set for magic &gt;= 0&quot;);</span>
+<span class="fc bfc" id="L109" title="All 2 branches covered.">        if (magic &lt; RecordBatch.MAGIC_VALUE_V2) {</span>
+<span class="fc bfc" id="L110" title="All 2 branches covered.">            if (isTransactional)</span>
+<span class="fc" id="L111">                throw new IllegalArgumentException(&quot;Transactional records are not supported for magic &quot; + magic);</span>
+<span class="fc bfc" id="L112" title="All 2 branches covered.">            if (isControlBatch)</span>
+<span class="fc" id="L113">                throw new IllegalArgumentException(&quot;Control records are not supported for magic &quot; + magic);</span>
+<span class="fc bfc" id="L114" title="All 2 branches covered.">            if (compressionType == CompressionType.ZSTD)</span>
+<span class="fc" id="L115">                throw new IllegalArgumentException(&quot;ZStandard compression is not supported for magic &quot; + magic);</span>
+        }
+
+<span class="fc" id="L118">        this.magic = magic;</span>
+<span class="fc" id="L119">        this.timestampType = timestampType;</span>
+<span class="fc" id="L120">        this.baseOffset = baseOffset;</span>
+<span class="fc" id="L121">        this.logAppendTime = logAppendTime;</span>
+<span class="fc" id="L122">        this.numRecords = 0;</span>
+<span class="fc" id="L123">        this.uncompressedRecordsSizeInBytes = 0;</span>
+<span class="fc" id="L124">        this.actualCompressionRatio = 1;</span>
+<span class="fc" id="L125">        this.maxTimestamp = RecordBatch.NO_TIMESTAMP;</span>
+<span class="fc" id="L126">        this.producerId = producerId;</span>
+<span class="fc" id="L127">        this.producerEpoch = producerEpoch;</span>
+<span class="fc" id="L128">        this.baseSequence = baseSequence;</span>
+<span class="fc" id="L129">        this.isTransactional = isTransactional;</span>
+<span class="fc" id="L130">        this.isControlBatch = isControlBatch;</span>
+<span class="fc" id="L131">        this.partitionLeaderEpoch = partitionLeaderEpoch;</span>
+<span class="fc" id="L132">        this.writeLimit = writeLimit;</span>
+<span class="fc" id="L133">        this.initialPosition = bufferStream.position();</span>
+
+<span class="fc bfc" id="L135" title="All 2 branches covered.">        if (compressionType == CompressionType.PASSTHROUGH) {</span>
+<span class="fc" id="L136">            usePassthrough = true;</span>
+<span class="fc" id="L137">            this.compressionType = CompressionType.NONE;</span>
+        } else {
+<span class="fc" id="L139">            this.compressionType = compressionType;</span>
+        }
+
+<span class="fc bfc" id="L142" title="All 2 branches covered.">        this.batchHeaderSizeInBytes = usePassthrough ? 0 : AbstractRecords.recordBatchHeaderSizeInBytes(magic, this.compressionType);</span>
+
+<span class="fc" id="L144">        bufferStream.position(initialPosition + batchHeaderSizeInBytes);</span>
+<span class="fc" id="L145">        this.bufferStream = bufferStream;</span>
+<span class="fc" id="L146">        this.appendStream = new DataOutputStream(compressionType.wrapForOutput(this.bufferStream, magic));</span>
+<span class="fc" id="L147">    }</span>
+
+    /**
+     * Construct a new builder.
+     *
+     * @param buffer The underlying buffer to use (note that this class will allocate a new buffer if necessary
+     *               to fit the records appended)
+     * @param magic The magic value to use
+     * @param compressionType The compression codec to use
+     * @param timestampType The desired timestamp type. For magic &gt; 0, this cannot be {@link TimestampType#NO_TIMESTAMP_TYPE}.
+     * @param baseOffset The initial offset to use for
+     * @param logAppendTime The log append time of this record set. Can be set to NO_TIMESTAMP if CREATE_TIME is used.
+     * @param producerId The producer ID associated with the producer writing this record set
+     * @param producerEpoch The epoch of the producer
+     * @param baseSequence The sequence number of the first record in this set
+     * @param isTransactional Whether or not the records are part of a transaction
+     * @param isControlBatch Whether or not this is a control batch (e.g. for transaction markers)
+     * @param partitionLeaderEpoch The epoch of the partition leader appending the record set to the log
+     * @param writeLimit The desired limit on the total bytes for this record set (note that this can be exceeded
+     *                   when compression is used since size estimates are rough, and in the case that the first
+     *                   record added exceeds the size).
+     */
+    public MemoryRecordsBuilder(ByteBuffer buffer,
+                                byte magic,
+                                CompressionType compressionType,
+                                TimestampType timestampType,
+                                long baseOffset,
+                                long logAppendTime,
+                                long producerId,
+                                short producerEpoch,
+                                int baseSequence,
+                                boolean isTransactional,
+                                boolean isControlBatch,
+                                int partitionLeaderEpoch,
+                                int writeLimit) {
+<span class="fc" id="L182">        this(new ByteBufferOutputStream(buffer), magic, compressionType, timestampType, baseOffset, logAppendTime,</span>
+                producerId, producerEpoch, baseSequence, isTransactional, isControlBatch, partitionLeaderEpoch,
+                writeLimit);
+<span class="fc" id="L185">    }</span>
+
+    public ByteBuffer buffer() {
+<span class="fc" id="L188">        return bufferStream.buffer();</span>
+    }
+
+    public int initialCapacity() {
+<span class="fc" id="L192">        return bufferStream.initialCapacity();</span>
+    }
+
+    public double compressionRatio() {
+<span class="fc" id="L196">        return actualCompressionRatio;</span>
+    }
+
+    public CompressionType compressionType() {
+<span class="fc" id="L200">        return compressionType;</span>
+    }
+
+    public boolean isControlBatch() {
+<span class="fc" id="L204">        return isControlBatch;</span>
+    }
+
+    public boolean isTransactional() {
+<span class="fc" id="L208">        return isTransactional;</span>
+    }
+
+    /**
+     * Close this builder and return the resulting buffer.
+     * @return The built log buffer
+     */
+    public MemoryRecords build() {
+<span class="fc bfc" id="L216" title="All 2 branches covered.">        if (aborted) {</span>
+<span class="fc" id="L217">            throw new IllegalStateException(&quot;Attempting to build an aborted record batch&quot;);</span>
+        }
+<span class="fc" id="L219">        close();</span>
+<span class="fc" id="L220">        return builtRecords;</span>
+    }
+
+    /**
+     * Get the max timestamp and its offset. The details of the offset returned are a bit subtle.
+     *
+     * If the log append time is used, the offset will be the last offset unless no compression is used and
+     * the message format version is 0 or 1, in which case, it will be the first offset.
+     *
+     * If create time is used, the offset will be the last offset unless no compression is used and the message
+     * format version is 0 or 1, in which case, it will be the offset of the record with the max timestamp.
+     *
+     * @return The max timestamp and its offset
+     */
+    public RecordsInfo info() {
+<span class="fc bfc" id="L235" title="All 2 branches covered.">        if (timestampType == TimestampType.LOG_APPEND_TIME) {</span>
+            long shallowOffsetOfMaxTimestamp;
+            // Use the last offset when dealing with record batches
+<span class="fc bfc" id="L238" title="All 4 branches covered.">            if (compressionType != CompressionType.NONE || magic &gt;= RecordBatch.MAGIC_VALUE_V2)</span>
+<span class="fc" id="L239">                shallowOffsetOfMaxTimestamp = lastOffset;</span>
+            else
+<span class="fc" id="L241">                shallowOffsetOfMaxTimestamp = baseOffset;</span>
+<span class="fc" id="L242">            return new RecordsInfo(logAppendTime, shallowOffsetOfMaxTimestamp);</span>
+<span class="fc bfc" id="L243" title="All 2 branches covered.">        } else if (maxTimestamp == RecordBatch.NO_TIMESTAMP) {</span>
+<span class="fc" id="L244">            return new RecordsInfo(RecordBatch.NO_TIMESTAMP, lastOffset);</span>
+        } else {
+            long shallowOffsetOfMaxTimestamp;
+            // Use the last offset when dealing with record batches
+<span class="fc bfc" id="L248" title="All 4 branches covered.">            if (compressionType != CompressionType.NONE || magic &gt;= RecordBatch.MAGIC_VALUE_V2)</span>
+<span class="fc" id="L249">                shallowOffsetOfMaxTimestamp = lastOffset;</span>
+            else
+<span class="fc" id="L251">                shallowOffsetOfMaxTimestamp = offsetOfMaxTimestamp;</span>
+<span class="fc" id="L252">            return new RecordsInfo(maxTimestamp, shallowOffsetOfMaxTimestamp);</span>
+        }
+    }
+
+    public int numRecords() {
+<span class="fc" id="L257">        return numRecords;</span>
+    }
+
+    /**
+     * Return the sum of the size of the batch header (always uncompressed) and the records (before compression).
+     */
+    public int uncompressedBytesWritten() {
+<span class="fc" id="L264">        return uncompressedRecordsSizeInBytes + batchHeaderSizeInBytes;</span>
+    }
+
+    public void setProducerState(long producerId, short producerEpoch, int baseSequence, boolean isTransactional) {
+<span class="pc bpc" id="L268" title="1 of 2 branches missed.">        if (isClosed()) {</span>
+            // Sequence numbers are assigned when the batch is closed while the accumulator is being drained.
+            // If the resulting ProduceRequest to the partition leader failed for a retriable error, the batch will
+            // be re queued. In this case, we should not attempt to set the state again, since changing the producerId and sequence
+            // once a batch has been sent to the broker risks introducing duplicates.
+<span class="nc" id="L273">            throw new IllegalStateException(&quot;Trying to set producer state of an already closed batch. This indicates a bug on the client.&quot;);</span>
+        }
+<span class="fc" id="L275">        this.producerId = producerId;</span>
+<span class="fc" id="L276">        this.producerEpoch = producerEpoch;</span>
+<span class="fc" id="L277">        this.baseSequence = baseSequence;</span>
+<span class="fc" id="L278">        this.isTransactional = isTransactional;</span>
+<span class="fc" id="L279">    }</span>
+
+    public void overrideLastOffset(long lastOffset) {
+<span class="pc bpc" id="L282" title="1 of 2 branches missed.">        if (builtRecords != null)</span>
+<span class="nc" id="L283">            throw new IllegalStateException(&quot;Cannot override the last offset after the records have been built&quot;);</span>
+<span class="fc" id="L284">        this.lastOffset = lastOffset;</span>
+<span class="fc" id="L285">    }</span>
+
+    /**
+     * Release resources required for record appends (e.g. compression buffers). Once this method is called, it's only
+     * possible to update the RecordBatch header.
+     */
+    public void closeForRecordAppends() {
+<span class="fc bfc" id="L292" title="All 2 branches covered.">        if (appendStream != CLOSED_STREAM) {</span>
+            try {
+<span class="fc" id="L294">                appendStream.close();</span>
+<span class="nc" id="L295">            } catch (IOException e) {</span>
+<span class="nc" id="L296">                throw new KafkaException(e);</span>
+            } finally {
+<span class="fc" id="L298">                appendStream = CLOSED_STREAM;</span>
+            }
+        }
+<span class="fc" id="L301">    }</span>
+
+    public void abort() {
+<span class="fc" id="L304">        closeForRecordAppends();</span>
+<span class="fc" id="L305">        buffer().position(initialPosition);</span>
+<span class="fc" id="L306">        aborted = true;</span>
+<span class="fc" id="L307">    }</span>
+
+    public void reopenAndRewriteProducerState(long producerId, short producerEpoch, int baseSequence, boolean isTransactional) {
+<span class="pc bpc" id="L310" title="1 of 2 branches missed.">        if (aborted)</span>
+<span class="nc" id="L311">            throw new IllegalStateException(&quot;Should not reopen a batch which is already aborted.&quot;);</span>
+<span class="fc" id="L312">        builtRecords = null;</span>
+<span class="fc" id="L313">        this.producerId = producerId;</span>
+<span class="fc" id="L314">        this.producerEpoch = producerEpoch;</span>
+<span class="fc" id="L315">        this.baseSequence = baseSequence;</span>
+<span class="fc" id="L316">        this.isTransactional = isTransactional;</span>
+<span class="fc" id="L317">    }</span>
+
+
+    public void close() {
+<span class="fc bfc" id="L321" title="All 2 branches covered.">        if (aborted)</span>
+<span class="fc" id="L322">            throw new IllegalStateException(&quot;Cannot close MemoryRecordsBuilder as it has already been aborted&quot;);</span>
+
+<span class="fc bfc" id="L324" title="All 2 branches covered.">        if (builtRecords != null)</span>
+<span class="fc" id="L325">            return;</span>
+
+<span class="fc" id="L327">        validateProducerState();</span>
+
+<span class="fc" id="L329">        closeForRecordAppends();</span>
+
+<span class="fc bfc" id="L331" title="All 2 branches covered.">        if (numRecords == 0L) {</span>
+<span class="fc" id="L332">            buffer().position(initialPosition);</span>
+<span class="fc" id="L333">            builtRecords = MemoryRecords.EMPTY;</span>
+        } else {
+<span class="fc bfc" id="L335" title="All 2 branches covered.">            if (magic &gt; RecordBatch.MAGIC_VALUE_V1) {</span>
+<span class="fc bfc" id="L336" title="All 2 branches covered.">                if (!usePassthrough) {</span>
+<span class="fc" id="L337">                    this.actualCompressionRatio = (float) writeDefaultBatchHeader() / this.uncompressedRecordsSizeInBytes;</span>
+                }
+<span class="fc bfc" id="L339" title="All 2 branches covered.">            } else if (compressionType != CompressionType.NONE)</span>
+<span class="fc" id="L340">                this.actualCompressionRatio = (float) writeLegacyCompressedWrapperHeader() / this.uncompressedRecordsSizeInBytes;</span>
+
+<span class="fc" id="L342">            ByteBuffer buffer = buffer().duplicate();</span>
+<span class="fc" id="L343">            buffer.flip();</span>
+<span class="fc" id="L344">            buffer.position(initialPosition);</span>
+<span class="fc" id="L345">            builtRecords = MemoryRecords.readableRecords(buffer.slice());</span>
+        }
+<span class="fc" id="L347">    }</span>
+
+    private void validateProducerState() {
+<span class="fc bfc" id="L350" title="All 4 branches covered.">        if (isTransactional &amp;&amp; producerId == RecordBatch.NO_PRODUCER_ID)</span>
+<span class="fc" id="L351">            throw new IllegalArgumentException(&quot;Cannot write transactional messages without a valid producer ID&quot;);</span>
+
+<span class="fc bfc" id="L353" title="All 2 branches covered.">        if (producerId != RecordBatch.NO_PRODUCER_ID) {</span>
+<span class="fc bfc" id="L354" title="All 2 branches covered.">            if (producerEpoch == RecordBatch.NO_PRODUCER_EPOCH)</span>
+<span class="fc" id="L355">                throw new IllegalArgumentException(&quot;Invalid negative producer epoch&quot;);</span>
+
+<span class="fc bfc" id="L357" title="All 4 branches covered.">            if (baseSequence &lt; 0 &amp;&amp; !isControlBatch)</span>
+<span class="fc" id="L358">                throw new IllegalArgumentException(&quot;Invalid negative sequence number used&quot;);</span>
+
+<span class="fc bfc" id="L360" title="All 2 branches covered.">            if (magic &lt; RecordBatch.MAGIC_VALUE_V2)</span>
+<span class="fc" id="L361">                throw new IllegalArgumentException(&quot;Idempotent messages are not supported for magic &quot; + magic);</span>
+        }
+<span class="fc" id="L363">    }</span>
+
+    /**
+     * Write the header to the default batch.
+     * @return the written compressed bytes.
+     */
+    private int writeDefaultBatchHeader() {
+<span class="fc" id="L370">        ensureOpenForRecordBatchWrite();</span>
+<span class="fc" id="L371">        ByteBuffer buffer = bufferStream.buffer();</span>
+<span class="fc" id="L372">        int pos = buffer.position();</span>
+<span class="fc" id="L373">        buffer.position(initialPosition);</span>
+<span class="fc" id="L374">        int size = pos - initialPosition;</span>
+<span class="fc" id="L375">        int writtenCompressed = size - DefaultRecordBatch.RECORD_BATCH_OVERHEAD;</span>
+<span class="fc" id="L376">        int offsetDelta = (int) (lastOffset - baseOffset);</span>
+
+        final long maxTimestamp;
+<span class="fc bfc" id="L379" title="All 2 branches covered.">        if (timestampType == TimestampType.LOG_APPEND_TIME)</span>
+<span class="fc" id="L380">            maxTimestamp = logAppendTime;</span>
+        else
+<span class="fc" id="L382">            maxTimestamp = this.maxTimestamp;</span>
+
+<span class="fc" id="L384">        DefaultRecordBatch.writeHeader(buffer, baseOffset, offsetDelta, size, magic, compressionType, timestampType,</span>
+<span class="fc" id="L385">                firstTimestamp, maxTimestamp, producerId, producerEpoch, baseSequence, isTransactional, isControlBatch,</span>
+                partitionLeaderEpoch, numRecords);
+
+<span class="fc" id="L388">        buffer.position(pos);</span>
+<span class="fc" id="L389">        return writtenCompressed;</span>
+    }
+
+    /**
+     * Write the header to the legacy batch.
+     * @return the written compressed bytes.
+     */
+    private int writeLegacyCompressedWrapperHeader() {
+<span class="fc" id="L397">        ensureOpenForRecordBatchWrite();</span>
+<span class="fc" id="L398">        ByteBuffer buffer = bufferStream.buffer();</span>
+<span class="fc" id="L399">        int pos = buffer.position();</span>
+<span class="fc" id="L400">        buffer.position(initialPosition);</span>
+
+<span class="fc" id="L402">        int wrapperSize = pos - initialPosition - Records.LOG_OVERHEAD;</span>
+<span class="fc" id="L403">        int writtenCompressed = wrapperSize - LegacyRecord.recordOverhead(magic);</span>
+<span class="fc" id="L404">        AbstractLegacyRecordBatch.writeHeader(buffer, lastOffset, wrapperSize);</span>
+
+<span class="fc bfc" id="L406" title="All 2 branches covered.">        long timestamp = timestampType == TimestampType.LOG_APPEND_TIME ? logAppendTime : maxTimestamp;</span>
+<span class="fc" id="L407">        LegacyRecord.writeCompressedRecordHeader(buffer, magic, wrapperSize, timestamp, compressionType, timestampType);</span>
+
+<span class="fc" id="L409">        buffer.position(pos);</span>
+<span class="fc" id="L410">        return writtenCompressed;</span>
+    }
+
+    // Validates and throws an exception if the headers contain non-internal record headers
+    private void validateHeaders(Header[] headers) {
+<span class="pc bpc" id="L415" title="1 of 6 branches missed.">        if (magic &lt; RecordBatch.MAGIC_VALUE_V2 &amp;&amp; headers != null &amp;&amp; headers.length &gt; 0) {</span>
+<span class="fc bfc" id="L416" title="All 2 branches covered.">            for (Header header : headers) {</span>
+<span class="fc bfc" id="L417" title="All 2 branches covered.">                if (!header.key().startsWith(INTERNAL_HEADER_PREFIX)) {</span>
+<span class="fc" id="L418">                    throw new IllegalArgumentException(&quot;Magic v&quot; + magic + &quot; does not support record headers. [Key = &quot;</span>
+<span class="fc" id="L419">                        + header.key() + &quot;]&quot;);</span>
+                }
+            }
+        }
+<span class="fc" id="L423">    }</span>
+
+    /**
+     * Append a new record at the given offset.
+     */
+    private void appendWithOffset(long offset, boolean isControlRecord, long timestamp, ByteBuffer key,
+                                  ByteBuffer value, Header[] headers) {
+        try {
+<span class="fc bfc" id="L431" title="All 2 branches covered.">            if (isControlRecord != isControlBatch)</span>
+<span class="fc" id="L432">                throw new IllegalArgumentException(&quot;Control records can only be appended to control batches&quot;);</span>
+
+<span class="fc bfc" id="L434" title="All 4 branches covered.">            if (lastOffset != null &amp;&amp; offset &lt;= lastOffset)</span>
+<span class="fc" id="L435">                throw new IllegalArgumentException(String.format(&quot;Illegal offset %s following previous offset %s &quot; +</span>
+<span class="fc" id="L436">                        &quot;(Offsets must increase monotonically).&quot;, offset, lastOffset));</span>
+
+<span class="pc bpc" id="L438" title="1 of 4 branches missed.">            if (timestamp &lt; 0 &amp;&amp; timestamp != RecordBatch.NO_TIMESTAMP)</span>
+<span class="nc" id="L439">                throw new IllegalArgumentException(&quot;Invalid negative timestamp &quot; + timestamp);</span>
+
+<span class="fc" id="L441">            validateHeaders(headers);</span>
+
+<span class="fc bfc" id="L443" title="All 2 branches covered.">            if (firstTimestamp == null)</span>
+<span class="fc" id="L444">                firstTimestamp = timestamp;</span>
+
+<span class="fc bfc" id="L446" title="All 2 branches covered.">            if (magic &gt; RecordBatch.MAGIC_VALUE_V1) {</span>
+<span class="fc" id="L447">                appendDefaultRecord(offset, timestamp, key, value, headers);</span>
+<span class="fc bfc" id="L448" title="All 2 branches covered.">            } else if (usePassthrough) {</span>
+<span class="fc" id="L449">                appendPassthroughLegacyBatch(timestamp, value);</span>
+            } else {
+<span class="fc" id="L451">                appendLegacyRecord(offset, timestamp, key, value, magic);</span>
+            }
+<span class="nc" id="L453">        } catch (IOException e) {</span>
+<span class="nc" id="L454">            throw new KafkaException(&quot;I/O exception when writing to the append stream, closing&quot;, e);</span>
+<span class="fc" id="L455">        }</span>
+<span class="fc" id="L456">    }</span>
+
+    /**
+     * Append a new record at the given offset.
+     * @param offset The absolute offset of the record in the log buffer
+     * @param timestamp The record timestamp
+     * @param key The record key
+     * @param value The record value
+     * @param headers The record headers if there are any
+     */
+    public void appendWithOffset(long offset, long timestamp, byte[] key, byte[] value, Header[] headers) {
+<span class="nc" id="L467">        appendWithOffset(offset, false, timestamp, wrapNullable(key), wrapNullable(value), headers);</span>
+<span class="nc" id="L468">    }</span>
+
+    /**
+     * Append a new record at the given offset.
+     * @param offset The absolute offset of the record in the log buffer
+     * @param timestamp The record timestamp
+     * @param key The record key
+     * @param value The record value
+     * @param headers The record headers if there are any
+     */
+    public void appendWithOffset(long offset, long timestamp, ByteBuffer key, ByteBuffer value, Header[] headers) {
+<span class="fc" id="L479">        appendWithOffset(offset, false, timestamp, key, value, headers);</span>
+<span class="fc" id="L480">    }</span>
+
+    /**
+     * Append a new record at the given offset.
+     * @param offset The absolute offset of the record in the log buffer
+     * @param timestamp The record timestamp
+     * @param key The record key
+     * @param value The record value
+     */
+    public void appendWithOffset(long offset, long timestamp, byte[] key, byte[] value) {
+<span class="fc" id="L490">        appendWithOffset(offset, timestamp, wrapNullable(key), wrapNullable(value), Record.EMPTY_HEADERS);</span>
+<span class="fc" id="L491">    }</span>
+
+    /**
+     * Append a new record at the given offset.
+     * @param offset The absolute offset of the record in the log buffer
+     * @param timestamp The record timestamp
+     * @param key The record key
+     * @param value The record value
+     */
+    public void appendWithOffset(long offset, long timestamp, ByteBuffer key, ByteBuffer value) {
+<span class="fc" id="L501">        appendWithOffset(offset, timestamp, key, value, Record.EMPTY_HEADERS);</span>
+<span class="fc" id="L502">    }</span>
+
+    /**
+     * Append a new record at the given offset.
+     * @param offset The absolute offset of the record in the log buffer
+     * @param record The record to append
+     */
+    public void appendWithOffset(long offset, SimpleRecord record) {
+<span class="fc" id="L510">        appendWithOffset(offset, record.timestamp(), record.key(), record.value(), record.headers());</span>
+<span class="fc" id="L511">    }</span>
+
+    /**
+     * Append a control record at the given offset. The control record type must be known or
+     * this method will raise an error.
+     *
+     * @param offset The absolute offset of the record in the log buffer
+     * @param record The record to append
+     */
+    public void appendControlRecordWithOffset(long offset, SimpleRecord record) {
+<span class="nc" id="L521">        short typeId = ControlRecordType.parseTypeId(record.key());</span>
+<span class="nc" id="L522">        ControlRecordType type = ControlRecordType.fromTypeId(typeId);</span>
+<span class="nc bnc" id="L523" title="All 2 branches missed.">        if (type == ControlRecordType.UNKNOWN)</span>
+<span class="nc" id="L524">            throw new IllegalArgumentException(&quot;Cannot append record with unknown control record type &quot; + typeId);</span>
+
+<span class="nc" id="L526">        appendWithOffset(offset, true, record.timestamp(),</span>
+<span class="nc" id="L527">            record.key(), record.value(), record.headers());</span>
+<span class="nc" id="L528">    }</span>
+
+    /**
+     * Append a new record at the next sequential offset.
+     * @param timestamp The record timestamp
+     * @param key The record key
+     * @param value The record value
+     */
+    public void append(long timestamp, ByteBuffer key, ByteBuffer value) {
+<span class="fc" id="L537">        append(timestamp, key, value, Record.EMPTY_HEADERS);</span>
+<span class="fc" id="L538">    }</span>
+
+    /**
+     * Append a new record at the next sequential offset.
+     * @param timestamp The record timestamp
+     * @param key The record key
+     * @param value The record value
+     * @param headers The record headers if there are any
+     * @return CRC of the record or null if record-level CRC is not supported for the message format
+     */
+    public void append(long timestamp, ByteBuffer key, ByteBuffer value, Header[] headers) {
+<span class="fc" id="L549">        appendWithOffset(nextSequentialOffset(), timestamp, key, value, headers);</span>
+<span class="fc" id="L550">    }</span>
+
+    /**
+     * Append a new record at the next sequential offset.
+     * @param timestamp The record timestamp
+     * @param key The record key
+     * @param value The record value
+     * @return CRC of the record or null if record-level CRC is not supported for the message format
+     */
+    public void append(long timestamp, byte[] key, byte[] value) {
+<span class="fc" id="L560">        append(timestamp, wrapNullable(key), wrapNullable(value), Record.EMPTY_HEADERS);</span>
+<span class="fc" id="L561">    }</span>
+
+    /**
+     * Append a new record at the next sequential offset.
+     * @param timestamp The record timestamp
+     * @param key The record key
+     * @param value The record value
+     * @param headers The record headers if there are any
+     */
+    public void append(long timestamp, byte[] key, byte[] value, Header[] headers) {
+<span class="fc" id="L571">        append(timestamp, wrapNullable(key), wrapNullable(value), headers);</span>
+<span class="fc" id="L572">    }</span>
+
+    /**
+     * Append a new record at the next sequential offset.
+     * @param record The record to append
+     */
+    public void append(SimpleRecord record) {
+<span class="fc" id="L579">        appendWithOffset(nextSequentialOffset(), record);</span>
+<span class="fc" id="L580">    }</span>
+
+    /**
+     * Append a control record at the next sequential offset.
+     * @param timestamp The record timestamp
+     * @param type The control record type (cannot be UNKNOWN)
+     * @param value The control record value
+     */
+    private void appendControlRecord(long timestamp, ControlRecordType type, ByteBuffer value) {
+<span class="fc" id="L589">        Struct keyStruct = type.recordKey();</span>
+<span class="fc" id="L590">        ByteBuffer key = ByteBuffer.allocate(keyStruct.sizeOf());</span>
+<span class="fc" id="L591">        keyStruct.writeTo(key);</span>
+<span class="fc" id="L592">        key.flip();</span>
+<span class="fc" id="L593">        appendWithOffset(nextSequentialOffset(), true, timestamp, key, value, Record.EMPTY_HEADERS);</span>
+<span class="fc" id="L594">    }</span>
+
+    public void appendEndTxnMarker(long timestamp, EndTransactionMarker marker) {
+<span class="pc bpc" id="L597" title="1 of 2 branches missed.">        if (producerId == RecordBatch.NO_PRODUCER_ID)</span>
+<span class="nc" id="L598">            throw new IllegalArgumentException(&quot;End transaction marker requires a valid producerId&quot;);</span>
+<span class="fc bfc" id="L599" title="All 2 branches covered.">        if (!isTransactional)</span>
+<span class="fc" id="L600">            throw new IllegalArgumentException(&quot;End transaction marker depends on batch transactional flag being enabled&quot;);</span>
+<span class="fc" id="L601">        ByteBuffer value = marker.serializeValue();</span>
+<span class="fc" id="L602">        appendControlRecord(timestamp, marker.controlType(), value);</span>
+<span class="fc" id="L603">    }</span>
+
+    public void appendLeaderChangeMessage(long timestamp, LeaderChangeMessage leaderChangeMessage) {
+<span class="fc bfc" id="L606" title="All 2 branches covered.">        if (partitionLeaderEpoch == RecordBatch.NO_PARTITION_LEADER_EPOCH) {</span>
+<span class="fc" id="L607">            throw new IllegalArgumentException(&quot;Partition leader epoch must be valid, but get &quot; + partitionLeaderEpoch);</span>
+        }
+<span class="fc" id="L609">        appendControlRecord(timestamp, ControlRecordType.LEADER_CHANGE,</span>
+<span class="fc" id="L610">                MessageUtil.toByteBuffer(leaderChangeMessage, ControlRecordUtils.LEADER_CHANGE_SCHEMA_HIGHEST_VERSION));</span>
+<span class="fc" id="L611">    }</span>
+
+    public void appendSnapshotHeaderMessage(long timestamp, SnapshotHeaderRecord snapshotHeaderRecord) {
+<span class="nc" id="L614">        appendControlRecord(timestamp, ControlRecordType.SNAPSHOT_HEADER,</span>
+<span class="nc" id="L615">            MessageUtil.toByteBuffer(snapshotHeaderRecord, ControlRecordUtils.SNAPSHOT_HEADER_HIGHEST_VERSION));</span>
+<span class="nc" id="L616">    }</span>
+
+    public void appendSnapshotFooterMessage(long timestamp, SnapshotFooterRecord snapshotHeaderRecord) {
+<span class="nc" id="L619">        appendControlRecord(timestamp, ControlRecordType.SNAPSHOT_FOOTER,</span>
+<span class="nc" id="L620">            MessageUtil.toByteBuffer(snapshotHeaderRecord, ControlRecordUtils.SNAPSHOT_FOOTER_HIGHEST_VERSION));</span>
+<span class="nc" id="L621">    }</span>
+
+    /**
+     * Add a legacy record without doing offset/magic validation (this should only be used in testing).
+     * @param offset The offset of the record
+     * @param record The record to add
+     */
+    public void appendUncheckedWithOffset(long offset, LegacyRecord record) {
+<span class="nc" id="L629">        ensureOpenForRecordAppend();</span>
+        try {
+<span class="nc" id="L631">            int size = record.sizeInBytes();</span>
+<span class="nc" id="L632">            AbstractLegacyRecordBatch.writeHeader(appendStream, toInnerOffset(offset), size);</span>
+
+<span class="nc" id="L634">            ByteBuffer buffer = record.buffer().duplicate();</span>
+<span class="nc" id="L635">            appendStream.write(buffer.array(), buffer.arrayOffset(), buffer.limit());</span>
+
+<span class="nc" id="L637">            recordWritten(offset, record.timestamp(), size + Records.LOG_OVERHEAD);</span>
+<span class="nc" id="L638">        } catch (IOException e) {</span>
+<span class="nc" id="L639">            throw new KafkaException(&quot;I/O exception when writing to the append stream, closing&quot;, e);</span>
+<span class="nc" id="L640">        }</span>
+<span class="nc" id="L641">    }</span>
+
+    /**
+     * Append a record without doing offset/magic validation (this should only be used in testing).
+     *
+     * @param offset The offset of the record
+     * @param record The record to add
+     */
+    public void appendUncheckedWithOffset(long offset, SimpleRecord record) throws IOException {
+<span class="nc bnc" id="L650" title="All 2 branches missed.">        if (magic &gt;= RecordBatch.MAGIC_VALUE_V2) {</span>
+<span class="nc" id="L651">            int offsetDelta = (int) (offset - baseOffset);</span>
+<span class="nc" id="L652">            long timestamp = record.timestamp();</span>
+<span class="nc bnc" id="L653" title="All 2 branches missed.">            if (firstTimestamp == null)</span>
+<span class="nc" id="L654">                firstTimestamp = timestamp;</span>
+
+<span class="nc" id="L656">            int sizeInBytes = DefaultRecord.writeTo(appendStream,</span>
+                offsetDelta,
+<span class="nc" id="L658">                timestamp - firstTimestamp,</span>
+<span class="nc" id="L659">                record.key(),</span>
+<span class="nc" id="L660">                record.value(),</span>
+<span class="nc" id="L661">                record.headers());</span>
+<span class="nc" id="L662">            recordWritten(offset, timestamp, sizeInBytes);</span>
+<span class="nc" id="L663">        } else {</span>
+<span class="nc" id="L664">            LegacyRecord legacyRecord = LegacyRecord.create(magic,</span>
+<span class="nc" id="L665">                record.timestamp(),</span>
+<span class="nc" id="L666">                Utils.toNullableArray(record.key()),</span>
+<span class="nc" id="L667">                Utils.toNullableArray(record.value()));</span>
+<span class="nc" id="L668">            appendUncheckedWithOffset(offset, legacyRecord);</span>
+        }
+<span class="nc" id="L670">    }</span>
+
+    /**
+     * Append an already assembled (and compressed) batch. The offset is always recorded as 0 as the value is
+     * a single complete batch. If multiple batches are appended, they will be handled with request aggregation on
+     * the broker
+     * @param timestamp
+     * @param value
+     * @return crc of the record
+     */
+    public long appendPassthroughLegacyBatch(long timestamp, ByteBuffer value) {
+        try {
+<span class="fc" id="L682">            ensureOpenForRecordAppend();</span>
+            // For passthrough compression (from shallow iterator), the value is a wrapper message
+<span class="fc" id="L684">            LegacyRecord wrapperMessage = new LegacyRecord(value);</span>
+
+<span class="fc" id="L686">            int size = LegacyRecord.recordSize(wrapperMessage.magic(), wrapperMessage.key(), wrapperMessage.value());</span>
+<span class="fc" id="L687">            AbstractLegacyRecordBatch.writeHeader(appendStream, toInnerOffset(0L), size);</span>
+
+<span class="fc" id="L689">            long crc = LegacyRecord.write(appendStream, wrapperMessage.magic(), timestamp, wrapperMessage.key(), wrapperMessage.value(), wrapperMessage.compressionType(), timestampType);</span>
+<span class="fc" id="L690">            recordWritten(0L, timestamp, size + Records.LOG_OVERHEAD);</span>
+<span class="fc" id="L691">            return crc;</span>
+<span class="nc" id="L692">        } catch (IOException e) {</span>
+<span class="nc" id="L693">            throw new KafkaException(&quot;I/O exception when writing to the legacy append stream, closing&quot;, e);</span>
+        }
+    }
+
+    /**
+     * Append a record at the next sequential offset.
+     * @param record the record to add
+     */
+    public void append(Record record) {
+<span class="fc" id="L702">        appendWithOffset(record.offset(), isControlBatch, record.timestamp(), record.key(), record.value(), record.headers());</span>
+<span class="fc" id="L703">    }</span>
+
+    /**
+     * Append a log record using a different offset
+     * @param offset The offset of the record
+     * @param record The record to add
+     */
+    public void appendWithOffset(long offset, Record record) {
+<span class="nc" id="L711">        appendWithOffset(offset, record.timestamp(), record.key(), record.value(), record.headers());</span>
+<span class="nc" id="L712">    }</span>
+
+    /**
+     * Add a record with a given offset. The record must have a magic which matches the magic use to
+     * construct this builder and the offset must be greater than the last appended record.
+     * @param offset The offset of the record
+     * @param record The record to add
+     */
+    public void appendWithOffset(long offset, LegacyRecord record) {
+<span class="fc" id="L721">        appendWithOffset(offset, record.timestamp(), record.key(), record.value());</span>
+<span class="fc" id="L722">    }</span>
+
+    /**
+     * Append the record at the next consecutive offset. If no records have been appended yet, use the base
+     * offset of this builder.
+     * @param record The record to add
+     */
+    public void append(LegacyRecord record) {
+<span class="fc" id="L730">        appendWithOffset(nextSequentialOffset(), record);</span>
+<span class="fc" id="L731">    }</span>
+
+    /**
+     * Write the entire buffer to `out` as-it-is and return its size
+     */
+    public int writePassthrough(DataOutputStream out,
+        ByteBuffer buffer) throws IOException {
+<span class="fc" id="L738">        int bufferSize = buffer.remaining();</span>
+<span class="fc" id="L739">        Utils.writeTo(out, buffer, bufferSize);</span>
+<span class="fc" id="L740">        return bufferSize;</span>
+    }
+
+    private void appendDefaultRecord(long offset, long timestamp, ByteBuffer key, ByteBuffer value,
+                                     Header[] headers) throws IOException {
+<span class="fc" id="L745">        ensureOpenForRecordAppend();</span>
+<span class="fc" id="L746">        int offsetDelta = (int) (offset - baseOffset);</span>
+<span class="fc" id="L747">        long timestampDelta = timestamp - firstTimestamp;</span>
+<span class="fc bfc" id="L748" title="All 2 branches covered.">        int sizeInBytes = usePassthrough ? writePassthrough(appendStream, value) :</span>
+<span class="fc" id="L749">            DefaultRecord.writeTo(appendStream, offsetDelta, timestampDelta, key, value, headers);</span>
+<span class="fc" id="L750">        recordWritten(offset, timestamp, sizeInBytes);</span>
+<span class="fc" id="L751">    }</span>
+
+    private long appendLegacyRecord(long offset, long timestamp, ByteBuffer key, ByteBuffer value, byte magic) throws IOException {
+<span class="fc" id="L754">        ensureOpenForRecordAppend();</span>
+<span class="fc bfc" id="L755" title="All 4 branches covered.">        if (compressionType == CompressionType.NONE &amp;&amp; timestampType == TimestampType.LOG_APPEND_TIME)</span>
+<span class="fc" id="L756">            timestamp = logAppendTime;</span>
+
+<span class="fc" id="L758">        int size = LegacyRecord.recordSize(magic, key, value);</span>
+<span class="fc" id="L759">        AbstractLegacyRecordBatch.writeHeader(appendStream, toInnerOffset(offset), size);</span>
+
+<span class="fc bfc" id="L761" title="All 2 branches covered.">        if (timestampType == TimestampType.LOG_APPEND_TIME)</span>
+<span class="fc" id="L762">            timestamp = logAppendTime;</span>
+<span class="fc" id="L763">        long crc = LegacyRecord.write(appendStream, magic, timestamp, key, value, CompressionType.NONE, timestampType);</span>
+<span class="fc" id="L764">        recordWritten(offset, timestamp, size + Records.LOG_OVERHEAD);</span>
+<span class="fc" id="L765">        return crc;</span>
+    }
+
+    private long toInnerOffset(long offset) {
+        // use relative offsets for compressed messages with magic v1
+<span class="fc bfc" id="L770" title="All 4 branches covered.">        if (magic &gt; 0 &amp;&amp; compressionType != CompressionType.NONE)</span>
+<span class="fc" id="L771">            return offset - baseOffset;</span>
+<span class="fc" id="L772">        return offset;</span>
+    }
+
+    private void recordWritten(long offset, long timestamp, int size) {
+<span class="pc bpc" id="L776" title="1 of 2 branches missed.">        if (numRecords == Integer.MAX_VALUE)</span>
+<span class="nc" id="L777">            throw new IllegalArgumentException(&quot;Maximum number of records per batch exceeded, max records: &quot; + Integer.MAX_VALUE);</span>
+<span class="pc bpc" id="L778" title="1 of 2 branches missed.">        if (offset - baseOffset &gt; Integer.MAX_VALUE)</span>
+<span class="nc" id="L779">            throw new IllegalArgumentException(&quot;Maximum offset delta exceeded, base offset: &quot; + baseOffset +</span>
+                    &quot;, last offset: &quot; + offset);
+
+<span class="fc" id="L782">        numRecords += 1;</span>
+<span class="fc" id="L783">        uncompressedRecordsSizeInBytes += size;</span>
+<span class="fc" id="L784">        lastOffset = offset;</span>
+
+<span class="fc bfc" id="L786" title="All 4 branches covered.">        if (magic &gt; RecordBatch.MAGIC_VALUE_V0 &amp;&amp; timestamp &gt; maxTimestamp) {</span>
+<span class="fc" id="L787">            maxTimestamp = timestamp;</span>
+<span class="fc" id="L788">            offsetOfMaxTimestamp = offset;</span>
+        }
+<span class="fc" id="L790">    }</span>
+
+    private void ensureOpenForRecordAppend() {
+<span class="fc bfc" id="L793" title="All 2 branches covered.">        if (appendStream == CLOSED_STREAM)</span>
+<span class="fc" id="L794">            throw new IllegalStateException(&quot;Tried to append a record, but MemoryRecordsBuilder is closed for record appends&quot;);</span>
+<span class="fc" id="L795">    }</span>
+
+    private void ensureOpenForRecordBatchWrite() {
+<span class="pc bpc" id="L798" title="1 of 2 branches missed.">        if (isClosed())</span>
+<span class="nc" id="L799">            throw new IllegalStateException(&quot;Tried to write record batch header, but MemoryRecordsBuilder is closed&quot;);</span>
+<span class="pc bpc" id="L800" title="1 of 2 branches missed.">        if (aborted)</span>
+<span class="nc" id="L801">            throw new IllegalStateException(&quot;Tried to write record batch header, but MemoryRecordsBuilder is aborted&quot;);</span>
+<span class="fc" id="L802">    }</span>
+
+    /**
+     * Get an estimate of the number of bytes written (based on the estimation factor hard-coded in {@link CompressionType}.
+     * @return The estimated number of bytes written
+     */
+    private int estimatedBytesWritten() {
+<span class="fc bfc" id="L809" title="All 2 branches covered.">        if (compressionType == CompressionType.NONE) {</span>
+<span class="fc" id="L810">            return batchHeaderSizeInBytes + uncompressedRecordsSizeInBytes;</span>
+        } else {
+            // estimate the written bytes to the underlying byte buffer based on uncompressed written bytes
+<span class="fc" id="L813">            return batchHeaderSizeInBytes + (int) (uncompressedRecordsSizeInBytes * estimatedCompressionRatio * COMPRESSION_RATE_ESTIMATION_FACTOR);</span>
+        }
+    }
+
+    /**
+     * Set the estimated compression ratio for the memory records builder.
+     */
+    public void setEstimatedCompressionRatio(float estimatedCompressionRatio) {
+<span class="fc" id="L821">        this.estimatedCompressionRatio = estimatedCompressionRatio;</span>
+<span class="fc" id="L822">    }</span>
+
+    /**
+     * Check if we have room for a new record containing the given key/value pair. If no records have been
+     * appended, then this returns true.
+     */
+    public boolean hasRoomFor(long timestamp, byte[] key, byte[] value, Header[] headers) {
+<span class="fc" id="L829">        return hasRoomFor(timestamp, wrapNullable(key), wrapNullable(value), headers);</span>
+    }
+
+    /**
+     * Check if we have room for a new record containing the given key/value pair. If no records have been
+     * appended, then this returns true.
+     *
+     * Note that the return value is based on the estimate of the bytes written to the compressor, which may not be
+     * accurate if compression is used. When this happens, the following append may cause dynamic buffer
+     * re-allocation in the underlying byte buffer stream.
+     */
+    public boolean hasRoomFor(long timestamp, ByteBuffer key, ByteBuffer value, Header[] headers) {
+<span class="fc bfc" id="L841" title="All 2 branches covered.">        if (isFull())</span>
+<span class="fc" id="L842">            return false;</span>
+
+        // We always allow at least one record to be appended (the ByteBufferOutputStream will grow as needed)
+<span class="fc bfc" id="L845" title="All 2 branches covered.">        if (numRecords == 0)</span>
+<span class="fc" id="L846">            return true;</span>
+
+        // For passthrough V2, ensure one producerBatch only has one DefaultRecordBatch, and since
+        // in this case, DefaultRecordBatch is the value part of a DefaultRecord, so we only allow one record
+<span class="pc bpc" id="L850" title="1 of 4 branches missed.">        if (magic &gt;= RecordBatch.MAGIC_VALUE_V2 &amp;&amp; usePassthrough)</span>
+<span class="nc" id="L851">            return false;</span>
+
+        final int recordSize;
+<span class="fc bfc" id="L854" title="All 2 branches covered.">        if (magic &lt; RecordBatch.MAGIC_VALUE_V2) {</span>
+<span class="fc" id="L855">            recordSize = Records.LOG_OVERHEAD + LegacyRecord.recordSize(magic, key, value);</span>
+        } else {
+<span class="pc bpc" id="L857" title="1 of 2 branches missed.">            int nextOffsetDelta = lastOffset == null ? 0 : (int) (lastOffset - baseOffset + 1);</span>
+<span class="pc bpc" id="L858" title="1 of 2 branches missed.">            long timestampDelta = firstTimestamp == null ? 0 : timestamp - firstTimestamp;</span>
+<span class="fc" id="L859">            recordSize = DefaultRecord.sizeInBytes(nextOffsetDelta, timestampDelta, key, value, headers);</span>
+        }
+
+        // Be conservative and not take compression of the new record into consideration.
+<span class="fc bfc" id="L863" title="All 2 branches covered.">        return this.writeLimit &gt;= estimatedBytesWritten() + recordSize;</span>
+    }
+
+    public boolean isClosed() {
+<span class="fc bfc" id="L867" title="All 2 branches covered.">        return builtRecords != null;</span>
+    }
+
+    public boolean isFull() {
+        // note that the write limit is respected only after the first record is added which ensures we can always
+        // create non-empty batches (this is used to disable batching when the producer's batch size is set to 0).
+<span class="fc bfc" id="L873" title="All 6 branches covered.">        return appendStream == CLOSED_STREAM || (this.numRecords &gt; 0 &amp;&amp; this.writeLimit &lt;= estimatedBytesWritten());</span>
+    }
+
+    /**
+     * Get an estimate of the number of bytes written to the underlying buffer. The returned value
+     * is exactly correct if the record set is not compressed or if the builder has been closed.
+     */
+    public int estimatedSizeInBytes() {
+<span class="fc bfc" id="L881" title="All 2 branches covered.">        return builtRecords != null ? builtRecords.sizeInBytes() : estimatedBytesWritten();</span>
+    }
+
+    public byte magic() {
+<span class="fc" id="L885">        return magic;</span>
+    }
+
+    private long nextSequentialOffset() {
+<span class="fc bfc" id="L889" title="All 2 branches covered.">        return lastOffset == null ? baseOffset : lastOffset + 1;</span>
+    }
+
+    public static class RecordsInfo {
+        public final long maxTimestamp;
+        public final long shallowOffsetOfMaxTimestamp;
+
+        public RecordsInfo(long maxTimestamp,
+<span class="fc" id="L897">                           long shallowOffsetOfMaxTimestamp) {</span>
+<span class="fc" id="L898">            this.maxTimestamp = maxTimestamp;</span>
+<span class="fc" id="L899">            this.shallowOffsetOfMaxTimestamp = shallowOffsetOfMaxTimestamp;</span>
+<span class="fc" id="L900">        }</span>
+    }
+
+    /**
+     * Return the producer id of the RecordBatches created by this builder.
+     */
+    public long producerId() {
+<span class="fc" id="L907">        return this.producerId;</span>
+    }
+
+    public short producerEpoch() {
+<span class="fc" id="L911">        return this.producerEpoch;</span>
+    }
+
+    public int baseSequence() {
+<span class="fc" id="L915">        return this.baseSequence;</span>
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

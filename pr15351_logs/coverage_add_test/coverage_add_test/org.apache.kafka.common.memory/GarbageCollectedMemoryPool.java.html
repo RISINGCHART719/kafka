@@ -1,0 +1,169 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>GarbageCollectedMemoryPool.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common.memory</a> &gt; <span class="el_source">GarbageCollectedMemoryPool.java</span></div><h1>GarbageCollectedMemoryPool.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.common.memory;
+
+import org.apache.kafka.common.metrics.Sensor;
+import org.apache.kafka.common.utils.Utils;
+
+import java.lang.ref.ReferenceQueue;
+import java.lang.ref.WeakReference;
+import java.nio.ByteBuffer;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+
+
+/**
+ * An extension of SimpleMemoryPool that tracks allocated buffers and logs an error when they &quot;leak&quot;
+ * (when they are garbage-collected without having been release()ed).
+ * THIS IMPLEMENTATION IS A DEVELOPMENT/DEBUGGING AID AND IS NOT MEANT PRO PRODUCTION USE.
+ */
+public class GarbageCollectedMemoryPool extends SimpleMemoryPool implements AutoCloseable {
+
+<span class="fc" id="L36">    private final ReferenceQueue&lt;ByteBuffer&gt; garbageCollectedBuffers = new ReferenceQueue&lt;&gt;();</span>
+    //serves 2 purposes - 1st it maintains the ref objects reachable (which is a requirement for them
+    //to ever be enqueued), 2nd keeps some (small) metadata for every buffer allocated
+<span class="fc" id="L39">    private final Map&lt;BufferReference, BufferMetadata&gt; buffersInFlight = new ConcurrentHashMap&lt;&gt;();</span>
+<span class="fc" id="L40">    private final GarbageCollectionListener gcListener = new GarbageCollectionListener();</span>
+    private final Thread gcListenerThread;
+<span class="fc" id="L42">    private volatile boolean alive = true;</span>
+
+    public GarbageCollectedMemoryPool(long sizeBytes, int maxSingleAllocationSize, boolean strict, Sensor oomPeriodSensor) {
+<span class="fc" id="L45">        super(sizeBytes, maxSingleAllocationSize, strict, oomPeriodSensor, null);</span>
+<span class="fc" id="L46">        this.alive = true;</span>
+<span class="fc" id="L47">        this.gcListenerThread = new Thread(gcListener, &quot;memory pool GC listener&quot;);</span>
+<span class="fc" id="L48">        this.gcListenerThread.setDaemon(true); //so we dont need to worry about shutdown</span>
+<span class="fc" id="L49">        this.gcListenerThread.start();</span>
+<span class="fc" id="L50">    }</span>
+
+    @Override
+    protected void bufferToBeReturned(ByteBuffer justAllocated) {
+<span class="fc" id="L54">        BufferReference ref = new BufferReference(justAllocated, garbageCollectedBuffers);</span>
+<span class="fc" id="L55">        BufferMetadata metadata = new BufferMetadata(justAllocated.capacity());</span>
+<span class="pc bpc" id="L56" title="1 of 2 branches missed.">        if (buffersInFlight.put(ref, metadata) != null)</span>
+            //this is a bug. it means either 2 different co-existing buffers got
+            //the same identity or we failed to register a released/GC'ed buffer
+<span class="nc" id="L59">            throw new IllegalStateException(&quot;allocated buffer identity &quot; + ref.hashCode + &quot; already registered as in use?!&quot;);</span>
+
+<span class="fc" id="L61">        log.trace(&quot;allocated buffer of size {} and identity {}&quot;, sizeBytes, ref.hashCode);</span>
+<span class="fc" id="L62">    }</span>
+
+    @Override
+    protected void bufferToBeReleased(ByteBuffer justReleased) {
+<span class="fc" id="L66">        BufferReference ref = new BufferReference(justReleased); //used ro lookup only</span>
+<span class="fc" id="L67">        BufferMetadata metadata = buffersInFlight.remove(ref);</span>
+<span class="fc bfc" id="L68" title="All 2 branches covered.">        if (metadata == null)</span>
+            //its impossible for the buffer to have already been GC'ed (because we have a hard ref to it
+            //in the function arg) so this means either a double free or not our buffer.
+<span class="fc" id="L71">            throw new IllegalArgumentException(&quot;returned buffer &quot; + ref.hashCode + &quot; was never allocated by this pool&quot;);</span>
+<span class="pc bpc" id="L72" title="1 of 2 branches missed.">        if (metadata.sizeBytes != justReleased.capacity()) {</span>
+            //this is a bug
+<span class="nc" id="L74">            throw new IllegalStateException(&quot;buffer &quot; + ref.hashCode + &quot; has capacity &quot; + justReleased.capacity() + &quot; but recorded as &quot; + metadata.sizeBytes);</span>
+        }
+<span class="fc" id="L76">        log.trace(&quot;released buffer of size {} and identity {}&quot;, metadata.sizeBytes, ref.hashCode);</span>
+<span class="fc" id="L77">    }</span>
+
+    @Override
+    public void close() {
+<span class="fc" id="L81">        alive = false;</span>
+<span class="fc" id="L82">        gcListenerThread.interrupt();</span>
+<span class="fc" id="L83">    }</span>
+
+<span class="fc" id="L85">    private class GarbageCollectionListener implements Runnable {</span>
+        @Override
+        public void run() {
+<span class="fc bfc" id="L88" title="All 2 branches covered.">            while (alive) {</span>
+                try {
+<span class="fc" id="L90">                    BufferReference ref = (BufferReference) garbageCollectedBuffers.remove(); //blocks</span>
+<span class="fc" id="L91">                    ref.clear();</span>
+                    //this cannot race with a release() call because an object is either reachable or not,
+                    //release() can only happen before its GC'ed, and enqueue can only happen after.
+                    //if the ref was enqueued it must then not have been released
+<span class="fc" id="L95">                    BufferMetadata metadata = buffersInFlight.remove(ref);</span>
+
+<span class="pc bpc" id="L97" title="1 of 2 branches missed.">                    if (metadata == null) {</span>
+                        //it can happen rarely that the buffer was release()ed properly (so no metadata) and yet
+                        //the reference object to it remains reachable for a short period of time after release()
+                        //and hence gets enqueued. this is because we keep refs in a ConcurrentHashMap which cleans
+                        //up keys lazily.
+<span class="nc" id="L102">                        continue;</span>
+                    }
+
+<span class="fc" id="L105">                    availableMemory.addAndGet(metadata.sizeBytes);</span>
+<span class="fc" id="L106">                    log.error(&quot;Reclaimed buffer of size {} and identity {} that was not properly release()ed. This is a bug.&quot;, metadata.sizeBytes, ref.hashCode);</span>
+<span class="fc" id="L107">                } catch (InterruptedException e) {</span>
+<span class="fc" id="L108">                    log.debug(&quot;interrupted&quot;, e);</span>
+                    //ignore, we're a daemon thread
+<span class="fc" id="L110">                }</span>
+            }
+<span class="fc" id="L112">            log.info(&quot;GC listener shutting down&quot;);</span>
+<span class="fc" id="L113">        }</span>
+    }
+
+    private static final class BufferMetadata {
+        private final int sizeBytes;
+
+<span class="fc" id="L119">        private BufferMetadata(int sizeBytes) {</span>
+<span class="fc" id="L120">            this.sizeBytes = sizeBytes;</span>
+<span class="fc" id="L121">        }</span>
+    }
+
+    private static final class BufferReference extends WeakReference&lt;ByteBuffer&gt; {
+        private final int hashCode;
+
+        private BufferReference(ByteBuffer referent) { //used for lookup purposes only - no queue required.
+<span class="fc" id="L128">            this(referent, null);</span>
+<span class="fc" id="L129">        }</span>
+
+        private BufferReference(ByteBuffer referent, ReferenceQueue&lt;? super ByteBuffer&gt; q) {
+<span class="fc" id="L132">            super(referent, q);</span>
+<span class="fc" id="L133">            hashCode = System.identityHashCode(referent);</span>
+<span class="fc" id="L134">        }</span>
+
+        @Override
+        public boolean equals(Object o) {
+<span class="pc bpc" id="L138" title="1 of 2 branches missed.">            if (this == o) { //this is important to find leaked buffers (by ref identity)</span>
+<span class="nc" id="L139">                return true;</span>
+            }
+<span class="pc bpc" id="L141" title="2 of 4 branches missed.">            if (o == null || getClass() != o.getClass()) {</span>
+<span class="nc" id="L142">                return false;</span>
+            }
+<span class="fc" id="L144">            BufferReference that = (BufferReference) o;</span>
+<span class="pc bpc" id="L145" title="1 of 2 branches missed.">            if (hashCode != that.hashCode) {</span>
+<span class="nc" id="L146">                return false;</span>
+            }
+<span class="fc" id="L148">            ByteBuffer thisBuf = get();</span>
+<span class="pc bpc" id="L149" title="1 of 2 branches missed.">            if (thisBuf == null) {</span>
+                //our buffer has already been GC'ed, yet &quot;that&quot; is not us. so not same buffer
+<span class="nc" id="L151">                return false;</span>
+            }
+<span class="fc" id="L153">            ByteBuffer thatBuf = that.get();</span>
+<span class="pc bpc" id="L154" title="1 of 2 branches missed.">            return thisBuf == thatBuf;</span>
+        }
+
+        @Override
+        public int hashCode() {
+<span class="fc" id="L159">            return hashCode;</span>
+        }
+    }
+
+    @Override
+    public String toString() {
+<span class="nc" id="L165">        long allocated = sizeBytes - availableMemory.get();</span>
+<span class="nc" id="L166">        return &quot;GarbageCollectedMemoryPool{&quot; + Utils.formatBytes(allocated) + &quot;/&quot; + Utils.formatBytes(sizeBytes) + &quot; used in &quot; + buffersInFlight.size() + &quot; buffers}&quot;;</span>
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

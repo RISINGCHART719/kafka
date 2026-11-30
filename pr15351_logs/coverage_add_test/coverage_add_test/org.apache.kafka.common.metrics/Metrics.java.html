@@ -1,0 +1,699 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>Metrics.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common.metrics</a> &gt; <span class="el_source">Metrics.java</span></div><h1>Metrics.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.common.metrics;
+
+import org.apache.kafka.common.MetricName;
+import org.apache.kafka.common.MetricNameTemplate;
+import org.apache.kafka.common.metrics.internals.MetricsUtils;
+import org.apache.kafka.common.utils.KafkaThread;
+import org.apache.kafka.common.utils.Time;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.io.Closeable;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Map.Entry;
+import java.util.Objects;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+
+import static java.util.Collections.emptyList;
+
+/**
+ * A registry of sensors and metrics.
+ * &lt;p&gt;
+ * A metric is a named, numerical measurement. A sensor is a handle to record numerical measurements as they occur. Each
+ * Sensor has zero or more associated metrics. For example a Sensor might represent message sizes and we might associate
+ * with this sensor a metric for the average, maximum, or other statistics computed off the sequence of message sizes
+ * that are recorded by the sensor.
+ * &lt;p&gt;
+ * Usage looks something like this:
+ * 
+ * &lt;pre&gt;
+ * // set up metrics:
+ * Metrics metrics = new Metrics(); // this is the global repository of metrics and sensors
+ * Sensor sensor = metrics.sensor(&amp;quot;message-sizes&amp;quot;);
+ * MetricName metricName = new MetricName(&amp;quot;message-size-avg&amp;quot;, &amp;quot;producer-metrics&amp;quot;);
+ * sensor.add(metricName, new Avg());
+ * metricName = new MetricName(&amp;quot;message-size-max&amp;quot;, &amp;quot;producer-metrics&amp;quot;);
+ * sensor.add(metricName, new Max());
+ * 
+ * // as messages are sent we record the sizes
+ * sensor.record(messageSize);
+ * &lt;/pre&gt;
+ */
+public class Metrics implements Closeable {
+
+    private final MetricConfig config;
+    private final ConcurrentMap&lt;MetricName, KafkaMetric&gt; metrics;
+    private final ConcurrentMap&lt;String, Sensor&gt; sensors;
+    private final ConcurrentMap&lt;Sensor, List&lt;Sensor&gt;&gt; childrenSensors;
+    private final List&lt;MetricsReporter&gt; reporters;
+    private final Time time;
+    private final ScheduledThreadPoolExecutor metricsScheduler;
+<span class="fc" id="L78">    private static final Logger log = LoggerFactory.getLogger(Metrics.class);</span>
+    // Allowing the initial delay and period of the metrics scheduler to be changed
+    // so that metrics can be expired faster in tests
+<span class="fc" id="L81">    private static long metricsSchedulerInitialDelaySeconds = 30;</span>
+<span class="fc" id="L82">    private static long metricsSchedulerPeriodSeconds = 30;</span>
+
+<span class="fc" id="L84">    private volatile boolean replaceOnDuplicate = false;</span>
+
+    /**
+     * Create a metrics repository with no metric reporters and default configuration.
+     * Expiration of Sensors is disabled.
+     */
+    public Metrics() {
+<span class="fc" id="L91">        this(new MetricConfig());</span>
+<span class="fc" id="L92">    }</span>
+
+    /**
+     * Create a metrics repository with no metric reporters and default configuration.
+     * Expiration of Sensors is disabled.
+     */
+    public Metrics(Time time) {
+<span class="fc" id="L99">        this(new MetricConfig(), new ArrayList&lt;&gt;(0), time);</span>
+<span class="fc" id="L100">    }</span>
+
+    /**
+     * Create a metrics repository with no metric reporters and the given default configuration.
+     * Expiration of Sensors is disabled.
+     */
+    public Metrics(MetricConfig defaultConfig, Time time) {
+<span class="fc" id="L107">        this(defaultConfig, new ArrayList&lt;&gt;(0), time);</span>
+<span class="fc" id="L108">    }</span>
+
+
+  /**
+     * Create a metrics repository with no reporters and the given default config. This config will be used for any
+     * metric that doesn't override its own config. Expiration of Sensors is disabled.
+     * @param defaultConfig The default config to use for all metrics that don't override their config
+     */
+    public Metrics(MetricConfig defaultConfig) {
+<span class="fc" id="L117">        this(defaultConfig, new ArrayList&lt;&gt;(0), Time.SYSTEM);</span>
+<span class="fc" id="L118">    }</span>
+
+    /**
+     * Create a metrics repository with a default config and the given metric reporters.
+     * Expiration of Sensors is disabled.
+     * @param defaultConfig The default config
+     * @param reporters The metrics reporters
+     * @param time The time instance to use with the metrics
+     */
+    public Metrics(MetricConfig defaultConfig, List&lt;MetricsReporter&gt; reporters, Time time) {
+<span class="fc" id="L128">        this(defaultConfig, reporters, time, false);</span>
+<span class="fc" id="L129">    }</span>
+
+    /**
+     * Create a metrics repository with a default config, metric reporters and metric context
+     * Expiration of Sensors is disabled.
+     * @param defaultConfig The default config
+     * @param reporters The metrics reporters
+     * @param time The time instance to use with the metrics
+     * @param metricsContext The metricsContext to initialize metrics reporter with
+     */
+    public Metrics(MetricConfig defaultConfig, List&lt;MetricsReporter&gt; reporters, Time time, MetricsContext metricsContext) {
+<span class="fc" id="L140">        this(defaultConfig, reporters, time, false, metricsContext);</span>
+<span class="fc" id="L141">    }</span>
+
+    /**
+     * Create a metrics repository with a default config, given metric reporters and the ability to expire eligible sensors
+     * @param defaultConfig The default config
+     * @param reporters The metrics reporters
+     * @param time The time instance to use with the metrics
+     * @param enableExpiration true if the metrics instance can garbage collect inactive sensors, false otherwise
+     */
+    public Metrics(MetricConfig defaultConfig, List&lt;MetricsReporter&gt; reporters, Time time, boolean enableExpiration) {
+<span class="fc" id="L151">        this(defaultConfig, reporters, time, enableExpiration, new KafkaMetricsContext(&quot;&quot;));</span>
+<span class="fc" id="L152">    }</span>
+
+    /**
+     * Create a metrics repository with a default config, given metric reporters, the ability to expire eligible sensors
+     * and MetricContext
+     * @param defaultConfig The default config
+     * @param reporters The metrics reporters
+     * @param time The time instance to use with the metrics
+     * @param enableExpiration true if the metrics instance can garbage collect inactive sensors, false otherwise
+     * @param metricsContext The metricsContext to initialize metrics reporter with
+     */
+    public Metrics(MetricConfig defaultConfig, List&lt;MetricsReporter&gt; reporters, Time time, boolean enableExpiration,
+<span class="fc" id="L164">                   MetricsContext metricsContext) {</span>
+<span class="fc" id="L165">        this.config = defaultConfig;</span>
+<span class="fc" id="L166">        this.sensors = new ConcurrentHashMap&lt;&gt;();</span>
+<span class="fc" id="L167">        this.metrics = new ConcurrentHashMap&lt;&gt;();</span>
+<span class="fc" id="L168">        this.childrenSensors = new ConcurrentHashMap&lt;&gt;();</span>
+<span class="fc" id="L169">        this.reporters = Objects.requireNonNull(reporters);</span>
+<span class="fc" id="L170">        this.time = time;</span>
+<span class="fc bfc" id="L171" title="All 2 branches covered.">        for (MetricsReporter reporter : reporters) {</span>
+<span class="fc" id="L172">            reporter.contextChange(metricsContext);</span>
+<span class="fc" id="L173">            reporter.init(new ArrayList&lt;&gt;());</span>
+<span class="fc" id="L174">        }</span>
+
+        // Create the ThreadPoolExecutor only if expiration of Sensors is enabled.
+<span class="fc bfc" id="L177" title="All 2 branches covered.">        if (enableExpiration) {</span>
+<span class="fc" id="L178">            this.metricsScheduler = new ScheduledThreadPoolExecutor(1);</span>
+            // Creating a daemon thread to not block shutdown
+<span class="fc" id="L180">            this.metricsScheduler.setThreadFactory(runnable -&gt; KafkaThread.daemon(&quot;SensorExpiryThread&quot;, runnable));</span>
+<span class="fc" id="L181">            this.metricsScheduler.scheduleAtFixedRate(new ExpireSensorTask(), metricsSchedulerInitialDelaySeconds,</span>
+                metricsSchedulerPeriodSeconds, TimeUnit.SECONDS);
+        } else {
+<span class="fc" id="L184">            this.metricsScheduler = null;</span>
+        }
+
+<span class="fc" id="L187">        addMetric(metricName(&quot;count&quot;, &quot;kafka-metrics-count&quot;, &quot;total number of registered metrics&quot;),</span>
+<span class="fc" id="L188">            (config, now) -&gt; metrics.size());</span>
+<span class="fc" id="L189">    }</span>
+
+    public static void setMetricsSchedulerInitialDelaySeconds(long metricsSchedulerInitialDelaySeconds) {
+<span class="nc" id="L192">        Metrics.metricsSchedulerInitialDelaySeconds = metricsSchedulerInitialDelaySeconds;</span>
+<span class="nc" id="L193">    }</span>
+
+    public static void setMetricsSchedulerPeriodSeconds(long metricsSchedulerPeriodSeconds) {
+<span class="nc" id="L196">        Metrics.metricsSchedulerPeriodSeconds = metricsSchedulerPeriodSeconds;</span>
+<span class="nc" id="L197">    }</span>
+
+  /**
+     * Create a MetricName with the given name, group, description and tags, plus default tags specified in the metric
+     * configuration. Tag in tags takes precedence if the same tag key is specified in the default metric configuration.
+     *
+     * @param name        The name of the metric
+     * @param group       logical group name of the metrics to which this metric belongs
+     * @param description A human-readable description to include in the metric
+     * @param tags        additional key/value attributes of the metric
+     */
+    public MetricName metricName(String name, String group, String description, Map&lt;String, String&gt; tags) {
+<span class="fc" id="L209">        Map&lt;String, String&gt; combinedTag = new LinkedHashMap&lt;&gt;(config.tags());</span>
+<span class="fc" id="L210">        combinedTag.putAll(tags);</span>
+<span class="fc" id="L211">        return new MetricName(name, group, description, combinedTag);</span>
+    }
+
+    /**
+     * Create a MetricName with the given name, group, description, and default tags
+     * specified in the metric configuration.
+     *
+     * @param name        The name of the metric
+     * @param group       logical group name of the metrics to which this metric belongs
+     * @param description A human-readable description to include in the metric
+     */
+    public MetricName metricName(String name, String group, String description) {
+<span class="fc" id="L223">        return metricName(name, group, description, new HashMap&lt;&gt;());</span>
+    }
+
+    /**
+     * Create a MetricName with the given name, group and default tags specified in the metric configuration.
+     *
+     * @param name        The name of the metric
+     * @param group       logical group name of the metrics to which this metric belongs
+     */
+    public MetricName metricName(String name, String group) {
+<span class="fc" id="L233">        return metricName(name, group, &quot;&quot;, new HashMap&lt;&gt;());</span>
+    }
+
+    /**
+     * Create a MetricName with the given name, group, description, and keyValue as tags,  plus default tags specified in the metric
+     * configuration. Tag in keyValue takes precedence if the same tag key is specified in the default metric configuration.
+     *
+     * @param name          The name of the metric
+     * @param group         logical group name of the metrics to which this metric belongs
+     * @param description   A human-readable description to include in the metric
+     * @param keyValue      additional key/value attributes of the metric (must come in pairs)
+     */
+    public MetricName metricName(String name, String group, String description, String... keyValue) {
+<span class="fc" id="L246">        return metricName(name, group, description, MetricsUtils.getTags(keyValue));</span>
+    }
+
+    /**
+     * Create a MetricName with the given name, group and tags, plus default tags specified in the metric
+     * configuration. Tag in tags takes precedence if the same tag key is specified in the default metric configuration.
+     *
+     * @param name  The name of the metric
+     * @param group logical group name of the metrics to which this metric belongs
+     * @param tags  key/value attributes of the metric
+     */
+    public MetricName metricName(String name, String group, Map&lt;String, String&gt; tags) {
+<span class="fc" id="L258">        return metricName(name, group, &quot;&quot;, tags);</span>
+    }
+
+    /**
+     * Use the specified domain and metric name templates to generate an HTML table documenting the metrics. A separate table section
+     * will be generated for each of the MBeans and the associated attributes. The MBean names are lexicographically sorted to
+     * determine the order of these sections. This order is therefore dependent upon the order of the
+     * tags in each {@link MetricNameTemplate}.
+     *
+     * @param domain the domain or prefix for the JMX MBean names; may not be null
+     * @param allMetrics the collection of all {@link MetricNameTemplate} instances each describing one metric; may not be null
+     * @return the string containing the HTML table; never null
+     */
+    public static String toHtmlTable(String domain, Iterable&lt;MetricNameTemplate&gt; allMetrics) {
+<span class="nc" id="L272">        Map&lt;String, Map&lt;String, String&gt;&gt; beansAndAttributes = new TreeMap&lt;&gt;();</span>
+    
+<span class="nc" id="L274">        try (Metrics metrics = new Metrics()) {</span>
+<span class="nc bnc" id="L275" title="All 2 branches missed.">            for (MetricNameTemplate template : allMetrics) {</span>
+<span class="nc" id="L276">                Map&lt;String, String&gt; tags = new LinkedHashMap&lt;&gt;();</span>
+<span class="nc bnc" id="L277" title="All 2 branches missed.">                for (String s : template.tags()) {</span>
+<span class="nc" id="L278">                    tags.put(s, &quot;{&quot; + s + &quot;}&quot;);</span>
+<span class="nc" id="L279">                }</span>
+    
+<span class="nc" id="L281">                MetricName metricName = metrics.metricName(template.name(), template.group(), template.description(), tags);</span>
+<span class="nc" id="L282">                String mBeanName = JmxReporter.getMBeanName(domain, metricName);</span>
+<span class="nc bnc" id="L283" title="All 2 branches missed.">                if (!beansAndAttributes.containsKey(mBeanName)) {</span>
+<span class="nc" id="L284">                    beansAndAttributes.put(mBeanName, new TreeMap&lt;&gt;());</span>
+                }
+<span class="nc" id="L286">                Map&lt;String, String&gt; attrAndDesc = beansAndAttributes.get(mBeanName);</span>
+<span class="nc bnc" id="L287" title="All 2 branches missed.">                if (!attrAndDesc.containsKey(template.name())) {</span>
+<span class="nc" id="L288">                    attrAndDesc.put(template.name(), template.description());</span>
+                } else {
+<span class="nc" id="L290">                    throw new IllegalArgumentException(&quot;mBean '&quot; + mBeanName + &quot;' attribute '&quot; + template.name() + &quot;' is defined twice.&quot;);</span>
+                }
+<span class="nc" id="L292">            }</span>
+        }
+        
+<span class="nc" id="L295">        StringBuilder b = new StringBuilder();</span>
+<span class="nc" id="L296">        b.append(&quot;&lt;table class=\&quot;data-table\&quot;&gt;&lt;tbody&gt;\n&quot;);</span>
+    
+<span class="nc bnc" id="L298" title="All 2 branches missed.">        for (Entry&lt;String, Map&lt;String, String&gt;&gt; e : beansAndAttributes.entrySet()) {</span>
+<span class="nc" id="L299">            b.append(&quot;&lt;tr&gt;\n&quot;);</span>
+<span class="nc" id="L300">            b.append(&quot;&lt;td colspan=3 class=\&quot;mbeanName\&quot; style=\&quot;background-color:#ccc; font-weight: bold;\&quot;&gt;&quot;);</span>
+<span class="nc" id="L301">            b.append(e.getKey());</span>
+<span class="nc" id="L302">            b.append(&quot;&lt;/td&gt;&quot;);</span>
+<span class="nc" id="L303">            b.append(&quot;&lt;/tr&gt;\n&quot;);</span>
+            
+<span class="nc" id="L305">            b.append(&quot;&lt;tr&gt;\n&quot;);</span>
+<span class="nc" id="L306">            b.append(&quot;&lt;th style=\&quot;width: 90px\&quot;&gt;&lt;/th&gt;\n&quot;);</span>
+<span class="nc" id="L307">            b.append(&quot;&lt;th&gt;Attribute name&lt;/th&gt;\n&quot;);</span>
+<span class="nc" id="L308">            b.append(&quot;&lt;th&gt;Description&lt;/th&gt;\n&quot;);</span>
+<span class="nc" id="L309">            b.append(&quot;&lt;/tr&gt;\n&quot;);</span>
+            
+<span class="nc bnc" id="L311" title="All 2 branches missed.">            for (Entry&lt;String, String&gt; e2 : e.getValue().entrySet()) {</span>
+<span class="nc" id="L312">                b.append(&quot;&lt;tr&gt;\n&quot;);</span>
+<span class="nc" id="L313">                b.append(&quot;&lt;td&gt;&lt;/td&gt;&quot;);</span>
+<span class="nc" id="L314">                b.append(&quot;&lt;td&gt;&quot;);</span>
+<span class="nc" id="L315">                b.append(e2.getKey());</span>
+<span class="nc" id="L316">                b.append(&quot;&lt;/td&gt;&quot;);</span>
+<span class="nc" id="L317">                b.append(&quot;&lt;td&gt;&quot;);</span>
+<span class="nc" id="L318">                b.append(e2.getValue());</span>
+<span class="nc" id="L319">                b.append(&quot;&lt;/td&gt;&quot;);</span>
+<span class="nc" id="L320">                b.append(&quot;&lt;/tr&gt;\n&quot;);</span>
+<span class="nc" id="L321">            }</span>
+    
+<span class="nc" id="L323">        }</span>
+<span class="nc" id="L324">        b.append(&quot;&lt;/tbody&gt;&lt;/table&gt;&quot;);</span>
+    
+<span class="nc" id="L326">        return b.toString();</span>
+    
+    }
+
+    public MetricConfig config() {
+<span class="fc" id="L331">        return config;</span>
+    }
+
+    /**
+     * Get the sensor with the given name if it exists
+     * @param name The name of the sensor
+     * @return Return the sensor or null if no such sensor exists
+     */
+    public Sensor getSensor(String name) {
+<span class="fc" id="L340">        return this.sensors.get(Objects.requireNonNull(name));</span>
+    }
+
+    /**
+     * Get or create a sensor with the given unique name and no parent sensors. This uses
+     * a default recording level of INFO.
+     * @param name The sensor name
+     * @return The sensor
+     */
+    public Sensor sensor(String name) {
+<span class="fc" id="L350">        return this.sensor(name, Sensor.RecordingLevel.INFO);</span>
+    }
+
+    /**
+     * Get or create a sensor with the given unique name and no parent sensors and with a given
+     * recording level.
+     * @param name The sensor name.
+     * @param recordingLevel The recording level.
+     * @return The sensor
+     */
+    public Sensor sensor(String name, Sensor.RecordingLevel recordingLevel) {
+<span class="fc" id="L361">        return sensor(name, null, recordingLevel, (Sensor[]) null);</span>
+    }
+
+
+    /**
+     * Get or create a sensor with the given unique name and zero or more parent sensors. All parent sensors will
+     * receive every value recorded with this sensor. This uses a default recording level of INFO.
+     * @param name The name of the sensor
+     * @param parents The parent sensors
+     * @return The sensor that is created
+     */
+    public Sensor sensor(String name, Sensor... parents) {
+<span class="fc" id="L373">        return this.sensor(name, Sensor.RecordingLevel.INFO, parents);</span>
+    }
+
+    /**
+     * Get or create a sensor with the given unique name and zero or more parent sensors. All parent sensors will
+     * receive every value recorded with this sensor.
+     * @param name The name of the sensor.
+     * @param parents The parent sensors.
+     * @param recordingLevel The recording level.
+     * @return The sensor that is created
+     */
+    public Sensor sensor(String name, Sensor.RecordingLevel recordingLevel, Sensor... parents) {
+<span class="fc" id="L385">        return sensor(name, null, recordingLevel, parents);</span>
+    }
+
+    /**
+     * Get or create a sensor with the given unique name and zero or more parent sensors. All parent sensors will
+     * receive every value recorded with this sensor. This uses a default recording level of INFO.
+     * @param name The name of the sensor
+     * @param config A default configuration to use for this sensor for metrics that don't have their own config
+     * @param parents The parent sensors
+     * @return The sensor that is created
+     */
+    public synchronized Sensor sensor(String name, MetricConfig config, Sensor... parents) {
+<span class="fc" id="L397">        return this.sensor(name, config, Sensor.RecordingLevel.INFO, parents);</span>
+    }
+
+
+    /**
+     * Get or create a sensor with the given unique name and zero or more parent sensors. All parent sensors will
+     * receive every value recorded with this sensor.
+     * @param name The name of the sensor
+     * @param config A default configuration to use for this sensor for metrics that don't have their own config
+     * @param recordingLevel The recording level.
+     * @param parents The parent sensors
+     * @return The sensor that is created
+     */
+    public synchronized Sensor sensor(String name, MetricConfig config, Sensor.RecordingLevel recordingLevel, Sensor... parents) {
+<span class="fc" id="L411">        return sensor(name, config, Long.MAX_VALUE, recordingLevel, parents);</span>
+    }
+
+    /**
+     * Get or create a sensor with the given unique name and zero or more parent sensors. All parent sensors will
+     * receive every value recorded with this sensor.
+     * @param name The name of the sensor
+     * @param config A default configuration to use for this sensor for metrics that don't have their own config
+     * @param inactiveSensorExpirationTimeSeconds If no value if recorded on the Sensor for this duration of time,
+     *                                        it is eligible for removal
+     * @param parents The parent sensors
+     * @param recordingLevel The recording level.
+     * @return The sensor that is created
+     */
+    public synchronized Sensor sensor(String name, MetricConfig config, long inactiveSensorExpirationTimeSeconds, Sensor.RecordingLevel recordingLevel, Sensor... parents) {
+<span class="fc" id="L426">        Sensor s = getSensor(name);</span>
+<span class="fc bfc" id="L427" title="All 2 branches covered.">        if (s == null) {</span>
+<span class="fc bfc" id="L428" title="All 2 branches covered.">            s = new Sensor(this, name, parents, config == null ? this.config : config, time, inactiveSensorExpirationTimeSeconds, recordingLevel);</span>
+<span class="fc" id="L429">            this.sensors.put(name, s);</span>
+<span class="fc bfc" id="L430" title="All 2 branches covered.">            if (parents != null) {</span>
+<span class="fc bfc" id="L431" title="All 2 branches covered.">                for (Sensor parent : parents) {</span>
+<span class="fc" id="L432">                    List&lt;Sensor&gt; children = childrenSensors.computeIfAbsent(parent, k -&gt; new ArrayList&lt;&gt;());</span>
+<span class="fc" id="L433">                    children.add(s);</span>
+                }
+            }
+<span class="fc" id="L436">            log.trace(&quot;Added sensor with name {}&quot;, name);</span>
+        }
+<span class="fc" id="L438">        return s;</span>
+    }
+
+    /**
+     * Get or create a sensor with the given unique name and zero or more parent sensors. All parent sensors will
+     * receive every value recorded with this sensor. This uses a default recording level of INFO.
+     * @param name The name of the sensor
+     * @param config A default configuration to use for this sensor for metrics that don't have their own config
+     * @param inactiveSensorExpirationTimeSeconds If no value if recorded on the Sensor for this duration of time,
+     *                                        it is eligible for removal
+     * @param parents The parent sensors
+     * @return The sensor that is created
+     */
+    public synchronized Sensor sensor(String name, MetricConfig config, long inactiveSensorExpirationTimeSeconds, Sensor... parents) {
+<span class="fc" id="L452">        return this.sensor(name, config, inactiveSensorExpirationTimeSeconds, Sensor.RecordingLevel.INFO, parents);</span>
+    }
+
+    /**
+     * Remove a sensor (if it exists), associated metrics and its children.
+     *
+     * @param name The name of the sensor to be removed
+     */
+    public void removeSensor(String name) {
+<span class="fc" id="L461">        Sensor sensor = sensors.get(name);</span>
+<span class="fc bfc" id="L462" title="All 2 branches covered.">        if (sensor != null) {</span>
+<span class="fc" id="L463">            List&lt;Sensor&gt; childSensors = null;</span>
+<span class="fc" id="L464">            synchronized (sensor) {</span>
+<span class="fc" id="L465">                synchronized (this) {</span>
+<span class="pc bpc" id="L466" title="1 of 2 branches missed.">                    if (sensors.remove(name, sensor)) {</span>
+<span class="fc bfc" id="L467" title="All 2 branches covered.">                        for (KafkaMetric metric : sensor.metrics())</span>
+<span class="fc" id="L468">                            removeMetric(metric.metricName());</span>
+<span class="fc" id="L469">                        log.trace(&quot;Removed sensor with name {}&quot;, name);</span>
+<span class="fc" id="L470">                        childSensors = childrenSensors.remove(sensor);</span>
+<span class="fc bfc" id="L471" title="All 2 branches covered.">                        for (final Sensor parent : sensor.parents()) {</span>
+<span class="fc" id="L472">                            childrenSensors.getOrDefault(parent, emptyList()).remove(sensor);</span>
+<span class="fc" id="L473">                        }</span>
+                    }
+<span class="fc" id="L475">                }</span>
+<span class="fc" id="L476">            }</span>
+<span class="fc bfc" id="L477" title="All 2 branches covered.">            if (childSensors != null) {</span>
+<span class="fc bfc" id="L478" title="All 2 branches covered.">                for (Sensor childSensor : childSensors)</span>
+<span class="fc" id="L479">                    removeSensor(childSensor.name());</span>
+            }
+        }
+<span class="fc" id="L482">    }</span>
+
+    /**
+     * Add a metric to monitor an object that implements measurable. This metric won't be associated with any sensor.
+     * This is a way to expose existing values as metrics.
+     *
+     * This method is kept for binary compatibility purposes, it has the same behaviour as
+     * {@link #addMetric(MetricName, MetricValueProvider)}.
+     *
+     * @param metricName The name of the metric
+     * @param measurable The measurable that will be measured by this metric
+     */
+    public void addMetric(MetricName metricName, Measurable measurable) {
+<span class="fc" id="L495">        addMetric(metricName, null, measurable);</span>
+<span class="fc" id="L496">    }</span>
+
+    /**
+     * Add a metric to monitor an object that implements Measurable. This metric won't be associated with any sensor.
+     * This is a way to expose existing values as metrics.
+     *
+     * This method is kept for binary compatibility purposes, it has the same behaviour as
+     * {@link #addMetric(MetricName, MetricConfig, MetricValueProvider)}.
+     *
+     * @param metricName The name of the metric
+     * @param config The configuration to use when measuring this measurable
+     * @param measurable The measurable that will be measured by this metric
+     */
+    public void addMetric(MetricName metricName, MetricConfig config, Measurable measurable) {
+<span class="fc" id="L510">        addMetric(metricName, config, (MetricValueProvider&lt;?&gt;) measurable);</span>
+<span class="fc" id="L511">    }</span>
+
+    /**
+     * Add a metric to monitor an object that implements MetricValueProvider. This metric won't be associated with any
+     * sensor. This is a way to expose existing values as metrics. User is expected to add any additional
+     * synchronization to update and access metric values, if required.
+     *
+     * @param metricName The name of the metric
+     * @param metricValueProvider The metric value provider associated with this metric
+     */
+    public void addMetric(MetricName metricName, MetricConfig config, MetricValueProvider&lt;?&gt; metricValueProvider) {
+<span class="fc" id="L522">        KafkaMetric m = new KafkaMetric(new Object(),</span>
+<span class="fc" id="L523">                                        Objects.requireNonNull(metricName),</span>
+<span class="fc" id="L524">                                        Objects.requireNonNull(metricValueProvider),</span>
+<span class="pc bpc" id="L525" title="1 of 2 branches missed.">                                        config == null ? this.config : config,</span>
+                                        time);
+<span class="fc" id="L527">        registerMetric(m);</span>
+<span class="fc" id="L528">    }</span>
+
+    /**
+     * Add a metric to monitor an object that implements MetricValueProvider. This metric won't be associated with any
+     * sensor. This is a way to expose existing values as metrics. User is expected to add any additional
+     * synchronization to update and access metric values, if required.
+     *
+     * @param metricName The name of the metric
+     * @param metricValueProvider The metric value provider associated with this metric
+     */
+    public void addMetric(MetricName metricName, MetricValueProvider&lt;?&gt; metricValueProvider) {
+<span class="fc" id="L539">        addMetric(metricName, null, metricValueProvider);</span>
+<span class="fc" id="L540">    }</span>
+
+    /**
+     * Remove a metric if it exists and return it. Return null otherwise. If a metric is removed, `metricRemoval`
+     * will be invoked for each reporter.
+     *
+     * @param metricName The name of the metric
+     * @return the removed `KafkaMetric` or null if no such metric exists
+     */
+    public synchronized KafkaMetric removeMetric(MetricName metricName) {
+<span class="fc" id="L550">        KafkaMetric metric = this.metrics.remove(metricName);</span>
+<span class="fc bfc" id="L551" title="All 2 branches covered.">        if (metric != null) {</span>
+<span class="fc bfc" id="L552" title="All 2 branches covered.">            for (MetricsReporter reporter : reporters) {</span>
+                try {
+<span class="fc" id="L554">                    reporter.metricRemoval(metric);</span>
+<span class="nc" id="L555">                } catch (Exception e) {</span>
+<span class="nc" id="L556">                    log.error(&quot;Error when removing metric &quot; + metricName + &quot; from &quot; + reporter.getClass().getName(), e);</span>
+<span class="fc" id="L557">                }</span>
+<span class="fc" id="L558">            }</span>
+<span class="fc" id="L559">            log.trace(&quot;Removed metric named {}&quot;, metricName);</span>
+        }
+<span class="fc" id="L561">        return metric;</span>
+    }
+
+    /**
+     * Add a MetricReporter
+     */
+    public synchronized void addReporter(MetricsReporter reporter) {
+<span class="fc" id="L568">        Objects.requireNonNull(reporter).init(new ArrayList&lt;&gt;(metrics.values()));</span>
+<span class="fc" id="L569">        this.reporters.add(reporter);</span>
+<span class="fc" id="L570">    }</span>
+
+    /**
+     * Remove a MetricReporter
+     */
+    public synchronized void removeReporter(MetricsReporter reporter) {
+<span class="nc bnc" id="L576" title="All 2 branches missed.">        if (this.reporters.remove(reporter)) {</span>
+<span class="nc" id="L577">            reporter.close();</span>
+        }
+<span class="nc" id="L579">    }</span>
+
+    synchronized void registerMetric(KafkaMetric metric) {
+<span class="fc" id="L582">        MetricName metricName = metric.metricName();</span>
+
+<span class="fc bfc" id="L584" title="All 2 branches covered.">        if (this.metrics.containsKey(metricName)) {</span>
+<span class="fc bfc" id="L585" title="All 2 branches covered.">            if (replaceOnDuplicate) {</span>
+<span class="fc" id="L586">                log.error(&quot;The metric &quot; + metricName + &quot; is being replaced since it had already been registered. Please file a bug report.&quot;);</span>
+<span class="fc" id="L587">                removeMetric(metricName);</span>
+            } else {
+<span class="fc" id="L589">                throw new IllegalArgumentException(&quot;A metric named '&quot; + metricName + &quot;' already exists, can't register another one.&quot;);</span>
+            }
+        }
+
+<span class="fc" id="L593">        this.metrics.put(metricName, metric);</span>
+<span class="fc bfc" id="L594" title="All 2 branches covered.">        for (MetricsReporter reporter : reporters) {</span>
+            try {
+<span class="fc" id="L596">                reporter.metricChange(metric);</span>
+<span class="nc" id="L597">            } catch (Exception e) {</span>
+<span class="nc" id="L598">                log.error(&quot;Error when registering metric on &quot; + reporter.getClass().getName(), e);</span>
+<span class="fc" id="L599">            }</span>
+<span class="fc" id="L600">        }</span>
+<span class="fc" id="L601">        log.trace(&quot;Registered metric named {}&quot;, metricName);</span>
+<span class="fc" id="L602">    }</span>
+
+    /**
+     * Get all the metrics currently maintained indexed by metricName
+     */
+    public Map&lt;MetricName, KafkaMetric&gt; metrics() {
+<span class="fc" id="L608">        return this.metrics;</span>
+    }
+
+    public List&lt;MetricsReporter&gt; reporters() {
+<span class="fc" id="L612">        return this.reporters;</span>
+    }
+
+    public KafkaMetric metric(MetricName metricName) {
+<span class="fc" id="L616">        return this.metrics.get(metricName);</span>
+    }
+
+    /**
+     * This iterates over every Sensor and triggers a removeSensor if it has expired
+     * Package private for testing
+     */
+<span class="fc" id="L623">    class ExpireSensorTask implements Runnable {</span>
+        @Override
+        public void run() {
+<span class="fc bfc" id="L626" title="All 2 branches covered.">            for (Map.Entry&lt;String, Sensor&gt; sensorEntry : sensors.entrySet()) {</span>
+                // removeSensor also locks the sensor object. This is fine because synchronized is reentrant
+                // There is however a minor race condition here. Assume we have a parent sensor P and child sensor C.
+                // Calling record on C would cause a record on P as well.
+                // So expiration time for P == expiration time for C. If the record on P happens via C just after P is removed,
+                // that will cause C to also get removed.
+                // Since the expiration time is typically high it is not expected to be a significant concern
+                // and thus not necessary to optimize
+<span class="fc" id="L634">                synchronized (sensorEntry.getValue()) {</span>
+<span class="fc bfc" id="L635" title="All 2 branches covered.">                    if (sensorEntry.getValue().hasExpired()) {</span>
+<span class="fc" id="L636">                        log.debug(&quot;Removing expired sensor {}&quot;, sensorEntry.getKey());</span>
+<span class="fc" id="L637">                        removeSensor(sensorEntry.getKey());</span>
+                    }
+<span class="fc" id="L639">                }</span>
+<span class="fc" id="L640">            }</span>
+<span class="fc" id="L641">        }</span>
+    }
+
+    /* For testing use only. */
+    Map&lt;Sensor, List&lt;Sensor&gt;&gt; childrenSensors() {
+<span class="fc" id="L646">        return Collections.unmodifiableMap(childrenSensors);</span>
+    }
+
+    public MetricName metricInstance(MetricNameTemplate template, String... keyValue) {
+<span class="fc" id="L650">        return metricInstance(template, MetricsUtils.getTags(keyValue));</span>
+    }
+
+    public MetricName metricInstance(MetricNameTemplate template, Map&lt;String, String&gt; tags) {
+        // check to make sure that the runtime defined tags contain all the template tags.
+<span class="fc" id="L655">        Set&lt;String&gt; runtimeTagKeys = new HashSet&lt;&gt;(tags.keySet());</span>
+<span class="fc" id="L656">        runtimeTagKeys.addAll(config().tags().keySet());</span>
+        
+<span class="fc" id="L658">        Set&lt;String&gt; templateTagKeys = template.tags();</span>
+        
+<span class="fc bfc" id="L660" title="All 2 branches covered.">        if (!runtimeTagKeys.equals(templateTagKeys)) {</span>
+<span class="fc" id="L661">            throw new IllegalArgumentException(&quot;For '&quot; + template.name() + &quot;', runtime-defined metric tags do not match the tags in the template. &quot;</span>
+<span class="fc" id="L662">                    + &quot;Runtime = &quot; + runtimeTagKeys.toString() + &quot; Template = &quot; + templateTagKeys.toString());</span>
+        }
+                
+<span class="fc" id="L665">        return this.metricName(template.name(), template.group(), template.description(), tags);</span>
+    }
+
+    public void setReplaceOnDuplicateMetric(boolean value) {
+<span class="fc" id="L669">        replaceOnDuplicate = value;</span>
+<span class="fc" id="L670">    }</span>
+
+    /**
+     * Close this metrics repository.
+     */
+    @Override
+    public void close() {
+<span class="fc bfc" id="L677" title="All 2 branches covered.">        if (this.metricsScheduler != null) {</span>
+<span class="fc" id="L678">            this.metricsScheduler.shutdown();</span>
+            try {
+<span class="fc" id="L680">                this.metricsScheduler.awaitTermination(30, TimeUnit.SECONDS);</span>
+<span class="nc" id="L681">            } catch (InterruptedException ex) {</span>
+                // ignore and continue shutdown
+<span class="nc" id="L683">                Thread.currentThread().interrupt();</span>
+<span class="fc" id="L684">            }</span>
+        }
+<span class="fc" id="L686">        log.info(&quot;Metrics scheduler closed&quot;);</span>
+
+<span class="fc bfc" id="L688" title="All 2 branches covered.">        for (MetricsReporter reporter : reporters) {</span>
+            try {
+<span class="fc" id="L690">                log.info(&quot;Closing reporter {}&quot;, reporter.getClass().getName());</span>
+<span class="fc" id="L691">                reporter.close();</span>
+<span class="nc" id="L692">            } catch (Exception e) {</span>
+<span class="nc" id="L693">                log.error(&quot;Error when closing &quot; + reporter.getClass().getName(), e);</span>
+<span class="fc" id="L694">            }</span>
+<span class="fc" id="L695">        }</span>
+<span class="fc" id="L696">        log.info(&quot;Metrics reporters closed&quot;);</span>
+<span class="fc" id="L697">    }</span>
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

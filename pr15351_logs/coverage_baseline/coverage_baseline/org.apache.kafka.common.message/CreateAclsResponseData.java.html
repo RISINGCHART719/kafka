@@ -1,0 +1,504 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>CreateAclsResponseData.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common.message</a> &gt; <span class="el_source">CreateAclsResponseData.java</span></div><h1>CreateAclsResponseData.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+// THIS CODE IS AUTOMATICALLY GENERATED.  DO NOT EDIT.
+
+package org.apache.kafka.common.message;
+
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+import org.apache.kafka.common.errors.UnsupportedVersionException;
+import org.apache.kafka.common.protocol.ApiMessage;
+import org.apache.kafka.common.protocol.Message;
+import org.apache.kafka.common.protocol.MessageSizeAccumulator;
+import org.apache.kafka.common.protocol.MessageUtil;
+import org.apache.kafka.common.protocol.ObjectSerializationCache;
+import org.apache.kafka.common.protocol.Readable;
+import org.apache.kafka.common.protocol.Writable;
+import org.apache.kafka.common.protocol.types.ArrayOf;
+import org.apache.kafka.common.protocol.types.CompactArrayOf;
+import org.apache.kafka.common.protocol.types.Field;
+import org.apache.kafka.common.protocol.types.RawTaggedField;
+import org.apache.kafka.common.protocol.types.RawTaggedFieldWriter;
+import org.apache.kafka.common.protocol.types.Schema;
+import org.apache.kafka.common.protocol.types.Type;
+import org.apache.kafka.common.utils.ByteUtils;
+
+import static org.apache.kafka.common.protocol.types.Field.TaggedFieldsSection;
+
+
+public class CreateAclsResponseData implements ApiMessage {
+    int throttleTimeMs;
+    List&lt;AclCreationResult&gt; results;
+    private List&lt;RawTaggedField&gt; _unknownTaggedFields;
+    
+<span class="fc" id="L50">    public static final Schema SCHEMA_0 =</span>
+        new Schema(
+            new Field(&quot;throttle_time_ms&quot;, Type.INT32, &quot;The duration in milliseconds for which the request was throttled due to a quota violation, or zero if the request did not violate any quota.&quot;),
+            new Field(&quot;results&quot;, new ArrayOf(AclCreationResult.SCHEMA_0), &quot;The results for each ACL creation.&quot;)
+        );
+    
+<span class="fc" id="L56">    public static final Schema SCHEMA_1 = SCHEMA_0;</span>
+    
+<span class="fc" id="L58">    public static final Schema SCHEMA_2 =</span>
+        new Schema(
+            new Field(&quot;throttle_time_ms&quot;, Type.INT32, &quot;The duration in milliseconds for which the request was throttled due to a quota violation, or zero if the request did not violate any quota.&quot;),
+            new Field(&quot;results&quot;, new CompactArrayOf(AclCreationResult.SCHEMA_2), &quot;The results for each ACL creation.&quot;),
+<span class="fc" id="L62">            TaggedFieldsSection.of(</span>
+            )
+        );
+    
+<span class="fc" id="L66">    public static final Schema[] SCHEMAS = new Schema[] {</span>
+        SCHEMA_0,
+        SCHEMA_1,
+        SCHEMA_2
+    };
+    
+    public static final short LOWEST_SUPPORTED_VERSION = 0;
+    public static final short HIGHEST_SUPPORTED_VERSION = 2;
+    
+<span class="fc" id="L75">    public CreateAclsResponseData(Readable _readable, short _version) {</span>
+<span class="fc" id="L76">        read(_readable, _version);</span>
+<span class="fc" id="L77">    }</span>
+    
+<span class="fc" id="L79">    public CreateAclsResponseData() {</span>
+<span class="fc" id="L80">        this.throttleTimeMs = 0;</span>
+<span class="fc" id="L81">        this.results = new ArrayList&lt;AclCreationResult&gt;(0);</span>
+<span class="fc" id="L82">    }</span>
+    
+    @Override
+    public short apiKey() {
+<span class="nc" id="L86">        return 30;</span>
+    }
+    
+    @Override
+    public short lowestSupportedVersion() {
+<span class="nc" id="L91">        return 0;</span>
+    }
+    
+    @Override
+    public short highestSupportedVersion() {
+<span class="fc" id="L96">        return 2;</span>
+    }
+    
+    @Override
+    public void read(Readable _readable, short _version) {
+<span class="fc" id="L101">        this.throttleTimeMs = _readable.readInt();</span>
+        {
+<span class="pc bpc" id="L103" title="1 of 2 branches missed.">            if (_version &gt;= 2) {</span>
+                int arrayLength;
+<span class="fc" id="L105">                arrayLength = _readable.readUnsignedVarint() - 1;</span>
+<span class="pc bpc" id="L106" title="1 of 2 branches missed.">                if (arrayLength &lt; 0) {</span>
+<span class="nc" id="L107">                    throw new RuntimeException(&quot;non-nullable field results was serialized as null&quot;);</span>
+                } else {
+<span class="fc" id="L109">                    ArrayList&lt;AclCreationResult&gt; newCollection = new ArrayList&lt;&gt;(arrayLength);</span>
+<span class="fc bfc" id="L110" title="All 2 branches covered.">                    for (int i = 0; i &lt; arrayLength; i++) {</span>
+<span class="fc" id="L111">                        newCollection.add(new AclCreationResult(_readable, _version));</span>
+                    }
+<span class="fc" id="L113">                    this.results = newCollection;</span>
+                }
+<span class="fc" id="L115">            } else {</span>
+                int arrayLength;
+<span class="nc" id="L117">                arrayLength = _readable.readInt();</span>
+<span class="nc bnc" id="L118" title="All 2 branches missed.">                if (arrayLength &lt; 0) {</span>
+<span class="nc" id="L119">                    throw new RuntimeException(&quot;non-nullable field results was serialized as null&quot;);</span>
+                } else {
+<span class="nc" id="L121">                    ArrayList&lt;AclCreationResult&gt; newCollection = new ArrayList&lt;&gt;(arrayLength);</span>
+<span class="nc bnc" id="L122" title="All 2 branches missed.">                    for (int i = 0; i &lt; arrayLength; i++) {</span>
+<span class="nc" id="L123">                        newCollection.add(new AclCreationResult(_readable, _version));</span>
+                    }
+<span class="nc" id="L125">                    this.results = newCollection;</span>
+                }
+            }
+        }
+<span class="fc" id="L129">        this._unknownTaggedFields = null;</span>
+<span class="pc bpc" id="L130" title="1 of 2 branches missed.">        if (_version &gt;= 2) {</span>
+<span class="fc" id="L131">            int _numTaggedFields = _readable.readUnsignedVarint();</span>
+<span class="pc bpc" id="L132" title="1 of 2 branches missed.">            for (int _i = 0; _i &lt; _numTaggedFields; _i++) {</span>
+<span class="nc" id="L133">                int _tag = _readable.readUnsignedVarint();</span>
+<span class="nc" id="L134">                int _size = _readable.readUnsignedVarint();</span>
+<span class="nc" id="L135">                switch (_tag) {</span>
+                    default:
+<span class="nc" id="L137">                        this._unknownTaggedFields = _readable.readUnknownTaggedField(this._unknownTaggedFields, _tag, _size);</span>
+                        break;
+                }
+            }
+        }
+<span class="fc" id="L142">    }</span>
+    
+    @Override
+    public void write(Writable _writable, ObjectSerializationCache _cache, short _version) {
+<span class="fc" id="L146">        doWrite(_writable, _cache, _version);</span>
+<span class="fc" id="L147">    }</span>
+    
+    public void doWrite(Writable _writable, ObjectSerializationCache _cache, short _version) {
+<span class="fc" id="L150">        int _numTaggedFields = 0;</span>
+<span class="fc" id="L151">        _writable.writeInt(throttleTimeMs);</span>
+<span class="pc bpc" id="L152" title="1 of 2 branches missed.">        if (_version &gt;= 2) {</span>
+<span class="fc" id="L153">            _writable.writeUnsignedVarint(results.size() + 1);</span>
+<span class="fc bfc" id="L154" title="All 2 branches covered.">            for (AclCreationResult resultsElement : results) {</span>
+<span class="fc" id="L155">                resultsElement.write(_writable, _cache, _version);</span>
+<span class="fc" id="L156">            }</span>
+        } else {
+<span class="nc" id="L158">            _writable.writeInt(results.size());</span>
+<span class="nc bnc" id="L159" title="All 2 branches missed.">            for (AclCreationResult resultsElement : results) {</span>
+<span class="nc" id="L160">                resultsElement.write(_writable, _cache, _version);</span>
+<span class="nc" id="L161">            }</span>
+        }
+<span class="fc" id="L163">        RawTaggedFieldWriter _rawWriter = RawTaggedFieldWriter.forFields(_unknownTaggedFields);</span>
+<span class="fc" id="L164">        _numTaggedFields += _rawWriter.numFields();</span>
+<span class="pc bpc" id="L165" title="1 of 2 branches missed.">        if (_version &gt;= 2) {</span>
+<span class="fc" id="L166">            _writable.writeUnsignedVarint(_numTaggedFields);</span>
+<span class="fc" id="L167">            _rawWriter.writeRawTags(_writable, Integer.MAX_VALUE);</span>
+        } else {
+<span class="nc bnc" id="L169" title="All 2 branches missed.">            if (_numTaggedFields &gt; 0) {</span>
+<span class="nc" id="L170">                throw new UnsupportedVersionException(&quot;Tagged fields were set, but version &quot; + _version + &quot; of this message does not support them.&quot;);</span>
+            }
+        }
+<span class="fc" id="L173">    }</span>
+    
+    @Override
+    public void addSize(MessageSizeAccumulator _size, ObjectSerializationCache _cache, short _version) {
+<span class="fc" id="L177">        int _numTaggedFields = 0;</span>
+<span class="fc" id="L178">        _size.addBytes(4);</span>
+        {
+<span class="pc bpc" id="L180" title="1 of 2 branches missed.">            if (_version &gt;= 2) {</span>
+<span class="fc" id="L181">                _size.addBytes(ByteUtils.sizeOfUnsignedVarint(results.size() + 1));</span>
+            } else {
+<span class="nc" id="L183">                _size.addBytes(4);</span>
+            }
+<span class="fc bfc" id="L185" title="All 2 branches covered.">            for (AclCreationResult resultsElement : results) {</span>
+<span class="fc" id="L186">                resultsElement.addSize(_size, _cache, _version);</span>
+<span class="fc" id="L187">            }</span>
+        }
+<span class="pc bpc" id="L189" title="1 of 2 branches missed.">        if (_unknownTaggedFields != null) {</span>
+<span class="nc" id="L190">            _numTaggedFields += _unknownTaggedFields.size();</span>
+<span class="nc bnc" id="L191" title="All 2 branches missed.">            for (RawTaggedField _field : _unknownTaggedFields) {</span>
+<span class="nc" id="L192">                _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_field.tag()));</span>
+<span class="nc" id="L193">                _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_field.size()));</span>
+<span class="nc" id="L194">                _size.addBytes(_field.size());</span>
+<span class="nc" id="L195">            }</span>
+        }
+<span class="pc bpc" id="L197" title="1 of 2 branches missed.">        if (_version &gt;= 2) {</span>
+<span class="fc" id="L198">            _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_numTaggedFields));</span>
+        } else {
+<span class="nc bnc" id="L200" title="All 2 branches missed.">            if (_numTaggedFields &gt; 0) {</span>
+<span class="nc" id="L201">                throw new UnsupportedVersionException(&quot;Tagged fields were set, but version &quot; + _version + &quot; of this message does not support them.&quot;);</span>
+            }
+        }
+<span class="fc" id="L204">    }</span>
+    
+    @Override
+    public boolean equals(Object obj) {
+<span class="nc bnc" id="L208" title="All 2 branches missed.">        if (!(obj instanceof CreateAclsResponseData)) return false;</span>
+<span class="nc" id="L209">        CreateAclsResponseData other = (CreateAclsResponseData) obj;</span>
+<span class="nc bnc" id="L210" title="All 2 branches missed.">        if (throttleTimeMs != other.throttleTimeMs) return false;</span>
+<span class="nc bnc" id="L211" title="All 2 branches missed.">        if (this.results == null) {</span>
+<span class="nc bnc" id="L212" title="All 2 branches missed.">            if (other.results != null) return false;</span>
+        } else {
+<span class="nc bnc" id="L214" title="All 2 branches missed.">            if (!this.results.equals(other.results)) return false;</span>
+        }
+<span class="nc" id="L216">        return MessageUtil.compareRawTaggedFields(_unknownTaggedFields, other._unknownTaggedFields);</span>
+    }
+    
+    @Override
+    public int hashCode() {
+<span class="nc" id="L221">        int hashCode = 0;</span>
+<span class="nc" id="L222">        hashCode = 31 * hashCode + throttleTimeMs;</span>
+<span class="nc bnc" id="L223" title="All 2 branches missed.">        hashCode = 31 * hashCode + (results == null ? 0 : results.hashCode());</span>
+<span class="nc" id="L224">        return hashCode;</span>
+    }
+    
+    @Override
+    public CreateAclsResponseData duplicate() {
+<span class="nc" id="L229">        CreateAclsResponseData _duplicate = new CreateAclsResponseData();</span>
+<span class="nc" id="L230">        _duplicate.throttleTimeMs = throttleTimeMs;</span>
+<span class="nc" id="L231">        ArrayList&lt;AclCreationResult&gt; newResults = new ArrayList&lt;AclCreationResult&gt;(results.size());</span>
+<span class="nc bnc" id="L232" title="All 2 branches missed.">        for (AclCreationResult _element : results) {</span>
+<span class="nc" id="L233">            newResults.add(_element.duplicate());</span>
+<span class="nc" id="L234">        }</span>
+<span class="nc" id="L235">        _duplicate.results = newResults;</span>
+<span class="nc" id="L236">        return _duplicate;</span>
+    }
+    
+    @Override
+    public String toString() {
+<span class="fc" id="L241">        return &quot;CreateAclsResponseData(&quot;</span>
+            + &quot;throttleTimeMs=&quot; + throttleTimeMs
+<span class="fc" id="L243">            + &quot;, results=&quot; + MessageUtil.deepToString(results.iterator())</span>
+            + &quot;)&quot;;
+    }
+    
+    public int throttleTimeMs() {
+<span class="nc" id="L248">        return this.throttleTimeMs;</span>
+    }
+    
+    public List&lt;AclCreationResult&gt; results() {
+<span class="fc" id="L252">        return this.results;</span>
+    }
+    
+    @Override
+    public List&lt;RawTaggedField&gt; unknownTaggedFields() {
+<span class="nc bnc" id="L257" title="All 2 branches missed.">        if (_unknownTaggedFields == null) {</span>
+<span class="nc" id="L258">            _unknownTaggedFields = new ArrayList&lt;&gt;(0);</span>
+        }
+<span class="nc" id="L260">        return _unknownTaggedFields;</span>
+    }
+    
+    public CreateAclsResponseData setThrottleTimeMs(int v) {
+<span class="fc" id="L264">        this.throttleTimeMs = v;</span>
+<span class="fc" id="L265">        return this;</span>
+    }
+    
+    public CreateAclsResponseData setResults(List&lt;AclCreationResult&gt; v) {
+<span class="fc" id="L269">        this.results = v;</span>
+<span class="fc" id="L270">        return this;</span>
+    }
+    
+    public static class AclCreationResult implements Message {
+        short errorCode;
+        String errorMessage;
+        private List&lt;RawTaggedField&gt; _unknownTaggedFields;
+        
+<span class="fc" id="L278">        public static final Schema SCHEMA_0 =</span>
+            new Schema(
+                new Field(&quot;error_code&quot;, Type.INT16, &quot;The result error, or zero if there was no error.&quot;),
+                new Field(&quot;error_message&quot;, Type.NULLABLE_STRING, &quot;The result message, or null if there was no error.&quot;)
+            );
+        
+<span class="fc" id="L284">        public static final Schema SCHEMA_1 = SCHEMA_0;</span>
+        
+<span class="fc" id="L286">        public static final Schema SCHEMA_2 =</span>
+            new Schema(
+                new Field(&quot;error_code&quot;, Type.INT16, &quot;The result error, or zero if there was no error.&quot;),
+                new Field(&quot;error_message&quot;, Type.COMPACT_NULLABLE_STRING, &quot;The result message, or null if there was no error.&quot;),
+<span class="fc" id="L290">                TaggedFieldsSection.of(</span>
+                )
+            );
+        
+<span class="fc" id="L294">        public static final Schema[] SCHEMAS = new Schema[] {</span>
+            SCHEMA_0,
+            SCHEMA_1,
+            SCHEMA_2
+        };
+        
+        public static final short LOWEST_SUPPORTED_VERSION = 0;
+        public static final short HIGHEST_SUPPORTED_VERSION = 2;
+        
+<span class="fc" id="L303">        public AclCreationResult(Readable _readable, short _version) {</span>
+<span class="fc" id="L304">            read(_readable, _version);</span>
+<span class="fc" id="L305">        }</span>
+        
+<span class="fc" id="L307">        public AclCreationResult() {</span>
+<span class="fc" id="L308">            this.errorCode = (short) 0;</span>
+<span class="fc" id="L309">            this.errorMessage = &quot;&quot;;</span>
+<span class="fc" id="L310">        }</span>
+        
+        
+        @Override
+        public short lowestSupportedVersion() {
+<span class="nc" id="L315">            return 0;</span>
+        }
+        
+        @Override
+        public short highestSupportedVersion() {
+<span class="nc" id="L320">            return 2;</span>
+        }
+        
+        @Override
+        public void read(Readable _readable, short _version) {
+<span class="pc bpc" id="L325" title="1 of 2 branches missed.">            if (_version &gt; 2) {</span>
+<span class="nc" id="L326">                throw new UnsupportedVersionException(&quot;Can't read version &quot; + _version + &quot; of AclCreationResult&quot;);</span>
+            }
+<span class="fc" id="L328">            this.errorCode = _readable.readShort();</span>
+            {
+                int length;
+<span class="pc bpc" id="L331" title="1 of 2 branches missed.">                if (_version &gt;= 2) {</span>
+<span class="fc" id="L332">                    length = _readable.readUnsignedVarint() - 1;</span>
+                } else {
+<span class="nc" id="L334">                    length = _readable.readShort();</span>
+                }
+<span class="pc bpc" id="L336" title="1 of 2 branches missed.">                if (length &lt; 0) {</span>
+<span class="nc" id="L337">                    this.errorMessage = null;</span>
+<span class="pc bpc" id="L338" title="1 of 2 branches missed.">                } else if (length &gt; 0x7fff) {</span>
+<span class="nc" id="L339">                    throw new RuntimeException(&quot;string field errorMessage had invalid length &quot; + length);</span>
+                } else {
+<span class="fc" id="L341">                    this.errorMessage = _readable.readString(length);</span>
+                }
+            }
+<span class="fc" id="L344">            this._unknownTaggedFields = null;</span>
+<span class="pc bpc" id="L345" title="1 of 2 branches missed.">            if (_version &gt;= 2) {</span>
+<span class="fc" id="L346">                int _numTaggedFields = _readable.readUnsignedVarint();</span>
+<span class="pc bpc" id="L347" title="1 of 2 branches missed.">                for (int _i = 0; _i &lt; _numTaggedFields; _i++) {</span>
+<span class="nc" id="L348">                    int _tag = _readable.readUnsignedVarint();</span>
+<span class="nc" id="L349">                    int _size = _readable.readUnsignedVarint();</span>
+<span class="nc" id="L350">                    switch (_tag) {</span>
+                        default:
+<span class="nc" id="L352">                            this._unknownTaggedFields = _readable.readUnknownTaggedField(this._unknownTaggedFields, _tag, _size);</span>
+                            break;
+                    }
+                }
+            }
+<span class="fc" id="L357">        }</span>
+        
+        @Override
+        public void write(Writable _writable, ObjectSerializationCache _cache, short _version) {
+<span class="fc" id="L361">            doWrite(_writable, _cache, _version);</span>
+<span class="fc" id="L362">        }</span>
+        
+        public void doWrite(Writable _writable, ObjectSerializationCache _cache, short _version) {
+<span class="fc" id="L365">            int _numTaggedFields = 0;</span>
+<span class="fc" id="L366">            _writable.writeShort(errorCode);</span>
+<span class="pc bpc" id="L367" title="1 of 2 branches missed.">            if (errorMessage == null) {</span>
+<span class="nc bnc" id="L368" title="All 2 branches missed.">                if (_version &gt;= 2) {</span>
+<span class="nc" id="L369">                    _writable.writeUnsignedVarint(0);</span>
+                } else {
+<span class="nc" id="L371">                    _writable.writeShort((short) -1);</span>
+                }
+            } else {
+<span class="fc" id="L374">                byte[] _stringBytes = _cache.getSerializedValue(errorMessage);</span>
+<span class="pc bpc" id="L375" title="1 of 2 branches missed.">                if (_version &gt;= 2) {</span>
+<span class="fc" id="L376">                    _writable.writeUnsignedVarint(_stringBytes.length + 1);</span>
+                } else {
+<span class="nc" id="L378">                    _writable.writeShort((short) _stringBytes.length);</span>
+                }
+<span class="fc" id="L380">                _writable.writeByteArray(_stringBytes);</span>
+            }
+<span class="fc" id="L382">            RawTaggedFieldWriter _rawWriter = RawTaggedFieldWriter.forFields(_unknownTaggedFields);</span>
+<span class="fc" id="L383">            _numTaggedFields += _rawWriter.numFields();</span>
+<span class="pc bpc" id="L384" title="1 of 2 branches missed.">            if (_version &gt;= 2) {</span>
+<span class="fc" id="L385">                _writable.writeUnsignedVarint(_numTaggedFields);</span>
+<span class="fc" id="L386">                _rawWriter.writeRawTags(_writable, Integer.MAX_VALUE);</span>
+            } else {
+<span class="nc bnc" id="L388" title="All 2 branches missed.">                if (_numTaggedFields &gt; 0) {</span>
+<span class="nc" id="L389">                    throw new UnsupportedVersionException(&quot;Tagged fields were set, but version &quot; + _version + &quot; of this message does not support them.&quot;);</span>
+                }
+            }
+<span class="fc" id="L392">        }</span>
+        
+        @Override
+        public void addSize(MessageSizeAccumulator _size, ObjectSerializationCache _cache, short _version) {
+<span class="fc" id="L396">            int _numTaggedFields = 0;</span>
+<span class="pc bpc" id="L397" title="1 of 2 branches missed.">            if (_version &gt; 2) {</span>
+<span class="nc" id="L398">                throw new UnsupportedVersionException(&quot;Can't size version &quot; + _version + &quot; of AclCreationResult&quot;);</span>
+            }
+<span class="fc" id="L400">            _size.addBytes(2);</span>
+<span class="pc bpc" id="L401" title="1 of 2 branches missed.">            if (errorMessage == null) {</span>
+<span class="nc bnc" id="L402" title="All 2 branches missed.">                if (_version &gt;= 2) {</span>
+<span class="nc" id="L403">                    _size.addBytes(1);</span>
+                } else {
+<span class="nc" id="L405">                    _size.addBytes(2);</span>
+                }
+            } else {
+<span class="fc" id="L408">                byte[] _stringBytes = errorMessage.getBytes(StandardCharsets.UTF_8);</span>
+<span class="pc bpc" id="L409" title="1 of 2 branches missed.">                if (_stringBytes.length &gt; 0x7fff) {</span>
+<span class="nc" id="L410">                    throw new RuntimeException(&quot;'errorMessage' field is too long to be serialized&quot;);</span>
+                }
+<span class="fc" id="L412">                _cache.cacheSerializedValue(errorMessage, _stringBytes);</span>
+<span class="pc bpc" id="L413" title="1 of 2 branches missed.">                if (_version &gt;= 2) {</span>
+<span class="fc" id="L414">                    _size.addBytes(_stringBytes.length + ByteUtils.sizeOfUnsignedVarint(_stringBytes.length + 1));</span>
+                } else {
+<span class="nc" id="L416">                    _size.addBytes(_stringBytes.length + 2);</span>
+                }
+            }
+<span class="pc bpc" id="L419" title="1 of 2 branches missed.">            if (_unknownTaggedFields != null) {</span>
+<span class="nc" id="L420">                _numTaggedFields += _unknownTaggedFields.size();</span>
+<span class="nc bnc" id="L421" title="All 2 branches missed.">                for (RawTaggedField _field : _unknownTaggedFields) {</span>
+<span class="nc" id="L422">                    _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_field.tag()));</span>
+<span class="nc" id="L423">                    _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_field.size()));</span>
+<span class="nc" id="L424">                    _size.addBytes(_field.size());</span>
+<span class="nc" id="L425">                }</span>
+            }
+<span class="pc bpc" id="L427" title="1 of 2 branches missed.">            if (_version &gt;= 2) {</span>
+<span class="fc" id="L428">                _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_numTaggedFields));</span>
+            } else {
+<span class="nc bnc" id="L430" title="All 2 branches missed.">                if (_numTaggedFields &gt; 0) {</span>
+<span class="nc" id="L431">                    throw new UnsupportedVersionException(&quot;Tagged fields were set, but version &quot; + _version + &quot; of this message does not support them.&quot;);</span>
+                }
+            }
+<span class="fc" id="L434">        }</span>
+        
+        @Override
+        public boolean equals(Object obj) {
+<span class="nc bnc" id="L438" title="All 2 branches missed.">            if (!(obj instanceof AclCreationResult)) return false;</span>
+<span class="nc" id="L439">            AclCreationResult other = (AclCreationResult) obj;</span>
+<span class="nc bnc" id="L440" title="All 2 branches missed.">            if (errorCode != other.errorCode) return false;</span>
+<span class="nc bnc" id="L441" title="All 2 branches missed.">            if (this.errorMessage == null) {</span>
+<span class="nc bnc" id="L442" title="All 2 branches missed.">                if (other.errorMessage != null) return false;</span>
+            } else {
+<span class="nc bnc" id="L444" title="All 2 branches missed.">                if (!this.errorMessage.equals(other.errorMessage)) return false;</span>
+            }
+<span class="nc" id="L446">            return MessageUtil.compareRawTaggedFields(_unknownTaggedFields, other._unknownTaggedFields);</span>
+        }
+        
+        @Override
+        public int hashCode() {
+<span class="nc" id="L451">            int hashCode = 0;</span>
+<span class="nc" id="L452">            hashCode = 31 * hashCode + errorCode;</span>
+<span class="nc bnc" id="L453" title="All 2 branches missed.">            hashCode = 31 * hashCode + (errorMessage == null ? 0 : errorMessage.hashCode());</span>
+<span class="nc" id="L454">            return hashCode;</span>
+        }
+        
+        @Override
+        public AclCreationResult duplicate() {
+<span class="nc" id="L459">            AclCreationResult _duplicate = new AclCreationResult();</span>
+<span class="nc" id="L460">            _duplicate.errorCode = errorCode;</span>
+<span class="nc bnc" id="L461" title="All 2 branches missed.">            if (errorMessage == null) {</span>
+<span class="nc" id="L462">                _duplicate.errorMessage = null;</span>
+            } else {
+<span class="nc" id="L464">                _duplicate.errorMessage = errorMessage;</span>
+            }
+<span class="nc" id="L466">            return _duplicate;</span>
+        }
+        
+        @Override
+        public String toString() {
+<span class="fc" id="L471">            return &quot;AclCreationResult(&quot;</span>
+                + &quot;errorCode=&quot; + errorCode
+<span class="pc bpc" id="L473" title="1 of 2 branches missed.">                + &quot;, errorMessage=&quot; + ((errorMessage == null) ? &quot;null&quot; : &quot;'&quot; + errorMessage.toString() + &quot;'&quot;)</span>
+                + &quot;)&quot;;
+        }
+        
+        public short errorCode() {
+<span class="fc" id="L478">            return this.errorCode;</span>
+        }
+        
+        public String errorMessage() {
+<span class="fc" id="L482">            return this.errorMessage;</span>
+        }
+        
+        @Override
+        public List&lt;RawTaggedField&gt; unknownTaggedFields() {
+<span class="nc bnc" id="L487" title="All 2 branches missed.">            if (_unknownTaggedFields == null) {</span>
+<span class="nc" id="L488">                _unknownTaggedFields = new ArrayList&lt;&gt;(0);</span>
+            }
+<span class="nc" id="L490">            return _unknownTaggedFields;</span>
+        }
+        
+        public AclCreationResult setErrorCode(short v) {
+<span class="fc" id="L494">            this.errorCode = v;</span>
+<span class="fc" id="L495">            return this;</span>
+        }
+        
+        public AclCreationResult setErrorMessage(String v) {
+<span class="fc" id="L499">            this.errorMessage = v;</span>
+<span class="fc" id="L500">            return this;</span>
+        }
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

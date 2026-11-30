@@ -1,0 +1,250 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>LeaderAndIsrRequest.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common.requests</a> &gt; <span class="el_source">LeaderAndIsrRequest.java</span></div><h1>LeaderAndIsrRequest.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.common.requests;
+
+import org.apache.kafka.common.Node;
+import org.apache.kafka.common.Uuid;
+import org.apache.kafka.common.message.LeaderAndIsrRequestData;
+import org.apache.kafka.common.message.LeaderAndIsrRequestData.LeaderAndIsrLiveLeader;
+import org.apache.kafka.common.message.LeaderAndIsrRequestData.LeaderAndIsrTopicState;
+import org.apache.kafka.common.message.LeaderAndIsrRequestData.LeaderAndIsrPartitionState;
+import org.apache.kafka.common.message.LeaderAndIsrResponseData;
+import org.apache.kafka.common.message.LeaderAndIsrResponseData.LeaderAndIsrTopicError;
+import org.apache.kafka.common.message.LeaderAndIsrResponseData.LeaderAndIsrPartitionError;
+import org.apache.kafka.common.protocol.ApiKeys;
+import org.apache.kafka.common.protocol.ByteBufferAccessor;
+import org.apache.kafka.common.protocol.Errors;
+import org.apache.kafka.common.utils.FlattenedIterator;
+import org.apache.kafka.common.utils.Utils;
+
+import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
+
+public class LeaderAndIsrRequest extends AbstractControlRequest {
+
+    public static class Builder extends AbstractControlRequest.Builder&lt;LeaderAndIsrRequest&gt; {
+
+        private final List&lt;LeaderAndIsrPartitionState&gt; partitionStates;
+        private final Map&lt;String, Uuid&gt; topicIds;
+        private final Collection&lt;Node&gt; liveLeaders;
+        private final LeaderAndIsrRequestType type;
+
+        public Builder(short version, int controllerId, int controllerEpoch, long brokerEpoch, long maxBrokerEpoch,
+                       List&lt;LeaderAndIsrPartitionState&gt; partitionStates, Map&lt;String, Uuid&gt; topicIds,
+                       Collection&lt;Node&gt; liveLeaders) {
+<span class="fc" id="L55">            this(version, controllerId, controllerEpoch, brokerEpoch, maxBrokerEpoch, partitionStates, topicIds,</span>
+                    liveLeaders, false);
+<span class="fc" id="L57">        }</span>
+
+        public Builder(short version, int controllerId, int controllerEpoch, long brokerEpoch, long maxBrokerEpoch,
+                       List&lt;LeaderAndIsrPartitionState&gt; partitionStates, Map&lt;String, Uuid&gt; topicIds,
+                       Collection&lt;Node&gt; liveLeaders, boolean isFull) {
+<span class="fc" id="L62">            super(ApiKeys.LEADER_AND_ISR, version, controllerId, controllerEpoch, brokerEpoch, maxBrokerEpoch);</span>
+<span class="fc" id="L63">            this.partitionStates = partitionStates;</span>
+<span class="fc" id="L64">            this.topicIds = topicIds;</span>
+<span class="fc" id="L65">            this.liveLeaders = liveLeaders;</span>
+<span class="pc bpc" id="L66" title="1 of 2 branches missed.">            this.type = isFull ? LeaderAndIsrRequestType.FULL : LeaderAndIsrRequestType.INCREMENTAL;</span>
+<span class="fc" id="L67">        }</span>
+
+        @Override
+        public LeaderAndIsrRequest build(short version) {
+<span class="fc" id="L71">            List&lt;LeaderAndIsrLiveLeader&gt; leaders = liveLeaders.stream().map(n -&gt; new LeaderAndIsrLiveLeader()</span>
+<span class="fc" id="L72">                .setBrokerId(n.id())</span>
+<span class="fc" id="L73">                .setHostName(n.host())</span>
+<span class="fc" id="L74">                .setPort(n.port())</span>
+<span class="fc" id="L75">            ).collect(Collectors.toList());</span>
+
+<span class="fc" id="L77">            LeaderAndIsrRequestData data = new LeaderAndIsrRequestData()</span>
+<span class="fc" id="L78">                .setControllerId(controllerId)</span>
+<span class="fc" id="L79">                .setControllerEpoch(controllerEpoch)</span>
+<span class="fc" id="L80">                .setBrokerEpoch(brokerEpoch)</span>
+<span class="fc" id="L81">                .setMaxBrokerEpoch(maxBrokerEpoch)</span>
+<span class="fc" id="L82">                .setLiveLeaders(leaders);</span>
+
+<span class="fc bfc" id="L84" title="All 2 branches covered.">            if (version &gt;= 6) {</span>
+<span class="fc" id="L85">                data.setType(type.code());</span>
+            }
+
+<span class="fc bfc" id="L88" title="All 2 branches covered.">            if (version &gt;= 2) {</span>
+<span class="fc" id="L89">                Map&lt;String, LeaderAndIsrTopicState&gt; topicStatesMap = groupByTopic(partitionStates, topicIds);</span>
+<span class="fc" id="L90">                data.setTopicStates(new ArrayList&lt;&gt;(topicStatesMap.values()));</span>
+<span class="fc" id="L91">            } else {</span>
+<span class="fc" id="L92">                data.setUngroupedPartitionStates(partitionStates);</span>
+            }
+
+<span class="fc" id="L95">            return new LeaderAndIsrRequest(data, version);</span>
+        }
+
+        public Iterable&lt;LeaderAndIsrPartitionState&gt; partitionStates() {
+<span class="nc" id="L99">            return partitionStates;</span>
+        }
+
+        public Map&lt;String, Uuid&gt; topicIds() {
+<span class="nc" id="L103">            return topicIds;</span>
+        }
+
+        public LeaderAndIsrRequestType type() {
+<span class="nc" id="L107">            return type;</span>
+        }
+
+        public Collection&lt;Node&gt; liveLeaders() {
+<span class="nc" id="L111">            return liveLeaders;</span>
+        }
+
+        public long maxBrokerEpoch() {
+<span class="nc" id="L115">            return maxBrokerEpoch;</span>
+        }
+
+        private static Map&lt;String, LeaderAndIsrTopicState&gt; groupByTopic(List&lt;LeaderAndIsrPartitionState&gt; partitionStates, Map&lt;String, Uuid&gt; topicIds) {
+<span class="fc" id="L119">            Map&lt;String, LeaderAndIsrTopicState&gt; topicStates = new HashMap&lt;&gt;();</span>
+            // We don't null out the topic name in LeaderAndIsrRequestPartition since it's ignored by
+            // the generated code if version &gt;= 2
+<span class="fc bfc" id="L122" title="All 2 branches covered.">            for (LeaderAndIsrPartitionState partition : partitionStates) {</span>
+<span class="fc" id="L123">                LeaderAndIsrTopicState topicState = topicStates.computeIfAbsent(partition.topicName(), t -&gt; new LeaderAndIsrTopicState()</span>
+<span class="fc" id="L124">                                .setTopicName(partition.topicName())</span>
+<span class="fc" id="L125">                                .setTopicId(topicIds.getOrDefault(partition.topicName(), Uuid.ZERO_UUID)));</span>
+<span class="fc" id="L126">                topicState.partitionStates().add(partition);</span>
+<span class="fc" id="L127">            }</span>
+<span class="fc" id="L128">            return topicStates;</span>
+        }
+
+        @Override
+        public String toString() {
+<span class="nc" id="L133">            StringBuilder bld = new StringBuilder();</span>
+<span class="nc" id="L134">            bld.append(&quot;(type=LeaderAndIsRequest&quot;)</span>
+<span class="nc" id="L135">                .append(&quot;, controllerId=&quot;).append(controllerId)</span>
+<span class="nc" id="L136">                .append(&quot;, controllerEpoch=&quot;).append(controllerEpoch)</span>
+<span class="nc" id="L137">                .append(&quot;, brokerEpoch=&quot;).append(brokerEpoch)</span>
+<span class="nc" id="L138">                .append(&quot;, maxBrokerEpoch=&quot;).append(maxBrokerEpoch)</span>
+<span class="nc" id="L139">                .append(&quot;, partitionStates=&quot;).append(partitionStates)</span>
+<span class="nc" id="L140">                .append(&quot;, topicIds=&quot;).append(topicIds)</span>
+<span class="nc" id="L141">                .append(&quot;, liveLeaders=(&quot;).append(Utils.join(liveLeaders, &quot;, &quot;)).append(&quot;)&quot;)</span>
+<span class="nc" id="L142">                .append(&quot;)&quot;);</span>
+<span class="nc" id="L143">            return bld.toString();</span>
+
+        }
+    }
+
+    private final LeaderAndIsrRequestData data;
+
+    LeaderAndIsrRequest(LeaderAndIsrRequestData data, short version) {
+<span class="fc" id="L151">        super(ApiKeys.LEADER_AND_ISR, version);</span>
+<span class="fc" id="L152">        this.data = data;</span>
+        // Do this from the constructor to make it thread-safe (even though it's only needed when some methods are called)
+<span class="fc" id="L154">        normalize();</span>
+<span class="fc" id="L155">    }</span>
+
+    private void normalize() {
+<span class="fc bfc" id="L158" title="All 2 branches covered.">        if (version() &gt;= 2) {</span>
+<span class="fc bfc" id="L159" title="All 2 branches covered.">            for (LeaderAndIsrTopicState topicState : data.topicStates()) {</span>
+<span class="fc bfc" id="L160" title="All 2 branches covered.">                for (LeaderAndIsrPartitionState partitionState : topicState.partitionStates()) {</span>
+                    // Set the topic name so that we can always present the ungrouped view to callers
+<span class="fc" id="L162">                    partitionState.setTopicName(topicState.topicName());</span>
+<span class="fc" id="L163">                }</span>
+<span class="fc" id="L164">            }</span>
+        }
+<span class="fc" id="L166">    }</span>
+
+    @Override
+    public LeaderAndIsrResponse getErrorResponse(int throttleTimeMs, Throwable e) {
+<span class="fc" id="L170">        LeaderAndIsrResponseData responseData = new LeaderAndIsrResponseData();</span>
+<span class="fc" id="L171">        Errors error = Errors.forException(e);</span>
+<span class="fc" id="L172">        responseData.setErrorCode(error.code());</span>
+
+<span class="fc bfc" id="L174" title="All 2 branches covered.">        if (version() &lt; 6) {</span>
+<span class="fc" id="L175">            List&lt;LeaderAndIsrPartitionError&gt; partitions = new ArrayList&lt;&gt;();</span>
+<span class="fc bfc" id="L176" title="All 2 branches covered.">            for (LeaderAndIsrPartitionState partition : partitionStates()) {</span>
+<span class="fc" id="L177">                partitions.add(new LeaderAndIsrPartitionError()</span>
+<span class="fc" id="L178">                        .setTopicName(partition.topicName())</span>
+<span class="fc" id="L179">                        .setPartitionIndex(partition.partitionIndex())</span>
+<span class="fc" id="L180">                        .setErrorCode(error.code()));</span>
+<span class="fc" id="L181">            }</span>
+<span class="fc" id="L182">            responseData.setPartitionErrors(partitions);</span>
+<span class="fc" id="L183">        } else {</span>
+<span class="fc bfc" id="L184" title="All 2 branches covered.">            for (LeaderAndIsrTopicState topicState : data.topicStates()) {</span>
+<span class="fc" id="L185">                List&lt;LeaderAndIsrPartitionError&gt; partitions = new ArrayList&lt;&gt;(</span>
+<span class="fc" id="L186">                    topicState.partitionStates().size());</span>
+<span class="fc bfc" id="L187" title="All 2 branches covered.">                for (LeaderAndIsrPartitionState partition : topicState.partitionStates()) {</span>
+<span class="fc" id="L188">                    partitions.add(new LeaderAndIsrPartitionError()</span>
+<span class="fc" id="L189">                        .setPartitionIndex(partition.partitionIndex())</span>
+<span class="fc" id="L190">                        .setErrorCode(error.code()));</span>
+<span class="fc" id="L191">                }</span>
+<span class="fc" id="L192">                responseData.topics().add(new LeaderAndIsrTopicError()</span>
+<span class="fc" id="L193">                    .setTopicId(topicState.topicId())</span>
+<span class="fc" id="L194">                    .setPartitionErrors(partitions));</span>
+<span class="fc" id="L195">            }</span>
+        }
+
+<span class="fc" id="L198">        return new LeaderAndIsrResponse(responseData, version());</span>
+    }
+
+    @Override
+    public int controllerId() {
+<span class="fc" id="L203">        return data.controllerId();</span>
+    }
+
+    @Override
+    public int controllerEpoch() {
+<span class="fc" id="L208">        return data.controllerEpoch();</span>
+    }
+
+    @Override
+    public long brokerEpoch() {
+<span class="fc" id="L213">        return data.brokerEpoch();</span>
+    }
+
+    @Override
+    public long maxBrokerEpoch() {
+<span class="nc" id="L218">        return data.maxBrokerEpoch();</span>
+    }
+
+    public Iterable&lt;LeaderAndIsrPartitionState&gt; partitionStates() {
+<span class="fc bfc" id="L222" title="All 2 branches covered.">        if (version() &gt;= 2)</span>
+<span class="fc" id="L223">            return () -&gt; new FlattenedIterator&lt;&gt;(data.topicStates().iterator(),</span>
+<span class="fc" id="L224">                topicState -&gt; topicState.partitionStates().iterator());</span>
+<span class="fc" id="L225">        return data.ungroupedPartitionStates();</span>
+    }
+
+    public LeaderAndIsrRequestType type() {
+<span class="nc" id="L229">        return LeaderAndIsrRequestType.forCode(data.type());</span>
+    }
+
+    public Map&lt;String, Uuid&gt; topicIds() {
+<span class="fc" id="L233">        return data.topicStates().stream()</span>
+<span class="fc" id="L234">                .collect(Collectors.toMap(LeaderAndIsrTopicState::topicName, LeaderAndIsrTopicState::topicId));</span>
+    }
+
+    public List&lt;LeaderAndIsrLiveLeader&gt; liveLeaders() {
+<span class="fc" id="L238">        return Collections.unmodifiableList(data.liveLeaders());</span>
+    }
+
+    @Override
+    public LeaderAndIsrRequestData data() {
+<span class="fc" id="L243">        return data;</span>
+    }
+
+    public static LeaderAndIsrRequest parse(ByteBuffer buffer, short version) {
+<span class="fc" id="L247">        return new LeaderAndIsrRequest(new LeaderAndIsrRequestData(new ByteBufferAccessor(buffer), version), version);</span>
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

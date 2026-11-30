@@ -1,0 +1,1253 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>AbstractStickyAssignor.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.clients.consumer.internals</a> &gt; <span class="el_source">AbstractStickyAssignor.java</span></div><h1>AbstractStickyAssignor.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.clients.consumer.internals;
+
+import java.io.Serializable;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Iterator;
+import java.util.LinkedList;
+import java.util.List;
+import java.util.Map;
+import java.util.Map.Entry;
+import java.util.Optional;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.stream.Collectors;
+import org.apache.kafka.common.TopicPartition;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+<span class="pc bpc" id="L38" title="1 of 2 branches missed.">public abstract class AbstractStickyAssignor extends AbstractPartitionAssignor {</span>
+<span class="fc" id="L39">    private static final Logger log = LoggerFactory.getLogger(AbstractStickyAssignor.class);</span>
+
+    public static final int DEFAULT_GENERATION = -1;
+<span class="fc" id="L42">    public int maxGeneration = DEFAULT_GENERATION;</span>
+
+    private PartitionMovements partitionMovements;
+
+    // Keep track of the partitions being migrated from one consumer to another during assignment
+    // so the cooperative assignor can adjust the assignment
+<span class="fc" id="L48">    protected Map&lt;TopicPartition, String&gt; partitionsTransferringOwnership = new HashMap&lt;&gt;();</span>
+
+    static final class ConsumerGenerationPair {
+        final String consumer;
+        final int generation;
+<span class="fc" id="L53">        ConsumerGenerationPair(String consumer, int generation) {</span>
+<span class="fc" id="L54">            this.consumer = consumer;</span>
+<span class="fc" id="L55">            this.generation = generation;</span>
+<span class="fc" id="L56">        }</span>
+    }
+
+    public static final class MemberData {
+        public final List&lt;TopicPartition&gt; partitions;
+        public final Optional&lt;Integer&gt; generation;
+<span class="fc" id="L62">        public MemberData(List&lt;TopicPartition&gt; partitions, Optional&lt;Integer&gt; generation) {</span>
+<span class="fc" id="L63">            this.partitions = partitions;</span>
+<span class="fc" id="L64">            this.generation = generation;</span>
+<span class="fc" id="L65">        }</span>
+    }
+
+    abstract protected MemberData memberData(Subscription subscription);
+
+    @Override
+    public Map&lt;String, List&lt;TopicPartition&gt;&gt; assign(Map&lt;String, Integer&gt; partitionsPerTopic,
+                                                    Map&lt;String, Subscription&gt; subscriptions) {
+<span class="fc" id="L73">        Map&lt;String, List&lt;TopicPartition&gt;&gt; consumerToOwnedPartitions = new HashMap&lt;&gt;();</span>
+<span class="fc" id="L74">        Set&lt;TopicPartition&gt; partitionsWithMultiplePreviousOwners = new HashSet&lt;&gt;();</span>
+<span class="fc bfc" id="L75" title="All 2 branches covered.">        if (allSubscriptionsEqual(partitionsPerTopic.keySet(), subscriptions, consumerToOwnedPartitions, partitionsWithMultiplePreviousOwners)) {</span>
+<span class="fc" id="L76">            log.debug(&quot;Detected that all consumers were subscribed to same set of topics, invoking the &quot;</span>
+                          + &quot;optimized assignment algorithm&quot;);
+<span class="fc" id="L78">            partitionsTransferringOwnership = new HashMap&lt;&gt;();</span>
+<span class="fc" id="L79">            return constrainedAssign(partitionsPerTopic, consumerToOwnedPartitions, partitionsWithMultiplePreviousOwners);</span>
+        } else {
+<span class="fc" id="L81">            log.debug(&quot;Detected that not all consumers were subscribed to same set of topics, falling back to the &quot;</span>
+                          + &quot;general case assignment algorithm&quot;);
+            // we must set this to null for the general case so the cooperative assignor knows to compute it from scratch
+<span class="fc" id="L84">            partitionsTransferringOwnership = null;</span>
+<span class="fc" id="L85">            return generalAssign(partitionsPerTopic, subscriptions, consumerToOwnedPartitions);</span>
+        }
+    }
+
+    /**
+     * Returns true iff all consumers have an identical subscription. Also fills out the passed in
+     * {@code consumerToOwnedPartitions} with each consumer's previously owned and still-subscribed partitions,
+     * and the {@code partitionsWithMultiplePreviousOwners} with any partitions claimed by multiple previous owners
+     */
+    private boolean allSubscriptionsEqual(Set&lt;String&gt; allTopics,
+                                          Map&lt;String, Subscription&gt; subscriptions,
+                                          Map&lt;String, List&lt;TopicPartition&gt;&gt; consumerToOwnedPartitions,
+                                          Set&lt;TopicPartition&gt; partitionsWithMultiplePreviousOwners) {
+<span class="fc" id="L98">        Set&lt;String&gt; membersOfCurrentHighestGeneration = new HashSet&lt;&gt;();</span>
+<span class="fc" id="L99">        boolean isAllSubscriptionsEqual = true;</span>
+
+<span class="fc" id="L101">        Set&lt;String&gt; subscribedTopics = new HashSet&lt;&gt;();</span>
+
+        // keep track of all previously owned partitions so we can invalidate them if invalid input is
+        // detected, eg two consumers somehow claiming the same partition in the same/current generation
+<span class="fc" id="L105">        Map&lt;TopicPartition, String&gt; allPreviousPartitionsToOwner = new HashMap&lt;&gt;();</span>
+
+<span class="fc bfc" id="L107" title="All 2 branches covered.">        for (Map.Entry&lt;String, Subscription&gt; subscriptionEntry : subscriptions.entrySet()) {</span>
+<span class="fc" id="L108">            String consumer = subscriptionEntry.getKey();</span>
+<span class="fc" id="L109">            Subscription subscription = subscriptionEntry.getValue();</span>
+
+            // initialize the subscribed topics set if this is the first subscription
+<span class="fc bfc" id="L112" title="All 2 branches covered.">            if (subscribedTopics.isEmpty()) {</span>
+<span class="fc" id="L113">                subscribedTopics.addAll(subscription.topics());</span>
+<span class="fc bfc" id="L114" title="All 4 branches covered.">            } else if (isAllSubscriptionsEqual &amp;&amp; !(subscription.topics().size() == subscribedTopics.size()</span>
+<span class="fc bfc" id="L115" title="All 2 branches covered.">                &amp;&amp; subscribedTopics.containsAll(subscription.topics()))) {</span>
+<span class="fc" id="L116">                isAllSubscriptionsEqual = false;</span>
+            }
+
+<span class="fc" id="L119">            MemberData memberData = memberData(subscription);</span>
+
+<span class="fc" id="L121">            List&lt;TopicPartition&gt; ownedPartitions = new ArrayList&lt;&gt;();</span>
+<span class="fc" id="L122">            consumerToOwnedPartitions.put(consumer, ownedPartitions);</span>
+
+            // Only consider this consumer's owned partitions as valid if it is a member of the current highest
+            // generation, or it's generation is not present but we have not seen any known generation so far
+<span class="fc bfc" id="L126" title="All 4 branches covered.">            if (memberData.generation.isPresent() &amp;&amp; memberData.generation.get() &gt;= maxGeneration</span>
+<span class="pc bpc" id="L127" title="1 of 4 branches missed.">                || !memberData.generation.isPresent() &amp;&amp; maxGeneration == DEFAULT_GENERATION) {</span>
+
+                // If the current member's generation is higher, all the previously owned partitions are invalid
+<span class="fc bfc" id="L130" title="All 4 branches covered.">                if (memberData.generation.isPresent() &amp;&amp; memberData.generation.get() &gt; maxGeneration) {</span>
+<span class="fc" id="L131">                    allPreviousPartitionsToOwner.clear();</span>
+<span class="fc" id="L132">                    partitionsWithMultiplePreviousOwners.clear();</span>
+<span class="fc bfc" id="L133" title="All 2 branches covered.">                    for (String droppedOutConsumer : membersOfCurrentHighestGeneration) {</span>
+<span class="fc" id="L134">                        consumerToOwnedPartitions.get(droppedOutConsumer).clear();</span>
+<span class="fc" id="L135">                    }</span>
+
+<span class="fc" id="L137">                    membersOfCurrentHighestGeneration.clear();</span>
+<span class="fc" id="L138">                    maxGeneration = memberData.generation.get();</span>
+                }
+
+<span class="fc" id="L141">                membersOfCurrentHighestGeneration.add(consumer);</span>
+<span class="fc bfc" id="L142" title="All 2 branches covered.">                for (final TopicPartition tp : memberData.partitions) {</span>
+                    // filter out any topics that no longer exist or aren't part of the current subscription
+<span class="fc bfc" id="L144" title="All 2 branches covered.">                    if (allTopics.contains(tp.topic())) {</span>
+
+<span class="fc bfc" id="L146" title="All 2 branches covered.">                        if (!allPreviousPartitionsToOwner.containsKey(tp)) {</span>
+<span class="fc" id="L147">                            allPreviousPartitionsToOwner.put(tp, consumer);</span>
+<span class="fc" id="L148">                            ownedPartitions.add(tp);</span>
+                        } else {
+<span class="fc" id="L150">                            String otherConsumer = allPreviousPartitionsToOwner.get(tp);</span>
+<span class="fc" id="L151">                            log.error(&quot;Found multiple consumers {} and {} claiming the same TopicPartition {} in the &quot;</span>
+                                + &quot;same generation {}, this will be invalidated and removed from their previous assignment.&quot;,
+<span class="fc" id="L153">                                     consumer, otherConsumer, tp, maxGeneration);</span>
+<span class="fc" id="L154">                            consumerToOwnedPartitions.get(otherConsumer).remove(tp);</span>
+<span class="fc" id="L155">                            partitionsWithMultiplePreviousOwners.add(tp);</span>
+                        }
+                    }
+<span class="fc" id="L158">                }</span>
+            }
+<span class="fc" id="L160">        }</span>
+
+<span class="fc" id="L162">        return isAllSubscriptionsEqual;</span>
+    }
+
+    /**
+     * This constrainedAssign optimizes the assignment algorithm when all consumers were subscribed to same set of topics.
+     * The method includes the following steps:
+     *
+     * 1. Reassign previously owned partitions:
+     *   a. if owned less than minQuota partitions, just assign all owned partitions, and put the member into unfilled member list
+     *   b. if owned maxQuota or more, and we're still under the number of expected max capacity members, assign maxQuota partitions
+     *   c. if owned at least &quot;minQuota&quot; of partitions, assign minQuota partitions, and put the member into unfilled member list if
+     *     we're still under the number of expected max capacity members
+     * 2. Fill remaining members up to the expected numbers of maxQuota partitions, otherwise, to minQuota partitions
+     *
+     * @param partitionsPerTopic                   The number of partitions for each subscribed topic
+     * @param consumerToOwnedPartitions            Each consumer's previously owned and still-subscribed partitions
+     * @param partitionsWithMultiplePreviousOwners The partitions being claimed in the previous assignment of multiple consumers
+     *
+     * @return                                     Map from each member to the list of partitions assigned to them.
+     */
+    private Map&lt;String, List&lt;TopicPartition&gt;&gt; constrainedAssign(Map&lt;String, Integer&gt; partitionsPerTopic,
+                                                                Map&lt;String, List&lt;TopicPartition&gt;&gt; consumerToOwnedPartitions,
+                                                                Set&lt;TopicPartition&gt; partitionsWithMultiplePreviousOwners) {
+<span class="pc bpc" id="L185" title="1 of 2 branches missed.">        if (log.isDebugEnabled()) {</span>
+<span class="nc" id="L186">            log.debug(&quot;Performing constrained assign with partitionsPerTopic: {}, consumerToOwnedPartitions: {}.&quot;,</span>
+                partitionsPerTopic, consumerToOwnedPartitions);
+        }
+
+<span class="fc" id="L190">        Set&lt;TopicPartition&gt; allRevokedPartitions = new HashSet&lt;&gt;();</span>
+
+        // the consumers which may still be assigned one or more partitions to reach expected capacity
+<span class="fc" id="L193">        List&lt;String&gt; unfilledMembersWithUnderMinQuotaPartitions = new LinkedList&lt;&gt;();</span>
+<span class="fc" id="L194">        LinkedList&lt;String&gt; unfilledMembersWithExactlyMinQuotaPartitions = new LinkedList&lt;&gt;();</span>
+
+<span class="fc" id="L196">        int numberOfConsumers = consumerToOwnedPartitions.size();</span>
+<span class="fc" id="L197">        int totalPartitionsCount = partitionsPerTopic.values().stream().reduce(0, Integer::sum);</span>
+
+<span class="fc" id="L199">        int minQuota = (int) Math.floor(((double) totalPartitionsCount) / numberOfConsumers);</span>
+<span class="fc" id="L200">        int maxQuota = (int) Math.ceil(((double) totalPartitionsCount) / numberOfConsumers);</span>
+        // the expected number of members receiving more than minQuota partitions (zero when minQuota == maxQuota)
+<span class="fc" id="L202">        int expectedNumMembersWithOverMinQuotaPartitions = totalPartitionsCount % numberOfConsumers;</span>
+        // the current number of members receiving more than minQuota partitions (zero when minQuota == maxQuota)
+<span class="fc" id="L204">        int currentNumMembersWithOverMinQuotaPartitions = 0;</span>
+
+        // initialize the assignment map with an empty array of size maxQuota for all members
+<span class="fc" id="L207">        Map&lt;String, List&lt;TopicPartition&gt;&gt; assignment = new HashMap&lt;&gt;(</span>
+<span class="fc" id="L208">            consumerToOwnedPartitions.keySet().stream().collect(Collectors.toMap(c -&gt; c, c -&gt; new ArrayList&lt;&gt;(maxQuota))));</span>
+
+<span class="fc" id="L210">        List&lt;TopicPartition&gt; assignedPartitions = new ArrayList&lt;&gt;();</span>
+        // Reassign previously owned partitions, up to the expected number of partitions per consumer
+<span class="fc bfc" id="L212" title="All 2 branches covered.">        for (Map.Entry&lt;String, List&lt;TopicPartition&gt;&gt; consumerEntry : consumerToOwnedPartitions.entrySet()) {</span>
+<span class="fc" id="L213">            String consumer = consumerEntry.getKey();</span>
+<span class="fc" id="L214">            List&lt;TopicPartition&gt; ownedPartitions = consumerEntry.getValue();</span>
+
+<span class="fc" id="L216">            List&lt;TopicPartition&gt; consumerAssignment = assignment.get(consumer);</span>
+
+<span class="fc bfc" id="L218" title="All 2 branches covered.">            for (TopicPartition doublyClaimedPartition : partitionsWithMultiplePreviousOwners) {</span>
+<span class="pc bpc" id="L219" title="1 of 2 branches missed.">                if (ownedPartitions.contains(doublyClaimedPartition)) {</span>
+<span class="nc" id="L220">                    log.error(&quot;Found partition {} still claimed as owned by consumer {}, despite being claimed by multiple &quot;</span>
+                                 + &quot;consumers already in the same generation. Removing it from the ownedPartitions&quot;,
+                             doublyClaimedPartition, consumer);
+<span class="nc" id="L223">                    ownedPartitions.remove(doublyClaimedPartition);</span>
+                }
+<span class="fc" id="L225">            }</span>
+
+<span class="fc bfc" id="L227" title="All 2 branches covered.">            if (ownedPartitions.size() &lt; minQuota) {</span>
+                // the expected assignment size is more than this consumer has now, so keep all the owned partitions
+                // and put this member into the unfilled member list
+<span class="fc bfc" id="L230" title="All 2 branches covered.">                if (ownedPartitions.size() &gt; 0) {</span>
+<span class="fc" id="L231">                    consumerAssignment.addAll(ownedPartitions);</span>
+<span class="fc" id="L232">                    assignedPartitions.addAll(ownedPartitions);</span>
+                }
+<span class="fc" id="L234">                unfilledMembersWithUnderMinQuotaPartitions.add(consumer);</span>
+<span class="fc bfc" id="L235" title="All 4 branches covered.">            } else if (ownedPartitions.size() &gt;= maxQuota &amp;&amp; currentNumMembersWithOverMinQuotaPartitions &lt; expectedNumMembersWithOverMinQuotaPartitions) {</span>
+                // consumer owned the &quot;maxQuota&quot; of partitions or more, and we're still under the number of expected members
+                // with more than the minQuota partitions, so keep &quot;maxQuota&quot; of the owned partitions, and revoke the rest of the partitions
+<span class="fc" id="L238">                currentNumMembersWithOverMinQuotaPartitions++;</span>
+<span class="fc bfc" id="L239" title="All 2 branches covered.">                if (currentNumMembersWithOverMinQuotaPartitions == expectedNumMembersWithOverMinQuotaPartitions) {</span>
+<span class="fc" id="L240">                    unfilledMembersWithExactlyMinQuotaPartitions.clear();</span>
+                }
+<span class="fc" id="L242">                List&lt;TopicPartition&gt; maxQuotaPartitions = ownedPartitions.subList(0, maxQuota);</span>
+<span class="fc" id="L243">                consumerAssignment.addAll(maxQuotaPartitions);</span>
+<span class="fc" id="L244">                assignedPartitions.addAll(maxQuotaPartitions);</span>
+<span class="fc" id="L245">                allRevokedPartitions.addAll(ownedPartitions.subList(maxQuota, ownedPartitions.size()));</span>
+<span class="fc" id="L246">            } else {</span>
+                // consumer owned at least &quot;minQuota&quot; of partitions
+                // so keep &quot;minQuota&quot; of the owned partitions, and revoke the rest of the partitions
+<span class="fc" id="L249">                List&lt;TopicPartition&gt; minQuotaPartitions = ownedPartitions.subList(0, minQuota);</span>
+<span class="fc" id="L250">                consumerAssignment.addAll(minQuotaPartitions);</span>
+<span class="fc" id="L251">                assignedPartitions.addAll(minQuotaPartitions);</span>
+<span class="fc" id="L252">                allRevokedPartitions.addAll(ownedPartitions.subList(minQuota, ownedPartitions.size()));</span>
+                // this consumer is potential maxQuota candidate since we're still under the number of expected members
+                // with more than the minQuota partitions. Note, if the number of expected members with more than
+                // the minQuota partitions is 0, it means minQuota == maxQuota, and there are no potentially unfilled
+<span class="fc bfc" id="L256" title="All 2 branches covered.">                if (currentNumMembersWithOverMinQuotaPartitions &lt; expectedNumMembersWithOverMinQuotaPartitions) {</span>
+<span class="fc" id="L257">                    unfilledMembersWithExactlyMinQuotaPartitions.add(consumer);</span>
+                }
+            }
+<span class="fc" id="L260">        }</span>
+
+<span class="fc" id="L262">        List&lt;TopicPartition&gt; unassignedPartitions = getUnassignedPartitions(totalPartitionsCount, partitionsPerTopic, assignedPartitions);</span>
+
+<span class="pc bpc" id="L264" title="1 of 2 branches missed.">        if (log.isDebugEnabled()) {</span>
+<span class="nc" id="L265">            log.debug(&quot;After reassigning previously owned partitions, unfilled members: {}, unassigned partitions: {}, &quot; +</span>
+                &quot;current assignment: {}&quot;, unfilledMembersWithUnderMinQuotaPartitions, unassignedPartitions, assignment);
+        }
+
+<span class="fc" id="L269">        Collections.sort(unfilledMembersWithUnderMinQuotaPartitions);</span>
+<span class="fc" id="L270">        Collections.sort(unfilledMembersWithExactlyMinQuotaPartitions);</span>
+
+<span class="fc" id="L272">        Iterator&lt;String&gt; unfilledConsumerIter = unfilledMembersWithUnderMinQuotaPartitions.iterator();</span>
+        // Round-Robin filling remaining members up to the expected numbers of maxQuota, otherwise, to minQuota
+<span class="fc bfc" id="L274" title="All 2 branches covered.">        for (TopicPartition unassignedPartition : unassignedPartitions) {</span>
+            String consumer;
+<span class="fc bfc" id="L276" title="All 2 branches covered.">            if (unfilledConsumerIter.hasNext()) {</span>
+<span class="fc" id="L277">                consumer = unfilledConsumerIter.next();</span>
+            } else {
+<span class="pc bpc" id="L279" title="1 of 4 branches missed.">                if (unfilledMembersWithUnderMinQuotaPartitions.isEmpty() &amp;&amp; unfilledMembersWithExactlyMinQuotaPartitions.isEmpty()) {</span>
+                    // Should not enter here since we have calculated the exact number to assign to each consumer.
+                    // This indicates issues in the assignment algorithm
+<span class="nc" id="L282">                    int currentPartitionIndex = unassignedPartitions.indexOf(unassignedPartition);</span>
+<span class="nc" id="L283">                    log.error(&quot;No more unfilled consumers to be assigned. The remaining unassigned partitions are: {}&quot;,</span>
+<span class="nc" id="L284">                              unassignedPartitions.subList(currentPartitionIndex, unassignedPartitions.size()));</span>
+<span class="nc" id="L285">                    throw new IllegalStateException(&quot;No more unfilled consumers to be assigned.&quot;);</span>
+<span class="fc bfc" id="L286" title="All 2 branches covered.">                } else if (unfilledMembersWithUnderMinQuotaPartitions.isEmpty()) {</span>
+<span class="fc" id="L287">                    consumer = unfilledMembersWithExactlyMinQuotaPartitions.poll();</span>
+                } else {
+<span class="fc" id="L289">                    unfilledConsumerIter = unfilledMembersWithUnderMinQuotaPartitions.iterator();</span>
+<span class="fc" id="L290">                    consumer = unfilledConsumerIter.next();</span>
+                }
+            }
+
+<span class="fc" id="L294">            List&lt;TopicPartition&gt; consumerAssignment = assignment.get(consumer);</span>
+<span class="fc" id="L295">            consumerAssignment.add(unassignedPartition);</span>
+
+            // We already assigned all possible ownedPartitions, so we know this must be newly assigned to this consumer
+            // or else the partition was actually claimed by multiple previous owners and had to be invalidated from all
+            // members claimed ownedPartitions
+<span class="fc bfc" id="L300" title="All 4 branches covered.">            if (allRevokedPartitions.contains(unassignedPartition) || partitionsWithMultiplePreviousOwners.contains(unassignedPartition))</span>
+<span class="fc" id="L301">                partitionsTransferringOwnership.put(unassignedPartition, consumer);</span>
+
+<span class="fc" id="L303">            int currentAssignedCount = consumerAssignment.size();</span>
+<span class="fc bfc" id="L304" title="All 2 branches covered.">            if (currentAssignedCount == minQuota) {</span>
+<span class="fc" id="L305">                unfilledConsumerIter.remove();</span>
+<span class="fc" id="L306">                unfilledMembersWithExactlyMinQuotaPartitions.add(consumer);</span>
+<span class="fc bfc" id="L307" title="All 2 branches covered.">            } else if (currentAssignedCount == maxQuota) {</span>
+<span class="fc" id="L308">                currentNumMembersWithOverMinQuotaPartitions++;</span>
+<span class="fc bfc" id="L309" title="All 2 branches covered.">                if (currentNumMembersWithOverMinQuotaPartitions == expectedNumMembersWithOverMinQuotaPartitions) {</span>
+                    // We only start to iterate over the &quot;potentially unfilled&quot; members at minQuota after we've filled
+                    // all members up to at least minQuota, so once the last minQuota member reaches maxQuota, we
+                    // should be done. But in case of some algorithmic error, just log a warning and continue to
+                    // assign any remaining partitions within the assignment constraints
+<span class="pc bpc" id="L314" title="1 of 2 branches missed.">                    if (unassignedPartitions.indexOf(unassignedPartition) != unassignedPartitions.size() - 1) {</span>
+<span class="nc" id="L315">                        log.error(&quot;Filled the last member up to maxQuota but still had partitions remaining to assign, &quot;</span>
+                                     + &quot;will continue but this indicates a bug in the assignment.&quot;);
+                    }
+                }
+            }
+<span class="fc" id="L320">        }</span>
+
+<span class="pc bpc" id="L322" title="1 of 2 branches missed.">        if (!unfilledMembersWithUnderMinQuotaPartitions.isEmpty()) {</span>
+            // we expected all the remaining unfilled members have minQuota partitions and we're already at the expected number
+            // of members with more than the minQuota partitions. Otherwise, there must be error here.
+<span class="nc bnc" id="L325" title="All 2 branches missed.">            if (currentNumMembersWithOverMinQuotaPartitions != expectedNumMembersWithOverMinQuotaPartitions) {</span>
+<span class="nc" id="L326">                log.error(&quot;Current number of members with more than the minQuota partitions: {}, is less than the expected number &quot; +</span>
+                    &quot;of members with more than the minQuota partitions: {}, and no more partitions to be assigned to the remaining unfilled consumers: {}&quot;,
+<span class="nc" id="L328">                    currentNumMembersWithOverMinQuotaPartitions, expectedNumMembersWithOverMinQuotaPartitions, unfilledMembersWithUnderMinQuotaPartitions);</span>
+<span class="nc" id="L329">                throw new IllegalStateException(&quot;We haven't reached the expected number of members with &quot; +</span>
+                    &quot;more than the minQuota partitions, but no more partitions to be assigned&quot;);
+            } else {
+<span class="nc bnc" id="L332" title="All 2 branches missed.">                for (String unfilledMember : unfilledMembersWithUnderMinQuotaPartitions) {</span>
+<span class="nc" id="L333">                    int assignedPartitionsCount = assignment.get(unfilledMember).size();</span>
+<span class="nc bnc" id="L334" title="All 2 branches missed.">                    if (assignedPartitionsCount != minQuota) {</span>
+<span class="nc" id="L335">                        log.error(&quot;Consumer: [{}] should have {} partitions, but got {} partitions, and no more partitions &quot; +</span>
+<span class="nc" id="L336">                            &quot;to be assigned. The remaining unfilled consumers are: {}&quot;, unfilledMember, minQuota, assignedPartitionsCount, unfilledMembersWithUnderMinQuotaPartitions);</span>
+<span class="nc" id="L337">                        throw new IllegalStateException(String.format(&quot;Consumer: [%s] doesn't reach minQuota partitions, &quot; +</span>
+                            &quot;and no more partitions to be assigned&quot;, unfilledMember));
+                    } else {
+<span class="nc" id="L340">                        log.trace(&quot;skip over this unfilled member: [{}] because we've reached the expected number of &quot; +</span>
+                            &quot;members with more than the minQuota partitions, and this member already have minQuota partitions&quot;, unfilledMember);
+                    }
+<span class="nc" id="L343">                }</span>
+            }
+        }
+
+<span class="fc" id="L347">        log.info(&quot;Final assignment of partitions to consumers: \n{}&quot;, assignment);</span>
+
+<span class="fc" id="L349">        return assignment;</span>
+    }
+
+
+    private List&lt;TopicPartition&gt; getAllTopicPartitions(Map&lt;String, Integer&gt; partitionsPerTopic,
+                                                       List&lt;String&gt; sortedAllTopics,
+                                                       int totalPartitionsCount) {
+<span class="fc" id="L356">        List&lt;TopicPartition&gt; allPartitions = new ArrayList&lt;&gt;(totalPartitionsCount);</span>
+
+<span class="fc bfc" id="L358" title="All 2 branches covered.">        for (String topic : sortedAllTopics) {</span>
+<span class="fc" id="L359">            int partitionCount = partitionsPerTopic.get(topic);</span>
+<span class="fc bfc" id="L360" title="All 2 branches covered.">            for (int i = 0; i &lt; partitionCount; ++i) {</span>
+<span class="fc" id="L361">                allPartitions.add(new TopicPartition(topic, i));</span>
+            }
+<span class="fc" id="L363">        }</span>
+<span class="fc" id="L364">        return allPartitions;</span>
+    }
+
+    /**
+     * This generalAssign algorithm guarantees the assignment that is as balanced as possible.
+     * This method includes the following steps:
+     *
+     * 1. Preserving all the existing partition assignments
+     * 2. Removing all the partition assignments that have become invalid due to the change that triggers the reassignment
+     * 3. Assigning the unassigned partitions in a way that balances out the overall assignments of partitions to consumers
+     * 4. Further balancing out the resulting assignment by finding the partitions that can be reassigned
+     *    to another consumer towards an overall more balanced assignment.
+     *
+     * @param partitionsPerTopic         The number of partitions for each subscribed topic.
+     * @param subscriptions              Map from the member id to their respective topic subscription
+     * @param currentAssignment          Each consumer's previously owned and still-subscribed partitions
+     *
+     * @return                           Map from each member to the list of partitions assigned to them.
+     */
+    private Map&lt;String, List&lt;TopicPartition&gt;&gt; generalAssign(Map&lt;String, Integer&gt; partitionsPerTopic,
+                                                            Map&lt;String, Subscription&gt; subscriptions,
+                                                            Map&lt;String, List&lt;TopicPartition&gt;&gt; currentAssignment) {
+<span class="pc bpc" id="L386" title="1 of 2 branches missed.">        if (log.isDebugEnabled()) {</span>
+<span class="nc" id="L387">            log.debug(&quot;performing general assign. partitionsPerTopic: {}, subscriptions: {}, currentAssignment: {}&quot;,</span>
+                partitionsPerTopic, subscriptions, currentAssignment);
+        }
+
+<span class="fc" id="L391">        Map&lt;TopicPartition, ConsumerGenerationPair&gt; prevAssignment = new HashMap&lt;&gt;();</span>
+<span class="fc" id="L392">        partitionMovements = new PartitionMovements();</span>
+
+<span class="fc" id="L394">        prepopulateCurrentAssignments(subscriptions, prevAssignment);</span>
+
+        // a mapping of all topics to all consumers that can be assigned to them
+<span class="fc" id="L397">        final Map&lt;String, List&lt;String&gt;&gt; topic2AllPotentialConsumers = new HashMap&lt;&gt;(partitionsPerTopic.keySet().size());</span>
+        // a mapping of all consumers to all potential topics that can be assigned to them
+<span class="fc" id="L399">        final Map&lt;String, List&lt;String&gt;&gt; consumer2AllPotentialTopics = new HashMap&lt;&gt;(subscriptions.keySet().size());</span>
+
+        // initialize topic2AllPotentialConsumers and consumer2AllPotentialTopics
+<span class="fc" id="L402">        partitionsPerTopic.keySet().stream().forEach(</span>
+<span class="fc" id="L403">            topicName -&gt; topic2AllPotentialConsumers.put(topicName, new ArrayList&lt;&gt;()));</span>
+
+<span class="fc bfc" id="L405" title="All 2 branches covered.">        for (Entry&lt;String, Subscription&gt; entry: subscriptions.entrySet()) {</span>
+<span class="fc" id="L406">            String consumerId = entry.getKey();</span>
+<span class="fc" id="L407">            List&lt;String&gt; subscribedTopics = new ArrayList&lt;&gt;(entry.getValue().topics().size());</span>
+<span class="fc" id="L408">            consumer2AllPotentialTopics.put(consumerId, subscribedTopics);</span>
+<span class="fc bfc" id="L409" title="All 2 branches covered.">            entry.getValue().topics().stream().filter(topic -&gt; partitionsPerTopic.get(topic) != null).forEach(topic -&gt; {</span>
+<span class="fc" id="L410">                subscribedTopics.add(topic);</span>
+<span class="fc" id="L411">                topic2AllPotentialConsumers.get(topic).add(consumerId);</span>
+<span class="fc" id="L412">            });</span>
+
+            // add this consumer to currentAssignment (with an empty topic partition assignment) if it does not already exist
+<span class="pc bpc" id="L415" title="1 of 2 branches missed.">            if (!currentAssignment.containsKey(consumerId))</span>
+<span class="nc" id="L416">                currentAssignment.put(consumerId, new ArrayList&lt;&gt;());</span>
+<span class="fc" id="L417">        }</span>
+
+        // a mapping of partition to current consumer
+<span class="fc" id="L420">        Map&lt;TopicPartition, String&gt; currentPartitionConsumer = new HashMap&lt;&gt;();</span>
+<span class="fc bfc" id="L421" title="All 2 branches covered.">        for (Map.Entry&lt;String, List&lt;TopicPartition&gt;&gt; entry: currentAssignment.entrySet())</span>
+<span class="fc bfc" id="L422" title="All 2 branches covered.">            for (TopicPartition topicPartition: entry.getValue())</span>
+<span class="fc" id="L423">                currentPartitionConsumer.put(topicPartition, entry.getKey());</span>
+
+<span class="fc" id="L425">        int totalPartitionsCount = partitionsPerTopic.values().stream().reduce(0, Integer::sum);</span>
+<span class="fc" id="L426">        List&lt;String&gt; sortedAllTopics = new ArrayList&lt;&gt;(topic2AllPotentialConsumers.keySet());</span>
+<span class="fc" id="L427">        Collections.sort(sortedAllTopics, new TopicComparator(topic2AllPotentialConsumers));</span>
+<span class="fc" id="L428">        List&lt;TopicPartition&gt; sortedAllPartitions = getAllTopicPartitions(partitionsPerTopic, sortedAllTopics, totalPartitionsCount);</span>
+
+        // the partitions already assigned in current assignment
+<span class="fc" id="L431">        List&lt;TopicPartition&gt; assignedPartitions = new ArrayList&lt;&gt;();</span>
+<span class="fc" id="L432">        boolean revocationRequired = false;</span>
+<span class="fc bfc" id="L433" title="All 2 branches covered.">        for (Iterator&lt;Entry&lt;String, List&lt;TopicPartition&gt;&gt;&gt; it = currentAssignment.entrySet().iterator(); it.hasNext();) {</span>
+<span class="fc" id="L434">            Map.Entry&lt;String, List&lt;TopicPartition&gt;&gt; entry = it.next();</span>
+<span class="fc" id="L435">            Subscription consumerSubscription = subscriptions.get(entry.getKey());</span>
+<span class="pc bpc" id="L436" title="1 of 2 branches missed.">            if (consumerSubscription == null) {</span>
+                // if a consumer that existed before (and had some partition assignments) is now removed, remove it from currentAssignment
+<span class="nc bnc" id="L438" title="All 2 branches missed.">                for (TopicPartition topicPartition: entry.getValue())</span>
+<span class="nc" id="L439">                    currentPartitionConsumer.remove(topicPartition);</span>
+<span class="nc" id="L440">                it.remove();</span>
+            } else {
+                // otherwise (the consumer still exists)
+<span class="fc bfc" id="L443" title="All 2 branches covered.">                for (Iterator&lt;TopicPartition&gt; partitionIter = entry.getValue().iterator(); partitionIter.hasNext();) {</span>
+<span class="fc" id="L444">                    TopicPartition partition = partitionIter.next();</span>
+<span class="pc bpc" id="L445" title="1 of 2 branches missed.">                    if (!topic2AllPotentialConsumers.containsKey(partition.topic())) {</span>
+                        // if this topic partition of this consumer no longer exists, remove it from currentAssignment of the consumer
+<span class="nc" id="L447">                        partitionIter.remove();</span>
+<span class="nc" id="L448">                        currentPartitionConsumer.remove(partition);</span>
+<span class="fc bfc" id="L449" title="All 2 branches covered.">                    } else if (!consumerSubscription.topics().contains(partition.topic())) {</span>
+                        // because the consumer is no longer subscribed to its topic, remove it from currentAssignment of the consumer
+<span class="fc" id="L451">                        partitionIter.remove();</span>
+<span class="fc" id="L452">                        revocationRequired = true;</span>
+                    } else {
+                        // otherwise, remove the topic partition from those that need to be assigned only if
+                        // its current consumer is still subscribed to its topic (because it is already assigned
+                        // and we would want to preserve that assignment as much as possible)
+<span class="fc" id="L457">                        assignedPartitions.add(partition);</span>
+                    }
+<span class="fc" id="L459">                }</span>
+            }
+<span class="fc" id="L461">        }</span>
+
+        // all partitions that needed to be assigned
+<span class="fc" id="L464">        List&lt;TopicPartition&gt; unassignedPartitions = getUnassignedPartitions(sortedAllPartitions, assignedPartitions, topic2AllPotentialConsumers);</span>
+
+<span class="pc bpc" id="L466" title="1 of 2 branches missed.">        if (log.isDebugEnabled()) {</span>
+<span class="nc" id="L467">            log.debug(&quot;unassigned Partitions: {}&quot;, unassignedPartitions);</span>
+        }
+
+        // at this point we have preserved all valid topic partition to consumer assignments and removed
+        // all invalid topic partitions and invalid consumers. Now we need to assign unassignedPartitions
+        // to consumers so that the topic partition assignments are as balanced as possible.
+
+        // an ascending sorted set of consumers based on how many topic partitions are already assigned to them
+<span class="fc" id="L475">        TreeSet&lt;String&gt; sortedCurrentSubscriptions = new TreeSet&lt;&gt;(new SubscriptionComparator(currentAssignment));</span>
+<span class="fc" id="L476">        sortedCurrentSubscriptions.addAll(currentAssignment.keySet());</span>
+
+<span class="fc" id="L478">        balance(currentAssignment, prevAssignment, sortedAllPartitions, unassignedPartitions, sortedCurrentSubscriptions,</span>
+            consumer2AllPotentialTopics, topic2AllPotentialConsumers, currentPartitionConsumer, revocationRequired,
+            partitionsPerTopic, totalPartitionsCount);
+
+<span class="fc" id="L482">        log.info(&quot;Final assignment of partitions to consumers: \n{}&quot;, currentAssignment);</span>
+
+<span class="fc" id="L484">        return currentAssignment;</span>
+    }
+
+    /**
+     * get the unassigned partition list by computing the difference set of the sortedPartitions(all partitions)
+     * and sortedAssignedPartitions. If no assigned partitions, we'll just return all sorted topic partitions.
+     * This is used in generalAssign method
+     *
+     * We loop the sortedPartition, and compare the ith element in sortedAssignedPartitions(i start from 0):
+     *   - if not equal to the ith element, add to unassignedPartitions
+     *   - if equal to the the ith element, get next element from sortedAssignedPartitions
+     *
+     * @param sortedAllPartitions:          sorted all partitions
+     * @param sortedAssignedPartitions:     sorted partitions, all are included in the sortedPartitions
+     * @param topic2AllPotentialConsumers:  topics mapped to all consumers that subscribed to it
+     * @return                              partitions that aren't assigned to any current consumer
+     */
+    private List&lt;TopicPartition&gt; getUnassignedPartitions(List&lt;TopicPartition&gt; sortedAllPartitions,
+                                                         List&lt;TopicPartition&gt; sortedAssignedPartitions,
+                                                         Map&lt;String, List&lt;String&gt;&gt; topic2AllPotentialConsumers) {
+<span class="fc bfc" id="L504" title="All 2 branches covered.">        if (sortedAssignedPartitions.isEmpty()) {</span>
+<span class="fc" id="L505">            return sortedAllPartitions;</span>
+        }
+
+<span class="fc" id="L508">        List&lt;TopicPartition&gt; unassignedPartitions = new ArrayList&lt;&gt;();</span>
+
+<span class="fc" id="L510">        Collections.sort(sortedAssignedPartitions, new PartitionComparator(topic2AllPotentialConsumers));</span>
+
+<span class="fc" id="L512">        boolean shouldAddDirectly = false;</span>
+<span class="fc" id="L513">        Iterator&lt;TopicPartition&gt; sortedAssignedPartitionsIter = sortedAssignedPartitions.iterator();</span>
+<span class="fc" id="L514">        TopicPartition nextAssignedPartition = sortedAssignedPartitionsIter.next();</span>
+
+<span class="fc bfc" id="L516" title="All 2 branches covered.">        for (TopicPartition topicPartition : sortedAllPartitions) {</span>
+<span class="fc bfc" id="L517" title="All 4 branches covered.">            if (shouldAddDirectly || !nextAssignedPartition.equals(topicPartition)) {</span>
+<span class="fc" id="L518">                unassignedPartitions.add(topicPartition);</span>
+            } else {
+                // this partition is in assignedPartitions, don't add to unassignedPartitions, just get next assigned partition
+<span class="fc bfc" id="L521" title="All 2 branches covered.">                if (sortedAssignedPartitionsIter.hasNext()) {</span>
+<span class="fc" id="L522">                    nextAssignedPartition = sortedAssignedPartitionsIter.next();</span>
+                } else {
+                    // add the remaining directly since there is no more sortedAssignedPartitions
+<span class="fc" id="L525">                    shouldAddDirectly = true;</span>
+                }
+            }
+<span class="fc" id="L528">        }</span>
+<span class="fc" id="L529">        return unassignedPartitions;</span>
+    }
+
+    /**
+     * get the unassigned partition list by computing the difference set of all sorted partitions
+     * and sortedAssignedPartitions. If no assigned partitions, we'll just return all sorted topic partitions.
+     * This is used in constrainedAssign method
+     *
+     * To compute the difference set, we use two pointers technique here:
+     *
+     * We loop through the all sorted topics, and then iterate all partitions the topic has,
+     * compared with the ith element in sortedAssignedPartitions(i starts from 0):
+     *   - if not equal to the ith element, add to unassignedPartitions
+     *   - if equal to the the ith element, get next element from sortedAssignedPartitions
+     *
+     * @param totalPartitionsCount      all partitions counts in this assignment
+     * @param partitionsPerTopic        the number of partitions for each subscribed topic.
+     * @param sortedAssignedPartitions  sorted partitions, all are included in the sortedPartitions
+     * @return                          the partitions not yet assigned to any consumers
+     */
+    private List&lt;TopicPartition&gt; getUnassignedPartitions(int totalPartitionsCount,
+                                                         Map&lt;String, Integer&gt; partitionsPerTopic,
+                                                         List&lt;TopicPartition&gt; sortedAssignedPartitions) {
+<span class="fc" id="L552">        List&lt;String&gt; sortedAllTopics = new ArrayList&lt;&gt;(partitionsPerTopic.keySet());</span>
+        // sort all topics first, then we can have sorted all topic partitions by adding partitions starting from 0
+<span class="fc" id="L554">        Collections.sort(sortedAllTopics);</span>
+
+<span class="fc bfc" id="L556" title="All 2 branches covered.">        if (sortedAssignedPartitions.isEmpty()) {</span>
+            // no assigned partitions means all partitions are unassigned partitions
+<span class="fc" id="L558">            return getAllTopicPartitions(partitionsPerTopic, sortedAllTopics, totalPartitionsCount);</span>
+        }
+
+<span class="fc" id="L561">        List&lt;TopicPartition&gt; unassignedPartitions = new ArrayList&lt;&gt;(totalPartitionsCount - sortedAssignedPartitions.size());</span>
+
+<span class="fc" id="L563">        Collections.sort(sortedAssignedPartitions, Comparator.comparing(TopicPartition::topic).thenComparing(TopicPartition::partition));</span>
+
+<span class="fc" id="L565">        boolean shouldAddDirectly = false;</span>
+<span class="fc" id="L566">        Iterator&lt;TopicPartition&gt; sortedAssignedPartitionsIter = sortedAssignedPartitions.iterator();</span>
+<span class="fc" id="L567">        TopicPartition nextAssignedPartition = sortedAssignedPartitionsIter.next();</span>
+
+<span class="fc bfc" id="L569" title="All 2 branches covered.">        for (String topic : sortedAllTopics) {</span>
+<span class="fc" id="L570">            int partitionCount = partitionsPerTopic.get(topic);</span>
+<span class="fc bfc" id="L571" title="All 2 branches covered.">            for (int i = 0; i &lt; partitionCount; i++) {</span>
+<span class="fc bfc" id="L572" title="All 6 branches covered.">                if (shouldAddDirectly || !(nextAssignedPartition.topic().equals(topic) &amp;&amp; nextAssignedPartition.partition() == i)) {</span>
+<span class="fc" id="L573">                    unassignedPartitions.add(new TopicPartition(topic, i));</span>
+                } else {
+                    // this partition is in assignedPartitions, don't add to unassignedPartitions, just get next assigned partition
+<span class="fc bfc" id="L576" title="All 2 branches covered.">                    if (sortedAssignedPartitionsIter.hasNext()) {</span>
+<span class="fc" id="L577">                        nextAssignedPartition = sortedAssignedPartitionsIter.next();</span>
+                    } else {
+                        // add the remaining directly since there is no more sortedAssignedPartitions
+<span class="fc" id="L580">                        shouldAddDirectly = true;</span>
+                    }
+                }
+            }
+<span class="fc" id="L584">        }</span>
+
+<span class="fc" id="L586">        return unassignedPartitions;</span>
+    }
+
+    /**
+     * update the prevAssignment with the partitions, consumer and generation in parameters
+     *
+     * @param partitions:       The partitions to be updated the prevAssignement
+     * @param consumer:         The consumer Id
+     * @param prevAssignment:   The assignment contains the assignment with the 2nd largest generation
+     * @param generation:       The generation of this assignment (partitions)
+     */
+    private void updatePrevAssignment(Map&lt;TopicPartition, ConsumerGenerationPair&gt; prevAssignment,
+                                      List&lt;TopicPartition&gt; partitions,
+                                      String consumer,
+                                      int generation) {
+<span class="fc bfc" id="L601" title="All 2 branches covered.">        for (TopicPartition partition: partitions) {</span>
+<span class="pc bpc" id="L602" title="1 of 2 branches missed.">            if (prevAssignment.containsKey(partition)) {</span>
+                // only keep the latest previous assignment
+<span class="nc bnc" id="L604" title="All 2 branches missed.">                if (generation &gt; prevAssignment.get(partition).generation) {</span>
+<span class="nc" id="L605">                    prevAssignment.put(partition, new ConsumerGenerationPair(consumer, generation));</span>
+                }
+            } else {
+<span class="fc" id="L608">                prevAssignment.put(partition, new ConsumerGenerationPair(consumer, generation));</span>
+            }
+<span class="fc" id="L610">        }</span>
+<span class="fc" id="L611">    }</span>
+
+    /**
+     * filling in the prevAssignment from the subscriptions.
+     *
+     * @param subscriptions:        Map from the member id to their respective topic subscription
+     * @param prevAssignment:       The assignment contains the assignment with the 2nd largest generation
+     */
+    private void prepopulateCurrentAssignments(Map&lt;String, Subscription&gt; subscriptions,
+                                               Map&lt;TopicPartition, ConsumerGenerationPair&gt; prevAssignment) {
+        // we need to process subscriptions' user data with each consumer's reported generation in mind
+        // higher generations overwrite lower generations in case of a conflict
+        // note that a conflict could exists only if user data is for different generations
+
+<span class="fc bfc" id="L625" title="All 2 branches covered.">        for (Map.Entry&lt;String, Subscription&gt; subscriptionEntry: subscriptions.entrySet()) {</span>
+<span class="fc" id="L626">            String consumer = subscriptionEntry.getKey();</span>
+<span class="fc" id="L627">            Subscription subscription = subscriptionEntry.getValue();</span>
+<span class="fc bfc" id="L628" title="All 2 branches covered.">            if (subscription.userData() != null) {</span>
+                // since this is our 2nd time to deserialize memberData, rewind userData is necessary
+<span class="fc" id="L630">                subscription.userData().rewind();</span>
+            }
+<span class="fc" id="L632">            MemberData memberData = memberData(subscriptionEntry.getValue());</span>
+
+            // we already have the maxGeneration info, so just compare the current generation of memberData, and put into prevAssignment
+<span class="fc bfc" id="L635" title="All 4 branches covered.">            if (memberData.generation.isPresent() &amp;&amp; memberData.generation.get() &lt; maxGeneration) {</span>
+                // if the current member's generation is lower than maxGeneration, put into prevAssignment if needed
+<span class="fc" id="L637">                updatePrevAssignment(prevAssignment, memberData.partitions, consumer, memberData.generation.get());</span>
+<span class="pc bpc" id="L638" title="1 of 4 branches missed.">            } else if (!memberData.generation.isPresent() &amp;&amp; maxGeneration &gt; DEFAULT_GENERATION) {</span>
+                // if maxGeneration is larger then DEFAULT_GENERATION
+                // put all (no generation) partitions as DEFAULT_GENERATION into prevAssignment if needed
+<span class="nc" id="L641">                updatePrevAssignment(prevAssignment, memberData.partitions, consumer, DEFAULT_GENERATION);</span>
+            }
+<span class="fc" id="L643">        }</span>
+<span class="fc" id="L644">    }</span>
+
+    /**
+     * determine if the current assignment is a balanced one
+     *
+     * @param currentAssignment:            the assignment whose balance needs to be checked
+     * @param sortedCurrentSubscriptions:   an ascending sorted set of consumers based on how many topic partitions are already assigned to them
+     * @param allSubscriptions:             a mapping of all consumers to all potential topics that can be assigned to them
+     * @param partitionsPerTopic:           The number of partitions for each subscribed topic
+     * @param totalPartitionCount           total partition count to be assigned
+     * @return                              true if the given assignment is balanced; false otherwise
+     */
+    private boolean isBalanced(Map&lt;String, List&lt;TopicPartition&gt;&gt; currentAssignment,
+                               TreeSet&lt;String&gt; sortedCurrentSubscriptions,
+                               Map&lt;String, List&lt;String&gt;&gt; allSubscriptions,
+                               Map&lt;String, Integer&gt; partitionsPerTopic,
+                               int totalPartitionCount) {
+<span class="fc" id="L661">        int min = currentAssignment.get(sortedCurrentSubscriptions.first()).size();</span>
+<span class="fc" id="L662">        int max = currentAssignment.get(sortedCurrentSubscriptions.last()).size();</span>
+<span class="fc bfc" id="L663" title="All 2 branches covered.">        if (min &gt;= max - 1)</span>
+            // if minimum and maximum numbers of partitions assigned to consumers differ by at most one return true
+<span class="fc" id="L665">            return true;</span>
+
+        // create a mapping from partitions to the consumer assigned to them
+<span class="fc" id="L668">        final Map&lt;TopicPartition, String&gt; allPartitions = new HashMap&lt;&gt;();</span>
+<span class="fc" id="L669">        Set&lt;Entry&lt;String, List&lt;TopicPartition&gt;&gt;&gt; assignments = currentAssignment.entrySet();</span>
+<span class="fc bfc" id="L670" title="All 2 branches covered.">        for (Map.Entry&lt;String, List&lt;TopicPartition&gt;&gt; entry: assignments) {</span>
+<span class="fc" id="L671">            List&lt;TopicPartition&gt; topicPartitions = entry.getValue();</span>
+<span class="fc bfc" id="L672" title="All 2 branches covered.">            for (TopicPartition topicPartition: topicPartitions) {</span>
+<span class="pc bpc" id="L673" title="1 of 2 branches missed.">                if (allPartitions.containsKey(topicPartition))</span>
+<span class="nc" id="L674">                    log.error(&quot;{} is assigned to more than one consumer.&quot;, topicPartition);</span>
+<span class="fc" id="L675">                allPartitions.put(topicPartition, entry.getKey());</span>
+<span class="fc" id="L676">            }</span>
+<span class="fc" id="L677">        }</span>
+
+        // for each consumer that does not have all the topic partitions it can get make sure none of the topic partitions it
+        // could but did not get cannot be moved to it (because that would break the balance)
+<span class="fc bfc" id="L681" title="All 2 branches covered.">        for (String consumer: sortedCurrentSubscriptions) {</span>
+<span class="fc" id="L682">            List&lt;TopicPartition&gt; consumerPartitions = currentAssignment.get(consumer);</span>
+<span class="fc" id="L683">            int consumerPartitionCount = consumerPartitions.size();</span>
+
+            // skip if this consumer already has all the topic partitions it can get
+<span class="fc" id="L686">            List&lt;String&gt; allSubscribedTopics = allSubscriptions.get(consumer);</span>
+<span class="fc" id="L687">            int maxAssignmentSize = getMaxAssignmentSize(totalPartitionCount, allSubscribedTopics, partitionsPerTopic);</span>
+
+<span class="fc bfc" id="L689" title="All 2 branches covered.">            if (consumerPartitionCount == maxAssignmentSize)</span>
+<span class="fc" id="L690">                continue;</span>
+
+            // otherwise make sure it cannot get any more
+<span class="fc bfc" id="L693" title="All 2 branches covered.">            for (String topic: allSubscribedTopics) {</span>
+<span class="fc" id="L694">                int partitionCount = partitionsPerTopic.get(topic);</span>
+<span class="fc bfc" id="L695" title="All 2 branches covered.">                for (int i = 0; i &lt; partitionCount; i++) {</span>
+<span class="fc" id="L696">                    TopicPartition topicPartition = new TopicPartition(topic, i);</span>
+<span class="fc bfc" id="L697" title="All 2 branches covered.">                    if (!currentAssignment.get(consumer).contains(topicPartition)) {</span>
+<span class="fc" id="L698">                        String otherConsumer = allPartitions.get(topicPartition);</span>
+<span class="fc" id="L699">                        int otherConsumerPartitionCount = currentAssignment.get(otherConsumer).size();</span>
+<span class="fc bfc" id="L700" title="All 2 branches covered.">                        if (consumerPartitionCount &lt; otherConsumerPartitionCount) {</span>
+<span class="fc" id="L701">                            log.debug(&quot;{} can be moved from consumer {} to consumer {} for a more balanced assignment.&quot;,</span>
+                                topicPartition, otherConsumer, consumer);
+<span class="fc" id="L703">                            return false;</span>
+                        }
+                    }
+                }
+<span class="fc" id="L707">            }</span>
+<span class="fc" id="L708">        }</span>
+<span class="fc" id="L709">        return true;</span>
+    }
+
+    /**
+     * get the maximum assigned partition size of the {@code allSubscribedTopics}
+     *
+     * @param totalPartitionCount           total partition count to be assigned
+     * @param allSubscribedTopics           the subscribed topics of a consumer
+     * @param partitionsPerTopic            The number of partitions for each subscribed topic
+     * @return                              maximum assigned partition size
+     */
+    private int getMaxAssignmentSize(int totalPartitionCount,
+                                     List&lt;String&gt; allSubscribedTopics,
+                                     Map&lt;String, Integer&gt; partitionsPerTopic) {
+        int maxAssignmentSize;
+<span class="fc bfc" id="L724" title="All 2 branches covered.">        if (allSubscribedTopics.size() == partitionsPerTopic.size()) {</span>
+<span class="fc" id="L725">            maxAssignmentSize = totalPartitionCount;</span>
+        } else {
+<span class="fc" id="L727">            maxAssignmentSize = allSubscribedTopics.stream().map(topic -&gt; partitionsPerTopic.get(topic)).reduce(0, Integer::sum);</span>
+        }
+<span class="fc" id="L729">        return maxAssignmentSize;</span>
+    }
+
+    /**
+     * @return the balance score of the given assignment, as the sum of assigned partitions size difference of all consumer pairs.
+     * A perfectly balanced assignment (with all consumers getting the same number of partitions) has a balance score of 0.
+     * Lower balance score indicates a more balanced assignment.
+     */
+    private int getBalanceScore(Map&lt;String, List&lt;TopicPartition&gt;&gt; assignment) {
+<span class="fc" id="L738">        int score = 0;</span>
+
+<span class="fc" id="L740">        Map&lt;String, Integer&gt; consumer2AssignmentSize = new HashMap&lt;&gt;();</span>
+<span class="fc bfc" id="L741" title="All 2 branches covered.">        for (Entry&lt;String, List&lt;TopicPartition&gt;&gt; entry: assignment.entrySet())</span>
+<span class="fc" id="L742">            consumer2AssignmentSize.put(entry.getKey(), entry.getValue().size());</span>
+
+<span class="fc" id="L744">        Iterator&lt;Entry&lt;String, Integer&gt;&gt; it = consumer2AssignmentSize.entrySet().iterator();</span>
+<span class="fc bfc" id="L745" title="All 2 branches covered.">        while (it.hasNext()) {</span>
+<span class="fc" id="L746">            Entry&lt;String, Integer&gt; entry = it.next();</span>
+<span class="fc" id="L747">            int consumerAssignmentSize = entry.getValue();</span>
+<span class="fc" id="L748">            it.remove();</span>
+<span class="fc bfc" id="L749" title="All 2 branches covered.">            for (Entry&lt;String, Integer&gt; otherEntry: consumer2AssignmentSize.entrySet())</span>
+<span class="fc" id="L750">                score += Math.abs(consumerAssignmentSize - otherEntry.getValue());</span>
+<span class="fc" id="L751">        }</span>
+
+<span class="fc" id="L753">        return score;</span>
+    }
+
+    /**
+     * The assignment should improve the overall balance of the partition assignments to consumers.
+     */
+    private void assignPartition(TopicPartition partition,
+                                 TreeSet&lt;String&gt; sortedCurrentSubscriptions,
+                                 Map&lt;String, List&lt;TopicPartition&gt;&gt; currentAssignment,
+                                 Map&lt;String, List&lt;String&gt;&gt; consumer2AllPotentialTopics,
+                                 Map&lt;TopicPartition, String&gt; currentPartitionConsumer) {
+<span class="pc bpc" id="L764" title="1 of 2 branches missed.">        for (String consumer: sortedCurrentSubscriptions) {</span>
+<span class="fc bfc" id="L765" title="All 2 branches covered.">            if (consumer2AllPotentialTopics.get(consumer).contains(partition.topic())) {</span>
+<span class="fc" id="L766">                sortedCurrentSubscriptions.remove(consumer);</span>
+<span class="fc" id="L767">                currentAssignment.get(consumer).add(partition);</span>
+<span class="fc" id="L768">                currentPartitionConsumer.put(partition, consumer);</span>
+<span class="fc" id="L769">                sortedCurrentSubscriptions.add(consumer);</span>
+<span class="fc" id="L770">                break;</span>
+            }
+<span class="fc" id="L772">        }</span>
+<span class="fc" id="L773">    }</span>
+
+    private boolean canParticipateInReassignment(String topic,
+                                                 Map&lt;String, List&lt;String&gt;&gt; topic2AllPotentialConsumers) {
+        // if a topic has two or more potential consumers it is subject to reassignment.
+<span class="fc bfc" id="L778" title="All 2 branches covered.">        return topic2AllPotentialConsumers.get(topic).size() &gt;= 2;</span>
+    }
+
+    private boolean canParticipateInReassignment(String consumer,
+                                                 Map&lt;String, List&lt;TopicPartition&gt;&gt; currentAssignment,
+                                                 Map&lt;String, List&lt;String&gt;&gt; consumer2AllPotentialTopics,
+                                                 Map&lt;String, List&lt;String&gt;&gt; topic2AllPotentialConsumers,
+                                                 Map&lt;String, Integer&gt; partitionsPerTopic,
+                                                 int totalPartitionCount) {
+<span class="fc" id="L787">        List&lt;TopicPartition&gt; currentPartitions = currentAssignment.get(consumer);</span>
+<span class="fc" id="L788">        int currentAssignmentSize = currentPartitions.size();</span>
+<span class="fc" id="L789">        List&lt;String&gt; allSubscribedTopics = consumer2AllPotentialTopics.get(consumer);</span>
+<span class="fc" id="L790">        int maxAssignmentSize = getMaxAssignmentSize(totalPartitionCount, allSubscribedTopics, partitionsPerTopic);</span>
+
+<span class="pc bpc" id="L792" title="1 of 2 branches missed.">        if (currentAssignmentSize &gt; maxAssignmentSize)</span>
+<span class="nc" id="L793">            log.error(&quot;The consumer {} is assigned more partitions than the maximum possible.&quot;, consumer);</span>
+
+<span class="fc bfc" id="L795" title="All 2 branches covered.">        if (currentAssignmentSize &lt; maxAssignmentSize)</span>
+            // if a consumer is not assigned all its potential partitions it is subject to reassignment
+<span class="fc" id="L797">            return true;</span>
+
+<span class="fc bfc" id="L799" title="All 2 branches covered.">        for (TopicPartition partition: currentPartitions)</span>
+            // if any of the partitions assigned to a consumer is subject to reassignment the consumer itself
+            // is subject to reassignment
+<span class="fc bfc" id="L802" title="All 2 branches covered.">            if (canParticipateInReassignment(partition.topic(), topic2AllPotentialConsumers))</span>
+<span class="fc" id="L803">                return true;</span>
+
+<span class="fc" id="L805">        return false;</span>
+    }
+
+    /**
+     * Balance the current assignment using the data structures created in the assign(...) method above.
+     */
+    private void balance(Map&lt;String, List&lt;TopicPartition&gt;&gt; currentAssignment,
+                         Map&lt;TopicPartition, ConsumerGenerationPair&gt; prevAssignment,
+                         List&lt;TopicPartition&gt; sortedPartitions,
+                         List&lt;TopicPartition&gt; unassignedPartitions,
+                         TreeSet&lt;String&gt; sortedCurrentSubscriptions,
+                         Map&lt;String, List&lt;String&gt;&gt; consumer2AllPotentialTopics,
+                         Map&lt;String, List&lt;String&gt;&gt; topic2AllPotentialConsumers,
+                         Map&lt;TopicPartition, String&gt; currentPartitionConsumer,
+                         boolean revocationRequired,
+                         Map&lt;String, Integer&gt; partitionsPerTopic,
+                         int totalPartitionCount) {
+<span class="fc" id="L822">        boolean initializing = currentAssignment.get(sortedCurrentSubscriptions.last()).isEmpty();</span>
+
+        // assign all unassigned partitions
+<span class="fc bfc" id="L825" title="All 2 branches covered.">        for (TopicPartition partition: unassignedPartitions) {</span>
+            // skip if there is no potential consumer for the topic
+<span class="pc bpc" id="L827" title="1 of 2 branches missed.">            if (topic2AllPotentialConsumers.get(partition.topic()).isEmpty())</span>
+<span class="nc" id="L828">                continue;</span>
+
+<span class="fc" id="L830">            assignPartition(partition, sortedCurrentSubscriptions, currentAssignment,</span>
+                consumer2AllPotentialTopics, currentPartitionConsumer);
+<span class="fc" id="L832">        }</span>
+
+        // narrow down the reassignment scope to only those partitions that can actually be reassigned
+<span class="fc" id="L835">        Set&lt;TopicPartition&gt; fixedPartitions = new HashSet&lt;&gt;();</span>
+<span class="fc bfc" id="L836" title="All 2 branches covered.">        for (String topic: topic2AllPotentialConsumers.keySet())</span>
+<span class="fc bfc" id="L837" title="All 2 branches covered.">            if (!canParticipateInReassignment(topic, topic2AllPotentialConsumers)) {</span>
+<span class="fc bfc" id="L838" title="All 2 branches covered.">                for (int i = 0; i &lt; partitionsPerTopic.get(topic); i++) {</span>
+<span class="fc" id="L839">                    fixedPartitions.add(new TopicPartition(topic, i));</span>
+                }
+            }
+<span class="fc" id="L842">        sortedPartitions.removeAll(fixedPartitions);</span>
+<span class="fc" id="L843">        unassignedPartitions.removeAll(fixedPartitions);</span>
+
+        // narrow down the reassignment scope to only those consumers that are subject to reassignment
+<span class="fc" id="L846">        Map&lt;String, List&lt;TopicPartition&gt;&gt; fixedAssignments = new HashMap&lt;&gt;();</span>
+<span class="fc bfc" id="L847" title="All 2 branches covered.">        for (String consumer: consumer2AllPotentialTopics.keySet())</span>
+<span class="fc bfc" id="L848" title="All 2 branches covered.">            if (!canParticipateInReassignment(consumer, currentAssignment,</span>
+                consumer2AllPotentialTopics, topic2AllPotentialConsumers, partitionsPerTopic, totalPartitionCount)) {
+<span class="fc" id="L850">                sortedCurrentSubscriptions.remove(consumer);</span>
+<span class="fc" id="L851">                fixedAssignments.put(consumer, currentAssignment.remove(consumer));</span>
+            }
+
+        // create a deep copy of the current assignment so we can revert to it if we do not get a more balanced assignment later
+<span class="fc" id="L855">        Map&lt;String, List&lt;TopicPartition&gt;&gt; preBalanceAssignment = deepCopy(currentAssignment);</span>
+<span class="fc" id="L856">        Map&lt;TopicPartition, String&gt; preBalancePartitionConsumers = new HashMap&lt;&gt;(currentPartitionConsumer);</span>
+
+        // if we don't already need to revoke something due to subscription changes, first try to balance by only moving newly added partitions
+<span class="fc bfc" id="L859" title="All 2 branches covered.">        if (!revocationRequired) {</span>
+<span class="fc" id="L860">            performReassignments(unassignedPartitions, currentAssignment, prevAssignment, sortedCurrentSubscriptions,</span>
+                consumer2AllPotentialTopics, topic2AllPotentialConsumers, currentPartitionConsumer, partitionsPerTopic, totalPartitionCount);
+        }
+
+<span class="fc" id="L864">        boolean reassignmentPerformed = performReassignments(sortedPartitions, currentAssignment, prevAssignment, sortedCurrentSubscriptions,</span>
+            consumer2AllPotentialTopics, topic2AllPotentialConsumers, currentPartitionConsumer, partitionsPerTopic, totalPartitionCount);
+
+        // if we are not preserving existing assignments and we have made changes to the current assignment
+        // make sure we are getting a more balanced assignment; otherwise, revert to previous assignment
+<span class="pc bpc" id="L869" title="1 of 6 branches missed.">        if (!initializing &amp;&amp; reassignmentPerformed &amp;&amp; getBalanceScore(currentAssignment) &gt;= getBalanceScore(preBalanceAssignment)) {</span>
+<span class="nc" id="L870">            deepCopy(preBalanceAssignment, currentAssignment);</span>
+<span class="nc" id="L871">            currentPartitionConsumer.clear();</span>
+<span class="nc" id="L872">            currentPartitionConsumer.putAll(preBalancePartitionConsumers);</span>
+        }
+
+        // add the fixed assignments (those that could not change) back
+<span class="fc bfc" id="L876" title="All 2 branches covered.">        for (Entry&lt;String, List&lt;TopicPartition&gt;&gt; entry: fixedAssignments.entrySet()) {</span>
+<span class="fc" id="L877">            String consumer = entry.getKey();</span>
+<span class="fc" id="L878">            currentAssignment.put(consumer, entry.getValue());</span>
+<span class="fc" id="L879">            sortedCurrentSubscriptions.add(consumer);</span>
+<span class="fc" id="L880">        }</span>
+
+<span class="fc" id="L882">        fixedAssignments.clear();</span>
+<span class="fc" id="L883">    }</span>
+
+    private boolean performReassignments(List&lt;TopicPartition&gt; reassignablePartitions,
+                                         Map&lt;String, List&lt;TopicPartition&gt;&gt; currentAssignment,
+                                         Map&lt;TopicPartition, ConsumerGenerationPair&gt; prevAssignment,
+                                         TreeSet&lt;String&gt; sortedCurrentSubscriptions,
+                                         Map&lt;String, List&lt;String&gt;&gt; consumer2AllPotentialTopics,
+                                         Map&lt;String, List&lt;String&gt;&gt; topic2AllPotentialConsumers,
+                                         Map&lt;TopicPartition, String&gt; currentPartitionConsumer,
+                                         Map&lt;String, Integer&gt; partitionsPerTopic,
+                                         int totalPartitionCount) {
+<span class="fc" id="L894">        boolean reassignmentPerformed = false;</span>
+        boolean modified;
+
+        // repeat reassignment until no partition can be moved to improve the balance
+        do {
+<span class="fc" id="L899">            modified = false;</span>
+            // reassign all reassignable partitions (starting from the partition with least potential consumers and if needed)
+            // until the full list is processed or a balance is achieved
+<span class="fc" id="L902">            Iterator&lt;TopicPartition&gt; partitionIterator = reassignablePartitions.iterator();</span>
+<span class="fc bfc" id="L903" title="All 4 branches covered.">            while (partitionIterator.hasNext() &amp;&amp; !isBalanced(currentAssignment, sortedCurrentSubscriptions,</span>
+                consumer2AllPotentialTopics, partitionsPerTopic, totalPartitionCount)) {
+<span class="fc" id="L905">                TopicPartition partition = partitionIterator.next();</span>
+
+                // the partition must have at least two consumers
+<span class="pc bpc" id="L908" title="1 of 2 branches missed.">                if (topic2AllPotentialConsumers.get(partition.topic()).size() &lt;= 1)</span>
+<span class="nc" id="L909">                    log.error(&quot;Expected more than one potential consumer for partition '{}'&quot;, partition);</span>
+
+                // the partition must have a current consumer
+<span class="fc" id="L912">                String consumer = currentPartitionConsumer.get(partition);</span>
+<span class="pc bpc" id="L913" title="1 of 2 branches missed.">                if (consumer == null)</span>
+<span class="nc" id="L914">                    log.error(&quot;Expected partition '{}' to be assigned to a consumer&quot;, partition);</span>
+
+<span class="fc bfc" id="L916" title="All 2 branches covered.">                if (prevAssignment.containsKey(partition) &amp;&amp;</span>
+<span class="pc bpc" id="L917" title="1 of 2 branches missed.">                    currentAssignment.get(consumer).size() &gt; currentAssignment.get(prevAssignment.get(partition).consumer).size() + 1) {</span>
+<span class="fc" id="L918">                    reassignPartition(partition, currentAssignment, sortedCurrentSubscriptions, currentPartitionConsumer, prevAssignment.get(partition).consumer);</span>
+<span class="fc" id="L919">                    reassignmentPerformed = true;</span>
+<span class="fc" id="L920">                    modified = true;</span>
+<span class="fc" id="L921">                    continue;</span>
+                }
+
+                // check if a better-suited consumer exist for the partition; if so, reassign it
+<span class="fc bfc" id="L925" title="All 2 branches covered.">                for (String otherConsumer: topic2AllPotentialConsumers.get(partition.topic())) {</span>
+<span class="fc bfc" id="L926" title="All 2 branches covered.">                    if (currentAssignment.get(consumer).size() &gt; currentAssignment.get(otherConsumer).size() + 1) {</span>
+<span class="fc" id="L927">                        reassignPartition(partition, currentAssignment, sortedCurrentSubscriptions, currentPartitionConsumer, consumer2AllPotentialTopics);</span>
+<span class="fc" id="L928">                        reassignmentPerformed = true;</span>
+<span class="fc" id="L929">                        modified = true;</span>
+<span class="fc" id="L930">                        break;</span>
+                    }
+<span class="fc" id="L932">                }</span>
+<span class="fc" id="L933">            }</span>
+<span class="fc bfc" id="L934" title="All 2 branches covered.">        } while (modified);</span>
+
+<span class="fc" id="L936">        return reassignmentPerformed;</span>
+    }
+
+    private void reassignPartition(TopicPartition partition,
+                                   Map&lt;String, List&lt;TopicPartition&gt;&gt; currentAssignment,
+                                   TreeSet&lt;String&gt; sortedCurrentSubscriptions,
+                                   Map&lt;TopicPartition, String&gt; currentPartitionConsumer,
+                                   Map&lt;String, List&lt;String&gt;&gt; consumer2AllPotentialTopics) {
+        // find the new consumer
+<span class="fc" id="L945">        String newConsumer = null;</span>
+<span class="pc bpc" id="L946" title="1 of 2 branches missed.">        for (String anotherConsumer: sortedCurrentSubscriptions) {</span>
+<span class="fc bfc" id="L947" title="All 2 branches covered.">            if (consumer2AllPotentialTopics.get(anotherConsumer).contains(partition.topic())) {</span>
+<span class="fc" id="L948">                newConsumer = anotherConsumer;</span>
+<span class="fc" id="L949">                break;</span>
+            }
+<span class="fc" id="L951">        }</span>
+
+<span class="pc bpc" id="L953" title="2 of 4 branches missed.">        assert newConsumer != null;</span>
+
+<span class="fc" id="L955">        reassignPartition(partition, currentAssignment, sortedCurrentSubscriptions, currentPartitionConsumer, newConsumer);</span>
+<span class="fc" id="L956">    }</span>
+
+    private void reassignPartition(TopicPartition partition,
+                                   Map&lt;String, List&lt;TopicPartition&gt;&gt; currentAssignment,
+                                   TreeSet&lt;String&gt; sortedCurrentSubscriptions,
+                                   Map&lt;TopicPartition, String&gt; currentPartitionConsumer,
+                                   String newConsumer) {
+<span class="fc" id="L963">        String consumer = currentPartitionConsumer.get(partition);</span>
+        // find the correct partition movement considering the stickiness requirement
+<span class="fc" id="L965">        TopicPartition partitionToBeMoved = partitionMovements.getTheActualPartitionToBeMoved(partition, consumer, newConsumer);</span>
+<span class="fc" id="L966">        processPartitionMovement(partitionToBeMoved, newConsumer, currentAssignment, sortedCurrentSubscriptions, currentPartitionConsumer);</span>
+<span class="fc" id="L967">    }</span>
+
+    private void processPartitionMovement(TopicPartition partition,
+                                          String newConsumer,
+                                          Map&lt;String, List&lt;TopicPartition&gt;&gt; currentAssignment,
+                                          TreeSet&lt;String&gt; sortedCurrentSubscriptions,
+                                          Map&lt;TopicPartition, String&gt; currentPartitionConsumer) {
+<span class="fc" id="L974">        String oldConsumer = currentPartitionConsumer.get(partition);</span>
+
+<span class="fc" id="L976">        sortedCurrentSubscriptions.remove(oldConsumer);</span>
+<span class="fc" id="L977">        sortedCurrentSubscriptions.remove(newConsumer);</span>
+
+<span class="fc" id="L979">        partitionMovements.movePartition(partition, oldConsumer, newConsumer);</span>
+
+<span class="fc" id="L981">        currentAssignment.get(oldConsumer).remove(partition);</span>
+<span class="fc" id="L982">        currentAssignment.get(newConsumer).add(partition);</span>
+<span class="fc" id="L983">        currentPartitionConsumer.put(partition, newConsumer);</span>
+<span class="fc" id="L984">        sortedCurrentSubscriptions.add(newConsumer);</span>
+<span class="fc" id="L985">        sortedCurrentSubscriptions.add(oldConsumer);</span>
+<span class="fc" id="L986">    }</span>
+
+    public boolean isSticky() {
+<span class="fc" id="L989">        return partitionMovements.isSticky();</span>
+    }
+
+    private void deepCopy(Map&lt;String, List&lt;TopicPartition&gt;&gt; source, Map&lt;String, List&lt;TopicPartition&gt;&gt; dest) {
+<span class="fc" id="L993">        dest.clear();</span>
+<span class="fc bfc" id="L994" title="All 2 branches covered.">        for (Entry&lt;String, List&lt;TopicPartition&gt;&gt; entry: source.entrySet())</span>
+<span class="fc" id="L995">            dest.put(entry.getKey(), new ArrayList&lt;&gt;(entry.getValue()));</span>
+<span class="fc" id="L996">    }</span>
+
+    private Map&lt;String, List&lt;TopicPartition&gt;&gt; deepCopy(Map&lt;String, List&lt;TopicPartition&gt;&gt; assignment) {
+<span class="fc" id="L999">        Map&lt;String, List&lt;TopicPartition&gt;&gt; copy = new HashMap&lt;&gt;();</span>
+<span class="fc" id="L1000">        deepCopy(assignment, copy);</span>
+<span class="fc" id="L1001">        return copy;</span>
+    }
+
+    private static class TopicComparator implements Comparator&lt;String&gt;, Serializable {
+        private static final long serialVersionUID = 1L;
+        private Map&lt;String, List&lt;String&gt;&gt; map;
+
+<span class="fc" id="L1008">        TopicComparator(Map&lt;String, List&lt;String&gt;&gt; map) {</span>
+<span class="fc" id="L1009">            this.map = map;</span>
+<span class="fc" id="L1010">        }</span>
+
+        @Override
+        public int compare(String o1, String o2) {
+<span class="fc" id="L1014">            int ret = map.get(o1).size() - map.get(o2).size();</span>
+<span class="fc bfc" id="L1015" title="All 2 branches covered.">            if (ret == 0) {</span>
+<span class="fc" id="L1016">                ret = o1.compareTo(o2);</span>
+            }
+<span class="fc" id="L1018">            return ret;</span>
+        }
+    }
+
+    private static class PartitionComparator implements Comparator&lt;TopicPartition&gt;, Serializable {
+        private static final long serialVersionUID = 1L;
+        private Map&lt;String, List&lt;String&gt;&gt; map;
+
+<span class="fc" id="L1026">        PartitionComparator(Map&lt;String, List&lt;String&gt;&gt; map) {</span>
+<span class="fc" id="L1027">            this.map = map;</span>
+<span class="fc" id="L1028">        }</span>
+
+        @Override
+        public int compare(TopicPartition o1, TopicPartition o2) {
+<span class="fc" id="L1032">            int ret = map.get(o1.topic()).size() - map.get(o2.topic()).size();</span>
+<span class="fc bfc" id="L1033" title="All 2 branches covered.">            if (ret == 0) {</span>
+<span class="fc" id="L1034">                ret = o1.topic().compareTo(o2.topic());</span>
+<span class="fc bfc" id="L1035" title="All 2 branches covered.">                if (ret == 0)</span>
+<span class="fc" id="L1036">                    ret = o1.partition() - o2.partition();</span>
+            }
+<span class="fc" id="L1038">            return ret;</span>
+        }
+    }
+
+    private static class SubscriptionComparator implements Comparator&lt;String&gt;, Serializable {
+        private static final long serialVersionUID = 1L;
+        private Map&lt;String, List&lt;TopicPartition&gt;&gt; map;
+
+<span class="fc" id="L1046">        SubscriptionComparator(Map&lt;String, List&lt;TopicPartition&gt;&gt; map) {</span>
+<span class="fc" id="L1047">            this.map = map;</span>
+<span class="fc" id="L1048">        }</span>
+
+        @Override
+        public int compare(String o1, String o2) {
+<span class="fc" id="L1052">            int ret = map.get(o1).size() - map.get(o2).size();</span>
+<span class="fc bfc" id="L1053" title="All 2 branches covered.">            if (ret == 0)</span>
+<span class="fc" id="L1054">                ret = o1.compareTo(o2);</span>
+<span class="fc" id="L1055">            return ret;</span>
+        }
+    }
+
+    /**
+     * This class maintains some data structures to simplify lookup of partition movements among consumers. At each point of
+     * time during a partition rebalance it keeps track of partition movements corresponding to each topic, and also possible
+     * movement (in form a &lt;code&gt;ConsumerPair&lt;/code&gt; object) for each partition.
+     */
+<span class="pc bpc" id="L1064" title="1 of 2 branches missed.">    private static class PartitionMovements {</span>
+<span class="fc" id="L1065">        private Map&lt;String, Map&lt;ConsumerPair, Set&lt;TopicPartition&gt;&gt;&gt; partitionMovementsByTopic = new HashMap&lt;&gt;();</span>
+<span class="fc" id="L1066">        private Map&lt;TopicPartition, ConsumerPair&gt; partitionMovements = new HashMap&lt;&gt;();</span>
+
+        private ConsumerPair removeMovementRecordOfPartition(TopicPartition partition) {
+<span class="fc" id="L1069">            ConsumerPair pair = partitionMovements.remove(partition);</span>
+
+<span class="fc" id="L1071">            String topic = partition.topic();</span>
+<span class="fc" id="L1072">            Map&lt;ConsumerPair, Set&lt;TopicPartition&gt;&gt; partitionMovementsForThisTopic = partitionMovementsByTopic.get(topic);</span>
+<span class="fc" id="L1073">            partitionMovementsForThisTopic.get(pair).remove(partition);</span>
+<span class="pc bpc" id="L1074" title="1 of 2 branches missed.">            if (partitionMovementsForThisTopic.get(pair).isEmpty())</span>
+<span class="fc" id="L1075">                partitionMovementsForThisTopic.remove(pair);</span>
+<span class="pc bpc" id="L1076" title="1 of 2 branches missed.">            if (partitionMovementsByTopic.get(topic).isEmpty())</span>
+<span class="nc" id="L1077">                partitionMovementsByTopic.remove(topic);</span>
+
+<span class="fc" id="L1079">            return pair;</span>
+        }
+
+        private void addPartitionMovementRecord(TopicPartition partition, ConsumerPair pair) {
+<span class="fc" id="L1083">            partitionMovements.put(partition, pair);</span>
+
+<span class="fc" id="L1085">            String topic = partition.topic();</span>
+<span class="fc bfc" id="L1086" title="All 2 branches covered.">            if (!partitionMovementsByTopic.containsKey(topic))</span>
+<span class="fc" id="L1087">                partitionMovementsByTopic.put(topic, new HashMap&lt;&gt;());</span>
+
+<span class="fc" id="L1089">            Map&lt;ConsumerPair, Set&lt;TopicPartition&gt;&gt; partitionMovementsForThisTopic = partitionMovementsByTopic.get(topic);</span>
+<span class="fc bfc" id="L1090" title="All 2 branches covered.">            if (!partitionMovementsForThisTopic.containsKey(pair))</span>
+<span class="fc" id="L1091">                partitionMovementsForThisTopic.put(pair, new HashSet&lt;&gt;());</span>
+
+<span class="fc" id="L1093">            partitionMovementsForThisTopic.get(pair).add(partition);</span>
+<span class="fc" id="L1094">        }</span>
+
+        private void movePartition(TopicPartition partition, String oldConsumer, String newConsumer) {
+<span class="fc" id="L1097">            ConsumerPair pair = new ConsumerPair(oldConsumer, newConsumer);</span>
+
+<span class="fc bfc" id="L1099" title="All 2 branches covered.">            if (partitionMovements.containsKey(partition)) {</span>
+                // this partition has previously moved
+<span class="fc" id="L1101">                ConsumerPair existingPair = removeMovementRecordOfPartition(partition);</span>
+<span class="pc bpc" id="L1102" title="2 of 4 branches missed.">                assert existingPair.dstMemberId.equals(oldConsumer);</span>
+<span class="pc bpc" id="L1103" title="1 of 2 branches missed.">                if (!existingPair.srcMemberId.equals(newConsumer)) {</span>
+                    // the partition is not moving back to its previous consumer
+                    // return new ConsumerPair2(existingPair.src, newConsumer);
+<span class="fc" id="L1106">                    addPartitionMovementRecord(partition, new ConsumerPair(existingPair.srcMemberId, newConsumer));</span>
+                }
+<span class="fc" id="L1108">            } else</span>
+<span class="fc" id="L1109">                addPartitionMovementRecord(partition, pair);</span>
+<span class="fc" id="L1110">        }</span>
+
+        private TopicPartition getTheActualPartitionToBeMoved(TopicPartition partition, String oldConsumer, String newConsumer) {
+<span class="fc" id="L1113">            String topic = partition.topic();</span>
+
+<span class="fc bfc" id="L1115" title="All 2 branches covered.">            if (!partitionMovementsByTopic.containsKey(topic))</span>
+<span class="fc" id="L1116">                return partition;</span>
+
+<span class="fc bfc" id="L1118" title="All 2 branches covered.">            if (partitionMovements.containsKey(partition)) {</span>
+                // this partition has previously moved
+<span class="pc bpc" id="L1120" title="2 of 4 branches missed.">                assert oldConsumer.equals(partitionMovements.get(partition).dstMemberId);</span>
+<span class="fc" id="L1121">                oldConsumer = partitionMovements.get(partition).srcMemberId;</span>
+            }
+
+<span class="fc" id="L1124">            Map&lt;ConsumerPair, Set&lt;TopicPartition&gt;&gt; partitionMovementsForThisTopic = partitionMovementsByTopic.get(topic);</span>
+<span class="fc" id="L1125">            ConsumerPair reversePair = new ConsumerPair(newConsumer, oldConsumer);</span>
+<span class="pc bpc" id="L1126" title="1 of 2 branches missed.">            if (!partitionMovementsForThisTopic.containsKey(reversePair))</span>
+<span class="fc" id="L1127">                return partition;</span>
+
+<span class="nc" id="L1129">            return partitionMovementsForThisTopic.get(reversePair).iterator().next();</span>
+        }
+
+        private boolean isLinked(String src, String dst, Set&lt;ConsumerPair&gt; pairs, List&lt;String&gt; currentPath) {
+<span class="pc bpc" id="L1133" title="1 of 2 branches missed.">            if (src.equals(dst))</span>
+<span class="nc" id="L1134">                return false;</span>
+
+<span class="fc bfc" id="L1136" title="All 2 branches covered.">            if (pairs.isEmpty())</span>
+<span class="fc" id="L1137">                return false;</span>
+
+<span class="pc bpc" id="L1139" title="1 of 2 branches missed.">            if (new ConsumerPair(src, dst).in(pairs)) {</span>
+<span class="nc" id="L1140">                currentPath.add(src);</span>
+<span class="nc" id="L1141">                currentPath.add(dst);</span>
+<span class="nc" id="L1142">                return true;</span>
+            }
+
+<span class="fc bfc" id="L1145" title="All 2 branches covered.">            for (ConsumerPair pair: pairs)</span>
+<span class="fc bfc" id="L1146" title="All 2 branches covered.">                if (pair.srcMemberId.equals(src)) {</span>
+<span class="fc" id="L1147">                    Set&lt;ConsumerPair&gt; reducedSet = new HashSet&lt;&gt;(pairs);</span>
+<span class="fc" id="L1148">                    reducedSet.remove(pair);</span>
+<span class="fc" id="L1149">                    currentPath.add(pair.srcMemberId);</span>
+<span class="fc" id="L1150">                    return isLinked(pair.dstMemberId, dst, reducedSet, currentPath);</span>
+                }
+
+<span class="fc" id="L1153">            return false;</span>
+        }
+
+        private boolean in(List&lt;String&gt; cycle, Set&lt;List&lt;String&gt;&gt; cycles) {
+<span class="nc" id="L1157">            List&lt;String&gt; superCycle = new ArrayList&lt;&gt;(cycle);</span>
+<span class="nc" id="L1158">            superCycle.remove(superCycle.size() - 1);</span>
+<span class="nc" id="L1159">            superCycle.addAll(cycle);</span>
+<span class="nc bnc" id="L1160" title="All 2 branches missed.">            for (List&lt;String&gt; foundCycle: cycles) {</span>
+<span class="nc bnc" id="L1161" title="All 4 branches missed.">                if (foundCycle.size() == cycle.size() &amp;&amp; Collections.indexOfSubList(superCycle, foundCycle) != -1)</span>
+<span class="nc" id="L1162">                    return true;</span>
+<span class="nc" id="L1163">            }</span>
+<span class="nc" id="L1164">            return false;</span>
+        }
+
+        private boolean hasCycles(Set&lt;ConsumerPair&gt; pairs) {
+<span class="fc" id="L1168">            Set&lt;List&lt;String&gt;&gt; cycles = new HashSet&lt;&gt;();</span>
+<span class="fc bfc" id="L1169" title="All 2 branches covered.">            for (ConsumerPair pair: pairs) {</span>
+<span class="fc" id="L1170">                Set&lt;ConsumerPair&gt; reducedPairs = new HashSet&lt;&gt;(pairs);</span>
+<span class="fc" id="L1171">                reducedPairs.remove(pair);</span>
+<span class="fc" id="L1172">                List&lt;String&gt; path = new ArrayList&lt;&gt;(Collections.singleton(pair.srcMemberId));</span>
+<span class="pc bpc" id="L1173" title="3 of 4 branches missed.">                if (isLinked(pair.dstMemberId, pair.srcMemberId, reducedPairs, path) &amp;&amp; !in(path, cycles)) {</span>
+<span class="nc" id="L1174">                    cycles.add(new ArrayList&lt;&gt;(path));</span>
+<span class="nc" id="L1175">                    log.error(&quot;A cycle of length {} was found: {}&quot;, path.size() - 1, path.toString());</span>
+                }
+<span class="fc" id="L1177">            }</span>
+
+            // for now we want to make sure there is no partition movements of the same topic between a pair of consumers.
+            // the odds of finding a cycle among more than two consumers seem to be very low (according to various randomized
+            // tests with the given sticky algorithm) that it should not worth the added complexity of handling those cases.
+<span class="pc bpc" id="L1182" title="1 of 2 branches missed.">            for (List&lt;String&gt; cycle: cycles)</span>
+<span class="nc bnc" id="L1183" title="All 2 branches missed.">                if (cycle.size() == 3) // indicates a cycle of length 2</span>
+<span class="nc" id="L1184">                    return true;</span>
+<span class="fc" id="L1185">            return false;</span>
+        }
+
+        private boolean isSticky() {
+<span class="fc bfc" id="L1189" title="All 2 branches covered.">            for (Map.Entry&lt;String, Map&lt;ConsumerPair, Set&lt;TopicPartition&gt;&gt;&gt; topicMovements: this.partitionMovementsByTopic.entrySet()) {</span>
+<span class="fc" id="L1190">                Set&lt;ConsumerPair&gt; topicMovementPairs = topicMovements.getValue().keySet();</span>
+<span class="pc bpc" id="L1191" title="1 of 2 branches missed.">                if (hasCycles(topicMovementPairs)) {</span>
+<span class="nc" id="L1192">                    log.error(&quot;Stickiness is violated for topic {}&quot;</span>
+                        + &quot;\nPartition movements for this topic occurred among the following consumer pairs:&quot;
+<span class="nc" id="L1194">                        + &quot;\n{}&quot;, topicMovements.getKey(), topicMovements.getValue().toString());</span>
+<span class="nc" id="L1195">                    return false;</span>
+                }
+<span class="fc" id="L1197">            }</span>
+
+<span class="fc" id="L1199">            return true;</span>
+        }
+    }
+
+    /**
+     * &lt;code&gt;ConsumerPair&lt;/code&gt; represents a pair of Kafka consumer ids involved in a partition reassignment. Each
+     * &lt;code&gt;ConsumerPair&lt;/code&gt; object, which contains a source (&lt;code&gt;src&lt;/code&gt;) and a destination (&lt;code&gt;dst&lt;/code&gt;)
+     * element, normally corresponds to a particular partition or topic, and indicates that the particular partition or some
+     * partition of the particular topic was moved from the source consumer to the destination consumer during the rebalance.
+     * This class is used, through the &lt;code&gt;PartitionMovements&lt;/code&gt; class, by the sticky assignor and helps in determining
+     * whether a partition reassignment results in cycles among the generated graph of consumer pairs.
+     */
+    private static class ConsumerPair {
+        private final String srcMemberId;
+        private final String dstMemberId;
+
+<span class="fc" id="L1215">        ConsumerPair(String srcMemberId, String dstMemberId) {</span>
+<span class="fc" id="L1216">            this.srcMemberId = srcMemberId;</span>
+<span class="fc" id="L1217">            this.dstMemberId = dstMemberId;</span>
+<span class="fc" id="L1218">        }</span>
+
+        public String toString() {
+<span class="nc" id="L1221">            return this.srcMemberId + &quot;-&gt;&quot; + this.dstMemberId;</span>
+        }
+
+        @Override
+        public int hashCode() {
+<span class="fc" id="L1226">            final int prime = 31;</span>
+<span class="fc" id="L1227">            int result = 1;</span>
+<span class="pc bpc" id="L1228" title="1 of 2 branches missed.">            result = prime * result + ((this.srcMemberId == null) ? 0 : this.srcMemberId.hashCode());</span>
+<span class="pc bpc" id="L1229" title="1 of 2 branches missed.">            result = prime * result + ((this.dstMemberId == null) ? 0 : this.dstMemberId.hashCode());</span>
+<span class="fc" id="L1230">            return result;</span>
+        }
+
+        @Override
+        public boolean equals(Object obj) {
+<span class="pc bpc" id="L1235" title="1 of 2 branches missed.">            if (obj == null)</span>
+<span class="nc" id="L1236">                return false;</span>
+
+<span class="pc bpc" id="L1238" title="1 of 2 branches missed.">            if (!getClass().isInstance(obj))</span>
+<span class="nc" id="L1239">                return false;</span>
+
+<span class="fc" id="L1241">            ConsumerPair otherPair = (ConsumerPair) obj;</span>
+<span class="fc bfc" id="L1242" title="All 4 branches covered.">            return this.srcMemberId.equals(otherPair.srcMemberId) &amp;&amp; this.dstMemberId.equals(otherPair.dstMemberId);</span>
+        }
+
+        private boolean in(Set&lt;ConsumerPair&gt; pairs) {
+<span class="fc bfc" id="L1246" title="All 2 branches covered.">            for (ConsumerPair pair: pairs)</span>
+<span class="pc bpc" id="L1247" title="1 of 2 branches missed.">                if (this.equals(pair))</span>
+<span class="nc" id="L1248">                    return true;</span>
+<span class="fc" id="L1249">            return false;</span>
+        }
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

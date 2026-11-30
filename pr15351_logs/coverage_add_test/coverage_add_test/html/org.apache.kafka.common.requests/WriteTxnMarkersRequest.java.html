@@ -1,0 +1,209 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>WriteTxnMarkersRequest.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common.requests</a> &gt; <span class="el_source">WriteTxnMarkersRequest.java</span></div><h1>WriteTxnMarkersRequest.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.common.requests;
+
+import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.message.WriteTxnMarkersRequestData;
+import org.apache.kafka.common.message.WriteTxnMarkersRequestData.WritableTxnMarker;
+import org.apache.kafka.common.message.WriteTxnMarkersRequestData.WritableTxnMarkerTopic;
+import org.apache.kafka.common.protocol.ApiKeys;
+import org.apache.kafka.common.protocol.ByteBufferAccessor;
+import org.apache.kafka.common.protocol.Errors;
+
+import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+
+public class WriteTxnMarkersRequest extends AbstractRequest {
+
+    public static class TxnMarkerEntry {
+        private final long producerId;
+        private final short producerEpoch;
+        private final int coordinatorEpoch;
+        private final TransactionResult result;
+        private final List&lt;TopicPartition&gt; partitions;
+
+        public TxnMarkerEntry(long producerId,
+                              short producerEpoch,
+                              int coordinatorEpoch,
+                              TransactionResult result,
+<span class="fc" id="L47">                              List&lt;TopicPartition&gt; partitions) {</span>
+<span class="fc" id="L48">            this.producerId = producerId;</span>
+<span class="fc" id="L49">            this.producerEpoch = producerEpoch;</span>
+<span class="fc" id="L50">            this.coordinatorEpoch = coordinatorEpoch;</span>
+<span class="fc" id="L51">            this.result = result;</span>
+<span class="fc" id="L52">            this.partitions = partitions;</span>
+<span class="fc" id="L53">        }</span>
+
+        public long producerId() {
+<span class="fc" id="L56">            return producerId;</span>
+        }
+
+        public short producerEpoch() {
+<span class="fc" id="L60">            return producerEpoch;</span>
+        }
+
+        public int coordinatorEpoch() {
+<span class="fc" id="L64">            return coordinatorEpoch;</span>
+        }
+
+        public TransactionResult transactionResult() {
+<span class="fc" id="L68">            return result;</span>
+        }
+
+        public List&lt;TopicPartition&gt; partitions() {
+<span class="fc" id="L72">            return partitions;</span>
+        }
+
+        @Override
+        public String toString() {
+<span class="nc" id="L77">            return &quot;TxnMarkerEntry{&quot; +</span>
+                       &quot;producerId=&quot; + producerId +
+                       &quot;, producerEpoch=&quot; + producerEpoch +
+                       &quot;, coordinatorEpoch=&quot; + coordinatorEpoch +
+                       &quot;, result=&quot; + result +
+                       &quot;, partitions=&quot; + partitions +
+                       '}';
+        }
+
+        @Override
+        public boolean equals(final Object o) {
+<span class="nc bnc" id="L88" title="All 2 branches missed.">            if (this == o) return true;</span>
+<span class="nc bnc" id="L89" title="All 4 branches missed.">            if (o == null || getClass() != o.getClass()) return false;</span>
+<span class="nc" id="L90">            final TxnMarkerEntry that = (TxnMarkerEntry) o;</span>
+<span class="nc bnc" id="L91" title="All 8 branches missed.">            return producerId == that.producerId &amp;&amp;</span>
+                       producerEpoch == that.producerEpoch &amp;&amp;
+                       coordinatorEpoch == that.coordinatorEpoch &amp;&amp;
+                       result == that.result &amp;&amp;
+<span class="nc bnc" id="L95" title="All 2 branches missed.">                       Objects.equals(partitions, that.partitions);</span>
+        }
+
+        @Override
+        public int hashCode() {
+<span class="nc" id="L100">            return Objects.hash(producerId, producerEpoch, coordinatorEpoch, result, partitions);</span>
+        }
+    }
+
+    public static class Builder extends AbstractRequest.Builder&lt;WriteTxnMarkersRequest&gt; {
+
+        public final WriteTxnMarkersRequestData data;
+
+        public Builder(WriteTxnMarkersRequestData data) {
+<span class="fc" id="L109">            super(ApiKeys.WRITE_TXN_MARKERS);</span>
+<span class="fc" id="L110">            this.data = data;</span>
+<span class="fc" id="L111">        }</span>
+
+        public Builder(short version, final List&lt;TxnMarkerEntry&gt; markers) {
+<span class="fc" id="L114">            super(ApiKeys.WRITE_TXN_MARKERS, version);</span>
+<span class="fc" id="L115">            List&lt;WritableTxnMarker&gt; dataMarkers = new ArrayList&lt;&gt;();</span>
+<span class="fc bfc" id="L116" title="All 2 branches covered.">            for (TxnMarkerEntry marker : markers) {</span>
+<span class="fc" id="L117">                final Map&lt;String, WritableTxnMarkerTopic&gt; topicMap = new HashMap&lt;&gt;();</span>
+<span class="fc bfc" id="L118" title="All 2 branches covered.">                for (TopicPartition topicPartition : marker.partitions) {</span>
+<span class="fc" id="L119">                    WritableTxnMarkerTopic topic = topicMap.getOrDefault(topicPartition.topic(),</span>
+                                                                         new WritableTxnMarkerTopic()
+<span class="fc" id="L121">                                                                             .setName(topicPartition.topic()));</span>
+<span class="fc" id="L122">                    topic.partitionIndexes().add(topicPartition.partition());</span>
+<span class="fc" id="L123">                    topicMap.put(topicPartition.topic(), topic);</span>
+<span class="fc" id="L124">                }</span>
+
+<span class="fc" id="L126">                dataMarkers.add(new WritableTxnMarker()</span>
+<span class="fc" id="L127">                                    .setProducerId(marker.producerId)</span>
+<span class="fc" id="L128">                                    .setProducerEpoch(marker.producerEpoch)</span>
+<span class="fc" id="L129">                                    .setCoordinatorEpoch(marker.coordinatorEpoch)</span>
+<span class="fc" id="L130">                                    .setTransactionResult(marker.transactionResult().id)</span>
+<span class="fc" id="L131">                                    .setTopics(new ArrayList&lt;&gt;(topicMap.values())));</span>
+<span class="fc" id="L132">            }</span>
+<span class="fc" id="L133">            this.data = new WriteTxnMarkersRequestData().setMarkers(dataMarkers);</span>
+<span class="fc" id="L134">        }</span>
+
+        @Override
+        public WriteTxnMarkersRequest build(short version) {
+<span class="fc" id="L138">            return new WriteTxnMarkersRequest(data, version);</span>
+        }
+    }
+
+    private final WriteTxnMarkersRequestData data;
+
+    private WriteTxnMarkersRequest(WriteTxnMarkersRequestData data, short version) {
+<span class="fc" id="L145">        super(ApiKeys.WRITE_TXN_MARKERS, version);</span>
+<span class="fc" id="L146">        this.data = data;</span>
+<span class="fc" id="L147">    }</span>
+
+    @Override
+    public WriteTxnMarkersRequestData data() {
+<span class="fc" id="L151">        return data;</span>
+    }
+
+    @Override
+    public WriteTxnMarkersResponse getErrorResponse(int throttleTimeMs, Throwable e) {
+<span class="fc" id="L156">        Errors error = Errors.forException(e);</span>
+
+<span class="fc" id="L158">        final Map&lt;Long, Map&lt;TopicPartition, Errors&gt;&gt; errors = new HashMap&lt;&gt;(data.markers().size());</span>
+<span class="fc bfc" id="L159" title="All 2 branches covered.">        for (WritableTxnMarker markerEntry : data.markers()) {</span>
+<span class="fc" id="L160">            Map&lt;TopicPartition, Errors&gt; errorsPerPartition = new HashMap&lt;&gt;();</span>
+<span class="fc bfc" id="L161" title="All 2 branches covered.">            for (WritableTxnMarkerTopic topic : markerEntry.topics()) {</span>
+<span class="fc bfc" id="L162" title="All 2 branches covered.">                for (Integer partitionIdx : topic.partitionIndexes()) {</span>
+<span class="fc" id="L163">                    errorsPerPartition.put(new TopicPartition(topic.name(), partitionIdx), error);</span>
+<span class="fc" id="L164">                }</span>
+<span class="fc" id="L165">            }</span>
+<span class="fc" id="L166">            errors.put(markerEntry.producerId(), errorsPerPartition);</span>
+<span class="fc" id="L167">        }</span>
+
+<span class="fc" id="L169">        return new WriteTxnMarkersResponse(errors);</span>
+    }
+
+    public List&lt;TxnMarkerEntry&gt; markers() {
+<span class="fc" id="L173">        List&lt;TxnMarkerEntry&gt; markers = new ArrayList&lt;&gt;();</span>
+<span class="fc bfc" id="L174" title="All 2 branches covered.">        for (WritableTxnMarker markerEntry : data.markers()) {</span>
+<span class="fc" id="L175">            List&lt;TopicPartition&gt; topicPartitions = new ArrayList&lt;&gt;();</span>
+<span class="fc bfc" id="L176" title="All 2 branches covered.">            for (WritableTxnMarkerTopic topic : markerEntry.topics()) {</span>
+<span class="fc bfc" id="L177" title="All 2 branches covered.">                for (Integer partitionIdx : topic.partitionIndexes()) {</span>
+<span class="fc" id="L178">                    topicPartitions.add(new TopicPartition(topic.name(), partitionIdx));</span>
+<span class="fc" id="L179">                }</span>
+<span class="fc" id="L180">            }</span>
+<span class="fc" id="L181">            markers.add(new TxnMarkerEntry(</span>
+<span class="fc" id="L182">                markerEntry.producerId(),</span>
+<span class="fc" id="L183">                markerEntry.producerEpoch(),</span>
+<span class="fc" id="L184">                markerEntry.coordinatorEpoch(),</span>
+<span class="fc" id="L185">                TransactionResult.forId(markerEntry.transactionResult()),</span>
+                topicPartitions)
+            );
+<span class="fc" id="L188">        }</span>
+<span class="fc" id="L189">        return markers;</span>
+    }
+
+    public static WriteTxnMarkersRequest parse(ByteBuffer buffer, short version) {
+<span class="fc" id="L193">        return new WriteTxnMarkersRequest(new WriteTxnMarkersRequestData(new ByteBufferAccessor(buffer), version), version);</span>
+    }
+
+    @Override
+    public boolean equals(final Object o) {
+<span class="nc bnc" id="L198" title="All 2 branches missed.">        if (this == o) return true;</span>
+<span class="nc bnc" id="L199" title="All 4 branches missed.">        if (o == null || getClass() != o.getClass()) return false;</span>
+<span class="nc" id="L200">        final WriteTxnMarkersRequest that = (WriteTxnMarkersRequest) o;</span>
+<span class="nc" id="L201">        return Objects.equals(this.data, that.data);</span>
+    }
+
+    @Override
+    public int hashCode() {
+<span class="nc" id="L206">        return Objects.hash(this.data);</span>
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

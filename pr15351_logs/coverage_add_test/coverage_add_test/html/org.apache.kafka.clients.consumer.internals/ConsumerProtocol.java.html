@@ -1,0 +1,187 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>ConsumerProtocol.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.clients.consumer.internals</a> &gt; <span class="el_source">ConsumerProtocol.java</span></div><h1>ConsumerProtocol.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.clients.consumer.internals;
+
+import org.apache.kafka.clients.consumer.ConsumerPartitionAssignor.Assignment;
+import org.apache.kafka.clients.consumer.ConsumerPartitionAssignor.Subscription;
+import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.message.ConsumerProtocolAssignment;
+import org.apache.kafka.common.message.ConsumerProtocolSubscription;
+import org.apache.kafka.common.protocol.ByteBufferAccessor;
+import org.apache.kafka.common.protocol.MessageUtil;
+import org.apache.kafka.common.protocol.types.SchemaException;
+
+import java.nio.ByteBuffer;
+import java.nio.BufferUnderflowException;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.List;
+
+/**
+ * ConsumerProtocol contains the schemas for consumer subscriptions and assignments for use with
+ * Kafka's generalized group management protocol.
+ *
+ * The current implementation assumes that future versions will not break compatibility. When
+ * it encounters a newer version, it parses it using the current format. This basically means
+ * that new versions cannot remove or reorder any of the existing fields.
+ */
+<span class="nc" id="L43">public class ConsumerProtocol {</span>
+    public static final String PROTOCOL_TYPE = &quot;consumer&quot;;
+
+    static {
+        // Safety check to ensure that both parts of the consumer protocol remain in sync.
+        if (ConsumerProtocolSubscription.LOWEST_SUPPORTED_VERSION
+                != ConsumerProtocolAssignment.LOWEST_SUPPORTED_VERSION)
+            throw new IllegalStateException(&quot;Subscription and Assignment schemas must have the &quot; +
+                &quot;same lowest version&quot;);
+
+        if (ConsumerProtocolSubscription.HIGHEST_SUPPORTED_VERSION
+                != ConsumerProtocolAssignment.HIGHEST_SUPPORTED_VERSION)
+            throw new IllegalStateException(&quot;Subscription and Assignment schemas must have the &quot; +
+                &quot;same highest version&quot;);
+<span class="fc" id="L57">    }</span>
+
+    public static short deserializeVersion(final ByteBuffer buffer) {
+        try {
+<span class="fc" id="L61">            return buffer.getShort();</span>
+<span class="nc" id="L62">        } catch (BufferUnderflowException e) {</span>
+<span class="nc" id="L63">            throw new SchemaException(&quot;Buffer underflow while parsing consumer protocol's header&quot;, e);</span>
+        }
+    }
+
+    public static ByteBuffer serializeSubscription(final Subscription subscription) {
+<span class="fc" id="L68">        return serializeSubscription(subscription, ConsumerProtocolSubscription.HIGHEST_SUPPORTED_VERSION);</span>
+    }
+
+    public static ByteBuffer serializeSubscription(final Subscription subscription, short version) {
+<span class="fc" id="L72">        version = checkSubscriptionVersion(version);</span>
+
+<span class="fc" id="L74">        ConsumerProtocolSubscription data = new ConsumerProtocolSubscription();</span>
+
+<span class="fc" id="L76">        List&lt;String&gt; topics = new ArrayList&lt;&gt;(subscription.topics());</span>
+<span class="fc" id="L77">        Collections.sort(topics);</span>
+<span class="fc" id="L78">        data.setTopics(topics);</span>
+
+<span class="fc bfc" id="L80" title="All 2 branches covered.">        data.setUserData(subscription.userData() != null ? subscription.userData().duplicate() : null);</span>
+
+<span class="fc" id="L82">        List&lt;TopicPartition&gt; ownedPartitions = new ArrayList&lt;&gt;(subscription.ownedPartitions());</span>
+<span class="fc" id="L83">        ownedPartitions.sort(Comparator.comparing(TopicPartition::topic).thenComparing(TopicPartition::partition));</span>
+<span class="fc" id="L84">        ConsumerProtocolSubscription.TopicPartition partition = null;</span>
+<span class="fc bfc" id="L85" title="All 2 branches covered.">        for (TopicPartition tp : ownedPartitions) {</span>
+<span class="pc bpc" id="L86" title="1 of 4 branches missed.">            if (partition == null || !partition.topic().equals(tp.topic())) {</span>
+<span class="fc" id="L87">                partition = new ConsumerProtocolSubscription.TopicPartition().setTopic(tp.topic());</span>
+<span class="fc" id="L88">                data.ownedPartitions().add(partition);</span>
+            }
+<span class="fc" id="L90">            partition.partitions().add(tp.partition());</span>
+<span class="fc" id="L91">        }</span>
+
+<span class="fc" id="L93">        return MessageUtil.toVersionPrefixedByteBuffer(version, data);</span>
+    }
+
+    public static Subscription deserializeSubscription(final ByteBuffer buffer, short version) {
+<span class="fc" id="L97">        version = checkSubscriptionVersion(version);</span>
+
+        try {
+<span class="fc" id="L100">            ConsumerProtocolSubscription data =</span>
+                new ConsumerProtocolSubscription(new ByteBufferAccessor(buffer), version);
+
+<span class="fc" id="L103">            List&lt;TopicPartition&gt; ownedPartitions = new ArrayList&lt;&gt;();</span>
+<span class="fc bfc" id="L104" title="All 2 branches covered.">            for (ConsumerProtocolSubscription.TopicPartition tp : data.ownedPartitions()) {</span>
+<span class="fc bfc" id="L105" title="All 2 branches covered.">                for (Integer partition : tp.partitions()) {</span>
+<span class="fc" id="L106">                    ownedPartitions.add(new TopicPartition(tp.topic(), partition));</span>
+<span class="fc" id="L107">                }</span>
+<span class="fc" id="L108">            }</span>
+
+<span class="fc" id="L110">            return new Subscription(</span>
+<span class="fc" id="L111">                data.topics(),</span>
+<span class="fc bfc" id="L112" title="All 2 branches covered.">                data.userData() != null ? data.userData().duplicate() : null,</span>
+                ownedPartitions);
+<span class="nc" id="L114">        } catch (BufferUnderflowException e) {</span>
+<span class="nc" id="L115">            throw new SchemaException(&quot;Buffer underflow while parsing consumer protocol's subscription&quot;, e);</span>
+        }
+    }
+
+    public static Subscription deserializeSubscription(final ByteBuffer buffer) {
+<span class="fc" id="L120">        return deserializeSubscription(buffer, deserializeVersion(buffer));</span>
+    }
+
+    public static ByteBuffer serializeAssignment(final Assignment assignment) {
+<span class="fc" id="L124">        return serializeAssignment(assignment, ConsumerProtocolAssignment.HIGHEST_SUPPORTED_VERSION);</span>
+    }
+
+    public static ByteBuffer serializeAssignment(final Assignment assignment, short version) {
+<span class="fc" id="L128">        version = checkAssignmentVersion(version);</span>
+
+<span class="fc" id="L130">        ConsumerProtocolAssignment data = new ConsumerProtocolAssignment();</span>
+<span class="fc bfc" id="L131" title="All 2 branches covered.">        data.setUserData(assignment.userData() != null ? assignment.userData().duplicate() : null);</span>
+<span class="fc" id="L132">        assignment.partitions().forEach(tp -&gt; {</span>
+<span class="fc" id="L133">            ConsumerProtocolAssignment.TopicPartition partition = data.assignedPartitions().find(tp.topic());</span>
+<span class="fc bfc" id="L134" title="All 2 branches covered.">            if (partition == null) {</span>
+<span class="fc" id="L135">                partition = new ConsumerProtocolAssignment.TopicPartition().setTopic(tp.topic());</span>
+<span class="fc" id="L136">                data.assignedPartitions().add(partition);</span>
+            }
+<span class="fc" id="L138">            partition.partitions().add(tp.partition());</span>
+<span class="fc" id="L139">        });</span>
+<span class="fc" id="L140">        return MessageUtil.toVersionPrefixedByteBuffer(version, data);</span>
+    }
+
+    public static Assignment deserializeAssignment(final ByteBuffer buffer, short version) {
+<span class="fc" id="L144">        version = checkAssignmentVersion(version);</span>
+
+        try {
+<span class="fc" id="L147">            ConsumerProtocolAssignment data =</span>
+                new ConsumerProtocolAssignment(new ByteBufferAccessor(buffer), version);
+
+<span class="fc" id="L150">            List&lt;TopicPartition&gt; assignedPartitions = new ArrayList&lt;&gt;();</span>
+<span class="fc bfc" id="L151" title="All 2 branches covered.">            for (ConsumerProtocolAssignment.TopicPartition tp : data.assignedPartitions()) {</span>
+<span class="fc bfc" id="L152" title="All 2 branches covered.">                for (Integer partition : tp.partitions()) {</span>
+<span class="fc" id="L153">                    assignedPartitions.add(new TopicPartition(tp.topic(), partition));</span>
+<span class="fc" id="L154">                }</span>
+<span class="fc" id="L155">            }</span>
+
+<span class="fc" id="L157">            return new Assignment(</span>
+                assignedPartitions,
+<span class="fc bfc" id="L159" title="All 2 branches covered.">                data.userData() != null ? data.userData().duplicate() : null);</span>
+<span class="nc" id="L160">        } catch (BufferUnderflowException e) {</span>
+<span class="nc" id="L161">            throw new SchemaException(&quot;Buffer underflow while parsing consumer protocol's assignment&quot;, e);</span>
+        }
+    }
+
+    public static Assignment deserializeAssignment(final ByteBuffer buffer) {
+<span class="fc" id="L166">        return deserializeAssignment(buffer, deserializeVersion(buffer));</span>
+    }
+
+    private static short checkSubscriptionVersion(final short version) {
+<span class="pc bpc" id="L170" title="1 of 2 branches missed.">        if (version &lt; ConsumerProtocolSubscription.LOWEST_SUPPORTED_VERSION)</span>
+<span class="nc" id="L171">            throw new SchemaException(&quot;Unsupported subscription version: &quot; + version);</span>
+<span class="fc bfc" id="L172" title="All 2 branches covered.">        else if (version &gt; ConsumerProtocolSubscription.HIGHEST_SUPPORTED_VERSION)</span>
+<span class="fc" id="L173">            return ConsumerProtocolSubscription.HIGHEST_SUPPORTED_VERSION;</span>
+        else
+<span class="fc" id="L175">            return version;</span>
+    }
+
+    private static short checkAssignmentVersion(final short version) {
+<span class="pc bpc" id="L179" title="1 of 2 branches missed.">        if (version &lt; ConsumerProtocolAssignment.LOWEST_SUPPORTED_VERSION)</span>
+<span class="nc" id="L180">            throw new SchemaException(&quot;Unsupported assignment version: &quot; + version);</span>
+<span class="fc bfc" id="L181" title="All 2 branches covered.">        else if (version &gt; ConsumerProtocolAssignment.HIGHEST_SUPPORTED_VERSION)</span>
+<span class="fc" id="L182">            return ConsumerProtocolAssignment.HIGHEST_SUPPORTED_VERSION;</span>
+        else
+<span class="fc" id="L184">            return version;</span>
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

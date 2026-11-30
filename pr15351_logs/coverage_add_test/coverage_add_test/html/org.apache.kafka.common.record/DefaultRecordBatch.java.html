@@ -1,0 +1,755 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>DefaultRecordBatch.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common.record</a> &gt; <span class="el_source">DefaultRecordBatch.java</span></div><h1>DefaultRecordBatch.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.common.record;
+
+import org.apache.kafka.common.InvalidRecordException;
+import org.apache.kafka.common.KafkaException;
+import org.apache.kafka.common.errors.CorruptRecordException;
+import org.apache.kafka.common.header.Header;
+import org.apache.kafka.common.utils.BufferSupplier;
+import org.apache.kafka.common.utils.ByteBufferOutputStream;
+import org.apache.kafka.common.utils.ByteUtils;
+import org.apache.kafka.common.utils.CloseableIterator;
+import org.apache.kafka.common.utils.Crc32C;
+
+import java.io.DataInputStream;
+import java.io.EOFException;
+import java.io.IOException;
+import java.nio.BufferUnderflowException;
+import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Iterator;
+import java.util.List;
+import java.util.NoSuchElementException;
+import java.util.Objects;
+
+import static org.apache.kafka.common.record.Records.LOG_OVERHEAD;
+
+/**
+ * RecordBatch implementation for magic 2 and above. The schema is given below:
+ *
+ * RecordBatch =&gt;
+ *  BaseOffset =&gt; Int64
+ *  Length =&gt; Int32
+ *  PartitionLeaderEpoch =&gt; Int32
+ *  Magic =&gt; Int8
+ *  CRC =&gt; Uint32
+ *  Attributes =&gt; Int16
+ *  LastOffsetDelta =&gt; Int32 // also serves as LastSequenceDelta
+ *  FirstTimestamp =&gt; Int64
+ *  MaxTimestamp =&gt; Int64
+ *  ProducerId =&gt; Int64
+ *  ProducerEpoch =&gt; Int16
+ *  BaseSequence =&gt; Int32
+ *  Records =&gt; [Record]
+ *
+ * Note that when compression is enabled (see attributes below), the compressed record data is serialized
+ * directly following the count of the number of records.
+ *
+ * The CRC covers the data from the attributes to the end of the batch (i.e. all the bytes that follow the CRC). It is
+ * located after the magic byte, which means that clients must parse the magic byte before deciding how to interpret
+ * the bytes between the batch length and the magic byte. The partition leader epoch field is not included in the CRC
+ * computation to avoid the need to recompute the CRC when this field is assigned for every batch that is received by
+ * the broker. The CRC-32C (Castagnoli) polynomial is used for the computation.
+ *
+ * On Compaction: Unlike the older message formats, magic v2 and above preserves the first and last offset/sequence
+ * numbers from the original batch when the log is cleaned. This is required in order to be able to restore the
+ * producer's state when the log is reloaded. If we did not retain the last sequence number, then following
+ * a partition leader failure, once the new leader has rebuilt the producer state from the log, the next sequence
+ * expected number would no longer be in sync with what was written by the client. This would cause an
+ * unexpected OutOfOrderSequence error, which is typically fatal. The base sequence number must be preserved for
+ * duplicate checking: the broker checks incoming Produce requests for duplicates by verifying that the first and
+ * last sequence numbers of the incoming batch match the last from that producer.
+ *
+ * Note that if all of the records in a batch are removed during compaction, the broker may still retain an empty
+ * batch header in order to preserve the producer sequence information as described above. These empty batches
+ * are retained only until either a new sequence number is written by the corresponding producer or the producerId
+ * is expired from lack of activity.
+ *
+ * There is no similar need to preserve the timestamp from the original batch after compaction. The FirstTimestamp
+ * field therefore always reflects the timestamp of the first record in the batch. If the batch is empty, the
+ * FirstTimestamp will be set to -1 (NO_TIMESTAMP).
+ *
+ * Similarly, the MaxTimestamp field reflects the maximum timestamp of the current records if the timestamp type
+ * is CREATE_TIME. For LOG_APPEND_TIME, on the other hand, the MaxTimestamp field reflects the timestamp set
+ * by the broker and is preserved after compaction. Additionally, the MaxTimestamp of an empty batch always retains
+ * the previous value prior to becoming empty.
+ *
+ * The current attributes are given below:
+ *
+ *  -------------------------------------------------------------------------------------------------
+ *  | Unused (6-15) | Control (5) | Transactional (4) | Timestamp Type (3) | Compression Type (0-2) |
+ *  -------------------------------------------------------------------------------------------------
+ */
+public class DefaultRecordBatch extends AbstractRecordBatch implements MutableRecordBatch {
+    static final int BASE_OFFSET_OFFSET = 0;
+    static final int BASE_OFFSET_LENGTH = 8;
+    static final int LENGTH_OFFSET = BASE_OFFSET_OFFSET + BASE_OFFSET_LENGTH;
+    static final int LENGTH_LENGTH = 4;
+    static final int PARTITION_LEADER_EPOCH_OFFSET = LENGTH_OFFSET + LENGTH_LENGTH;
+    static final int PARTITION_LEADER_EPOCH_LENGTH = 4;
+    static final int MAGIC_OFFSET = PARTITION_LEADER_EPOCH_OFFSET + PARTITION_LEADER_EPOCH_LENGTH;
+    static final int MAGIC_LENGTH = 1;
+    static final int CRC_OFFSET = MAGIC_OFFSET + MAGIC_LENGTH;
+    static final int CRC_LENGTH = 4;
+    static final int ATTRIBUTES_OFFSET = CRC_OFFSET + CRC_LENGTH;
+    static final int ATTRIBUTE_LENGTH = 2;
+    public static final int LAST_OFFSET_DELTA_OFFSET = ATTRIBUTES_OFFSET + ATTRIBUTE_LENGTH;
+    static final int LAST_OFFSET_DELTA_LENGTH = 4;
+    static final int FIRST_TIMESTAMP_OFFSET = LAST_OFFSET_DELTA_OFFSET + LAST_OFFSET_DELTA_LENGTH;
+    static final int FIRST_TIMESTAMP_LENGTH = 8;
+    static final int MAX_TIMESTAMP_OFFSET = FIRST_TIMESTAMP_OFFSET + FIRST_TIMESTAMP_LENGTH;
+    static final int MAX_TIMESTAMP_LENGTH = 8;
+    static final int PRODUCER_ID_OFFSET = MAX_TIMESTAMP_OFFSET + MAX_TIMESTAMP_LENGTH;
+    static final int PRODUCER_ID_LENGTH = 8;
+    static final int PRODUCER_EPOCH_OFFSET = PRODUCER_ID_OFFSET + PRODUCER_ID_LENGTH;
+    static final int PRODUCER_EPOCH_LENGTH = 2;
+    static final int BASE_SEQUENCE_OFFSET = PRODUCER_EPOCH_OFFSET + PRODUCER_EPOCH_LENGTH;
+    static final int BASE_SEQUENCE_LENGTH = 4;
+    public static final int RECORDS_COUNT_OFFSET = BASE_SEQUENCE_OFFSET + BASE_SEQUENCE_LENGTH;
+    static final int RECORDS_COUNT_LENGTH = 4;
+    static final int RECORDS_OFFSET = RECORDS_COUNT_OFFSET + RECORDS_COUNT_LENGTH;
+    public static final int RECORD_BATCH_OVERHEAD = RECORDS_OFFSET;
+
+    private static final byte COMPRESSION_CODEC_MASK = 0x07;
+    private static final byte TRANSACTIONAL_FLAG_MASK = 0x10;
+    private static final int CONTROL_FLAG_MASK = 0x20;
+    private static final byte TIMESTAMP_TYPE_MASK = 0x08;
+
+    private static final int MAX_SKIP_BUFFER_SIZE = 2048;
+
+    private final ByteBuffer buffer;
+
+<span class="fc" id="L138">    DefaultRecordBatch(ByteBuffer buffer) {</span>
+<span class="fc" id="L139">        this.buffer = buffer;</span>
+<span class="fc" id="L140">    }</span>
+
+    @Override
+    public byte magic() {
+<span class="fc" id="L144">        return buffer.get(MAGIC_OFFSET);</span>
+    }
+
+    @Override
+    public void ensureValid() {
+<span class="fc bfc" id="L149" title="All 2 branches covered.">        if (sizeInBytes() &lt; RECORD_BATCH_OVERHEAD)</span>
+<span class="fc" id="L150">            throw new CorruptRecordException(&quot;Record batch is corrupt (the size &quot; + sizeInBytes() +</span>
+                    &quot; is smaller than the minimum allowed overhead &quot; + RECORD_BATCH_OVERHEAD + &quot;)&quot;);
+
+<span class="fc bfc" id="L153" title="All 2 branches covered.">        if (!isValid())</span>
+<span class="fc" id="L154">            throw new CorruptRecordException(&quot;Record is corrupt (stored crc = &quot; + checksum()</span>
+<span class="fc" id="L155">                    + &quot;, computed crc = &quot; + computeChecksum() + &quot;)&quot;);</span>
+<span class="fc" id="L156">    }</span>
+
+    /**
+     * Get the timestamp of the first record in this batch. It is always the create time of the record even if the
+     * timestamp type of the batch is log append time.
+     *
+     * @return The first timestamp or {@link RecordBatch#NO_TIMESTAMP} if the batch is empty
+     */
+    public long firstTimestamp() {
+<span class="fc" id="L165">        return buffer.getLong(FIRST_TIMESTAMP_OFFSET);</span>
+    }
+
+    @Override
+    public long maxTimestamp() {
+<span class="fc" id="L170">        return buffer.getLong(MAX_TIMESTAMP_OFFSET);</span>
+    }
+
+    @Override
+    public TimestampType timestampType() {
+<span class="fc bfc" id="L175" title="All 2 branches covered.">        return (attributes() &amp; TIMESTAMP_TYPE_MASK) == 0 ? TimestampType.CREATE_TIME : TimestampType.LOG_APPEND_TIME;</span>
+    }
+
+    @Override
+    public long baseOffset() {
+<span class="fc" id="L180">        return buffer.getLong(BASE_OFFSET_OFFSET);</span>
+    }
+
+    @Override
+    public long lastOffset() {
+<span class="fc" id="L185">        return baseOffset() + lastOffsetDelta();</span>
+    }
+
+    @Override
+    public long producerId() {
+<span class="fc" id="L190">        return buffer.getLong(PRODUCER_ID_OFFSET);</span>
+    }
+
+    @Override
+    public short producerEpoch() {
+<span class="fc" id="L195">        return buffer.getShort(PRODUCER_EPOCH_OFFSET);</span>
+    }
+
+    @Override
+    public int baseSequence() {
+<span class="fc" id="L200">        return buffer.getInt(BASE_SEQUENCE_OFFSET);</span>
+    }
+
+    private int lastOffsetDelta() {
+<span class="fc" id="L204">        return buffer.getInt(LAST_OFFSET_DELTA_OFFSET);</span>
+    }
+
+    @Override
+    public int lastSequence() {
+<span class="fc" id="L209">        int baseSequence = baseSequence();</span>
+<span class="fc bfc" id="L210" title="All 2 branches covered.">        if (baseSequence == RecordBatch.NO_SEQUENCE)</span>
+<span class="fc" id="L211">            return RecordBatch.NO_SEQUENCE;</span>
+<span class="fc" id="L212">        return incrementSequence(baseSequence, lastOffsetDelta());</span>
+    }
+
+    @Override
+    public CompressionType compressionType() {
+<span class="fc" id="L217">        return CompressionType.forId(attributes() &amp; COMPRESSION_CODEC_MASK);</span>
+    }
+
+    @Override
+    public int sizeInBytes() {
+<span class="fc" id="L222">        return LOG_OVERHEAD + buffer.getInt(LENGTH_OFFSET);</span>
+    }
+
+    private int count() {
+<span class="fc" id="L226">        return buffer.getInt(RECORDS_COUNT_OFFSET);</span>
+    }
+
+    @Override
+    public Integer countOrNull() {
+<span class="fc" id="L231">        return count();</span>
+    }
+
+    @Override
+    public void writeTo(ByteBuffer buffer) {
+<span class="nc" id="L236">        buffer.put(this.buffer.duplicate());</span>
+<span class="nc" id="L237">    }</span>
+
+    @Override
+    public void writeTo(ByteBufferOutputStream outputStream) {
+<span class="fc" id="L241">        outputStream.write(this.buffer.duplicate());</span>
+<span class="fc" id="L242">    }</span>
+
+    @Override
+    public boolean isTransactional() {
+<span class="fc bfc" id="L246" title="All 2 branches covered.">        return (attributes() &amp; TRANSACTIONAL_FLAG_MASK) &gt; 0;</span>
+    }
+
+    @Override
+    public boolean isControlBatch() {
+<span class="fc bfc" id="L251" title="All 2 branches covered.">        return (attributes() &amp; CONTROL_FLAG_MASK) &gt; 0;</span>
+    }
+
+    @Override
+    public int partitionLeaderEpoch() {
+<span class="fc" id="L256">        return buffer.getInt(PARTITION_LEADER_EPOCH_OFFSET);</span>
+    }
+
+    public DataInputStream recordInputStream(BufferSupplier bufferSupplier) {
+<span class="fc" id="L260">        final ByteBuffer buffer = this.buffer.duplicate();</span>
+<span class="fc" id="L261">        buffer.position(RECORDS_OFFSET);</span>
+<span class="fc" id="L262">        return new DataInputStream(compressionType().wrapForInput(buffer, magic(), bufferSupplier));</span>
+    }
+
+    private CloseableIterator&lt;Record&gt; compressedIterator(BufferSupplier bufferSupplier, boolean skipKeyValue) {
+<span class="fc" id="L266">        final DataInputStream inputStream = recordInputStream(bufferSupplier);</span>
+
+<span class="fc bfc" id="L268" title="All 2 branches covered.">        if (skipKeyValue) {</span>
+            // this buffer is used to skip length delimited fields like key, value, headers
+<span class="fc" id="L270">            byte[] skipArray = new byte[MAX_SKIP_BUFFER_SIZE];</span>
+
+<span class="fc" id="L272">            return new StreamRecordIterator(inputStream) {</span>
+                @Override
+                protected Record doReadRecord(long baseOffset, long firstTimestamp, int baseSequence, Long logAppendTime) throws IOException {
+<span class="fc" id="L275">                    return DefaultRecord.readPartiallyFrom(inputStream, skipArray, baseOffset, firstTimestamp, baseSequence, logAppendTime);</span>
+                }
+            };
+        } else {
+<span class="fc" id="L279">            return new StreamRecordIterator(inputStream) {</span>
+                @Override
+                protected Record doReadRecord(long baseOffset, long firstTimestamp, int baseSequence, Long logAppendTime) throws IOException {
+<span class="fc" id="L282">                    return DefaultRecord.readFrom(inputStream, baseOffset, firstTimestamp, baseSequence, logAppendTime);</span>
+                }
+            };
+        }
+    }
+
+    private CloseableIterator&lt;Record&gt; uncompressedIterator() {
+<span class="fc" id="L289">        final ByteBuffer buffer = this.buffer.duplicate();</span>
+<span class="fc" id="L290">        buffer.position(RECORDS_OFFSET);</span>
+<span class="fc" id="L291">        return new RecordIterator() {</span>
+            @Override
+            protected Record readNext(long baseOffset, long firstTimestamp, int baseSequence, Long logAppendTime) {
+                try {
+<span class="fc" id="L295">                    return DefaultRecord.readFrom(buffer, baseOffset, firstTimestamp, baseSequence, logAppendTime);</span>
+<span class="fc" id="L296">                } catch (BufferUnderflowException e) {</span>
+<span class="fc" id="L297">                    throw new InvalidRecordException(&quot;Incorrect declared batch size, premature EOF reached&quot;);</span>
+                }
+            }
+            @Override
+            protected boolean ensureNoneRemaining() {
+<span class="fc bfc" id="L302" title="All 2 branches covered.">                return !buffer.hasRemaining();</span>
+            }
+            @Override
+<span class="fc" id="L305">            public void close() {}</span>
+        };
+    }
+
+    @Override
+    public Iterator&lt;Record&gt; iterator() {
+<span class="fc bfc" id="L311" title="All 2 branches covered.">        if (count() == 0)</span>
+<span class="fc" id="L312">            return Collections.emptyIterator();</span>
+
+<span class="fc bfc" id="L314" title="All 2 branches covered.">        if (!isCompressed())</span>
+<span class="fc" id="L315">            return uncompressedIterator();</span>
+
+        // for a normal iterator, we cannot ensure that the underlying compression stream is closed,
+        // so we decompress the full record set here. Use cases which call for a lower memory footprint
+        // can use `streamingIterator` at the cost of additional complexity
+<span class="fc" id="L320">        try (CloseableIterator&lt;Record&gt; iterator = compressedIterator(BufferSupplier.NO_CACHING, false)) {</span>
+<span class="fc" id="L321">            List&lt;Record&gt; records = new ArrayList&lt;&gt;(count());</span>
+<span class="fc bfc" id="L322" title="All 2 branches covered.">            while (iterator.hasNext())</span>
+<span class="fc" id="L323">                records.add(iterator.next());</span>
+<span class="fc" id="L324">            return records.iterator();</span>
+        }
+    }
+
+    @Override
+    public CloseableIterator&lt;Record&gt; skipKeyValueIterator(BufferSupplier bufferSupplier) {
+<span class="pc bpc" id="L330" title="1 of 2 branches missed.">        if (count() == 0) {</span>
+<span class="nc" id="L331">            return CloseableIterator.wrap(Collections.emptyIterator());</span>
+        }
+
+        /*
+         * For uncompressed iterator, it is actually not worth skipping key / value / headers at all since
+         * its ByteBufferInputStream's skip() function is less efficient compared with just reading it actually
+         * as it will allocate new byte array.
+         */
+<span class="pc bpc" id="L339" title="1 of 2 branches missed.">        if (!isCompressed())</span>
+<span class="nc" id="L340">            return uncompressedIterator();</span>
+
+        // we define this to be a closable iterator so that caller (i.e. the log validator) needs to close it
+        // while we can save memory footprint of not decompressing the full record set ahead of time
+<span class="fc" id="L344">        return compressedIterator(bufferSupplier, true);</span>
+    }
+
+    @Override
+    public CloseableIterator&lt;Record&gt; shallowIterator() {
+<span class="fc" id="L349">        return new CloseableIterator&lt;Record&gt;() {</span>
+<span class="fc" id="L350">            private boolean hasNext = true;</span>
+            @Override
+            public void close() {
+
+<span class="fc" id="L354">            }</span>
+
+            @Override
+            public boolean hasNext() {
+<span class="fc" id="L358">                return hasNext;</span>
+            }
+
+            @Override
+            public Record next() {
+<span class="pc bpc" id="L363" title="1 of 2 branches missed.">                if (!hasNext)</span>
+<span class="nc" id="L364">                    throw new NoSuchElementException();</span>
+<span class="fc" id="L365">                hasNext = false;</span>
+<span class="fc" id="L366">                return DefaultRecord.readAllRecords(sizeInBytes(), attributes(), baseOffset(),</span>
+<span class="fc" id="L367">                    firstTimestamp(), baseSequence(), buffer);</span>
+            }
+
+            @Override
+            public void remove() {
+<span class="nc" id="L372">                throw new UnsupportedOperationException();</span>
+            }
+        };
+    }
+
+    @Override
+    public CloseableIterator&lt;Record&gt; streamingIterator(BufferSupplier bufferSupplier) {
+<span class="fc bfc" id="L379" title="All 2 branches covered.">        if (isCompressed())</span>
+<span class="fc" id="L380">            return compressedIterator(bufferSupplier, false);</span>
+        else
+<span class="fc" id="L382">            return uncompressedIterator();</span>
+    }
+
+    @Override
+    public void setLastOffset(long offset) {
+<span class="fc" id="L387">        buffer.putLong(BASE_OFFSET_OFFSET, offset - lastOffsetDelta());</span>
+<span class="fc" id="L388">    }</span>
+
+    @Override
+    public void setMaxTimestamp(TimestampType timestampType, long maxTimestamp) {
+<span class="fc" id="L392">        long currentMaxTimestamp = maxTimestamp();</span>
+        // We don't need to recompute crc if the timestamp is not updated.
+<span class="pc bpc" id="L394" title="3 of 4 branches missed.">        if (timestampType() == timestampType &amp;&amp; currentMaxTimestamp == maxTimestamp)</span>
+<span class="nc" id="L395">            return;</span>
+
+<span class="fc" id="L397">        byte attributes = computeAttributes(compressionType(), timestampType, isTransactional(), isControlBatch());</span>
+<span class="fc" id="L398">        buffer.putShort(ATTRIBUTES_OFFSET, attributes);</span>
+<span class="fc" id="L399">        buffer.putLong(MAX_TIMESTAMP_OFFSET, maxTimestamp);</span>
+<span class="fc" id="L400">        long crc = computeChecksum();</span>
+<span class="fc" id="L401">        ByteUtils.writeUnsignedInt(buffer, CRC_OFFSET, crc);</span>
+<span class="fc" id="L402">    }</span>
+
+    @Override
+    public void setPartitionLeaderEpoch(int epoch) {
+<span class="fc" id="L406">        buffer.putInt(PARTITION_LEADER_EPOCH_OFFSET, epoch);</span>
+<span class="fc" id="L407">    }</span>
+
+    @Override
+    public long checksum() {
+<span class="fc" id="L411">        return ByteUtils.readUnsignedInt(buffer, CRC_OFFSET);</span>
+    }
+
+    public boolean isValid() {
+<span class="fc bfc" id="L415" title="All 4 branches covered.">        return sizeInBytes() &gt;= RECORD_BATCH_OVERHEAD &amp;&amp; checksum() == computeChecksum();</span>
+    }
+
+    private long computeChecksum() {
+<span class="fc" id="L419">        return Crc32C.compute(buffer, ATTRIBUTES_OFFSET, buffer.limit() - ATTRIBUTES_OFFSET);</span>
+    }
+
+    private byte attributes() {
+        // note we're not using the second byte of attributes
+<span class="fc" id="L424">        return (byte) buffer.getShort(ATTRIBUTES_OFFSET);</span>
+    }
+
+    @Override
+    public boolean equals(Object o) {
+<span class="nc bnc" id="L429" title="All 2 branches missed.">        if (this == o)</span>
+<span class="nc" id="L430">            return true;</span>
+<span class="nc bnc" id="L431" title="All 4 branches missed.">        if (o == null || getClass() != o.getClass())</span>
+<span class="nc" id="L432">            return false;</span>
+
+<span class="nc" id="L434">        DefaultRecordBatch that = (DefaultRecordBatch) o;</span>
+<span class="nc" id="L435">        return Objects.equals(buffer, that.buffer);</span>
+    }
+
+    @Override
+    public int hashCode() {
+<span class="nc bnc" id="L440" title="All 2 branches missed.">        return buffer != null ? buffer.hashCode() : 0;</span>
+    }
+
+    private static byte computeAttributes(CompressionType type, TimestampType timestampType,
+                                          boolean isTransactional, boolean isControl) {
+<span class="fc bfc" id="L445" title="All 2 branches covered.">        if (timestampType == TimestampType.NO_TIMESTAMP_TYPE)</span>
+<span class="fc" id="L446">            throw new IllegalArgumentException(&quot;Timestamp type must be provided to compute attributes for message &quot; +</span>
+                    &quot;format v2 and above&quot;);
+
+<span class="fc bfc" id="L449" title="All 2 branches covered.">        byte attributes = isTransactional ? TRANSACTIONAL_FLAG_MASK : 0;</span>
+<span class="fc bfc" id="L450" title="All 2 branches covered.">        if (isControl)</span>
+<span class="fc" id="L451">            attributes |= CONTROL_FLAG_MASK;</span>
+<span class="fc bfc" id="L452" title="All 2 branches covered.">        if (type.id &gt; 0)</span>
+<span class="fc" id="L453">            attributes |= COMPRESSION_CODEC_MASK &amp; type.id;</span>
+<span class="fc bfc" id="L454" title="All 2 branches covered.">        if (timestampType == TimestampType.LOG_APPEND_TIME)</span>
+<span class="fc" id="L455">            attributes |= TIMESTAMP_TYPE_MASK;</span>
+<span class="fc" id="L456">        return attributes;</span>
+    }
+
+    public static void writeEmptyHeader(ByteBuffer buffer,
+                                        byte magic,
+                                        long producerId,
+                                        short producerEpoch,
+                                        int baseSequence,
+                                        long baseOffset,
+                                        long lastOffset,
+                                        int partitionLeaderEpoch,
+                                        TimestampType timestampType,
+                                        long timestamp,
+                                        boolean isTransactional,
+                                        boolean isControlRecord) {
+<span class="fc" id="L471">        int offsetDelta = (int) (lastOffset - baseOffset);</span>
+<span class="fc" id="L472">        writeHeader(buffer, baseOffset, offsetDelta, DefaultRecordBatch.RECORD_BATCH_OVERHEAD, magic,</span>
+                CompressionType.NONE, timestampType, RecordBatch.NO_TIMESTAMP, timestamp, producerId,
+                producerEpoch, baseSequence, isTransactional, isControlRecord, partitionLeaderEpoch, 0);
+<span class="fc" id="L475">    }</span>
+
+    public static void writeHeader(ByteBuffer buffer,
+                                   long baseOffset,
+                                   int lastOffsetDelta,
+                                   int sizeInBytes,
+                                   byte magic,
+                                   CompressionType compressionType,
+                                   TimestampType timestampType,
+                                   long firstTimestamp,
+                                   long maxTimestamp,
+                                   long producerId,
+                                   short epoch,
+                                   int sequence,
+                                   boolean isTransactional,
+                                   boolean isControlBatch,
+                                   int partitionLeaderEpoch,
+                                   int numRecords) {
+<span class="pc bpc" id="L493" title="1 of 2 branches missed.">        if (magic &lt; RecordBatch.CURRENT_MAGIC_VALUE)</span>
+<span class="nc" id="L494">            throw new IllegalArgumentException(&quot;Invalid magic value &quot; + magic);</span>
+<span class="pc bpc" id="L495" title="1 of 4 branches missed.">        if (firstTimestamp &lt; 0 &amp;&amp; firstTimestamp != NO_TIMESTAMP)</span>
+<span class="nc" id="L496">            throw new IllegalArgumentException(&quot;Invalid message timestamp &quot; + firstTimestamp);</span>
+
+<span class="fc" id="L498">        short attributes = computeAttributes(compressionType, timestampType, isTransactional, isControlBatch);</span>
+
+<span class="fc" id="L500">        int position = buffer.position();</span>
+<span class="fc" id="L501">        buffer.putLong(position + BASE_OFFSET_OFFSET, baseOffset);</span>
+<span class="fc" id="L502">        buffer.putInt(position + LENGTH_OFFSET, sizeInBytes - LOG_OVERHEAD);</span>
+<span class="fc" id="L503">        buffer.putInt(position + PARTITION_LEADER_EPOCH_OFFSET, partitionLeaderEpoch);</span>
+<span class="fc" id="L504">        buffer.put(position + MAGIC_OFFSET, magic);</span>
+<span class="fc" id="L505">        buffer.putShort(position + ATTRIBUTES_OFFSET, attributes);</span>
+<span class="fc" id="L506">        buffer.putLong(position + FIRST_TIMESTAMP_OFFSET, firstTimestamp);</span>
+<span class="fc" id="L507">        buffer.putLong(position + MAX_TIMESTAMP_OFFSET, maxTimestamp);</span>
+<span class="fc" id="L508">        buffer.putInt(position + LAST_OFFSET_DELTA_OFFSET, lastOffsetDelta);</span>
+<span class="fc" id="L509">        buffer.putLong(position + PRODUCER_ID_OFFSET, producerId);</span>
+<span class="fc" id="L510">        buffer.putShort(position + PRODUCER_EPOCH_OFFSET, epoch);</span>
+<span class="fc" id="L511">        buffer.putInt(position + BASE_SEQUENCE_OFFSET, sequence);</span>
+<span class="fc" id="L512">        buffer.putInt(position + RECORDS_COUNT_OFFSET, numRecords);</span>
+<span class="fc" id="L513">        long crc = Crc32C.compute(buffer, ATTRIBUTES_OFFSET, sizeInBytes - ATTRIBUTES_OFFSET);</span>
+<span class="fc" id="L514">        buffer.putInt(position + CRC_OFFSET, (int) crc);</span>
+<span class="fc" id="L515">        buffer.position(position + RECORD_BATCH_OVERHEAD);</span>
+<span class="fc" id="L516">    }</span>
+
+    @Override
+    public String toString() {
+<span class="nc" id="L520">        return &quot;RecordBatch(magic=&quot; + magic() + &quot;, offsets=[&quot; + baseOffset() + &quot;, &quot; + lastOffset() + &quot;], &quot; +</span>
+<span class="nc" id="L521">                &quot;sequence=[&quot; + baseSequence() + &quot;, &quot; + lastSequence() + &quot;], &quot; +</span>
+<span class="nc" id="L522">                &quot;isTransactional=&quot; + isTransactional() + &quot;, isControlBatch=&quot; + isControlBatch() + &quot;, &quot; +</span>
+<span class="nc" id="L523">                &quot;compression=&quot; + compressionType() + &quot;, timestampType=&quot; + timestampType() + &quot;, crc=&quot; + checksum() + &quot;)&quot;;</span>
+    }
+
+    public static int sizeInBytes(long baseOffset, Iterable&lt;Record&gt; records) {
+<span class="nc" id="L527">        Iterator&lt;Record&gt; iterator = records.iterator();</span>
+<span class="nc bnc" id="L528" title="All 2 branches missed.">        if (!iterator.hasNext())</span>
+<span class="nc" id="L529">            return 0;</span>
+
+<span class="nc" id="L531">        int size = RECORD_BATCH_OVERHEAD;</span>
+<span class="nc" id="L532">        Long firstTimestamp = null;</span>
+<span class="nc bnc" id="L533" title="All 2 branches missed.">        while (iterator.hasNext()) {</span>
+<span class="nc" id="L534">            Record record = iterator.next();</span>
+<span class="nc" id="L535">            int offsetDelta = (int) (record.offset() - baseOffset);</span>
+<span class="nc bnc" id="L536" title="All 2 branches missed.">            if (firstTimestamp == null)</span>
+<span class="nc" id="L537">                firstTimestamp = record.timestamp();</span>
+<span class="nc" id="L538">            long timestampDelta = record.timestamp() - firstTimestamp;</span>
+<span class="nc" id="L539">            size += DefaultRecord.sizeInBytes(offsetDelta, timestampDelta, record.key(), record.value(),</span>
+<span class="nc" id="L540">                    record.headers());</span>
+<span class="nc" id="L541">        }</span>
+<span class="nc" id="L542">        return size;</span>
+    }
+
+    public static int sizeInBytes(Iterable&lt;SimpleRecord&gt; records) {
+<span class="fc" id="L546">        Iterator&lt;SimpleRecord&gt; iterator = records.iterator();</span>
+<span class="pc bpc" id="L547" title="1 of 2 branches missed.">        if (!iterator.hasNext())</span>
+<span class="nc" id="L548">            return 0;</span>
+
+<span class="fc" id="L550">        int size = RECORD_BATCH_OVERHEAD;</span>
+<span class="fc" id="L551">        int offsetDelta = 0;</span>
+<span class="fc" id="L552">        Long firstTimestamp = null;</span>
+<span class="fc bfc" id="L553" title="All 2 branches covered.">        while (iterator.hasNext()) {</span>
+<span class="fc" id="L554">            SimpleRecord record = iterator.next();</span>
+<span class="fc bfc" id="L555" title="All 2 branches covered.">            if (firstTimestamp == null)</span>
+<span class="fc" id="L556">                firstTimestamp = record.timestamp();</span>
+<span class="fc" id="L557">            long timestampDelta = record.timestamp() - firstTimestamp;</span>
+<span class="fc" id="L558">            size += DefaultRecord.sizeInBytes(offsetDelta++, timestampDelta, record.key(), record.value(),</span>
+<span class="fc" id="L559">                    record.headers());</span>
+<span class="fc" id="L560">        }</span>
+<span class="fc" id="L561">        return size;</span>
+    }
+
+    /**
+     * Get an upper bound on the size of a batch with only a single record using a given key and value. This
+     * is only an estimate because it does not take into account additional overhead from the compression
+     * algorithm used.
+     */
+    static int estimateBatchSizeUpperBound(ByteBuffer key, ByteBuffer value, Header[] headers) {
+<span class="fc" id="L570">        return RECORD_BATCH_OVERHEAD + DefaultRecord.recordSizeUpperBound(key, value, headers);</span>
+    }
+
+    public static int incrementSequence(int sequence, int increment) {
+<span class="fc bfc" id="L574" title="All 2 branches covered.">        if (sequence &gt; Integer.MAX_VALUE - increment)</span>
+<span class="fc" id="L575">            return increment - (Integer.MAX_VALUE - sequence) - 1;</span>
+<span class="fc" id="L576">        return sequence + increment;</span>
+    }
+
+    public static int decrementSequence(int sequence, int decrement) {
+<span class="fc bfc" id="L580" title="All 2 branches covered.">        if (sequence &lt; decrement)</span>
+<span class="fc" id="L581">            return Integer.MAX_VALUE - (decrement - sequence) + 1;</span>
+<span class="fc" id="L582">        return sequence - decrement;</span>
+    }
+
+    private abstract class RecordIterator implements CloseableIterator&lt;Record&gt; {
+        private final Long logAppendTime;
+        private final long baseOffset;
+        private final long firstTimestamp;
+        private final int baseSequence;
+        private final int numRecords;
+<span class="fc" id="L591">        private int readRecords = 0;</span>
+
+<span class="fc" id="L593">        RecordIterator() {</span>
+<span class="fc bfc" id="L594" title="All 2 branches covered.">            this.logAppendTime = timestampType() == TimestampType.LOG_APPEND_TIME ? maxTimestamp() : null;</span>
+<span class="fc" id="L595">            this.baseOffset = baseOffset();</span>
+<span class="fc" id="L596">            this.firstTimestamp = firstTimestamp();</span>
+<span class="fc" id="L597">            this.baseSequence = baseSequence();</span>
+<span class="fc" id="L598">            int numRecords = count();</span>
+<span class="pc bpc" id="L599" title="1 of 2 branches missed.">            if (numRecords &lt; 0)</span>
+<span class="nc" id="L600">                throw new InvalidRecordException(&quot;Found invalid record count &quot; + numRecords + &quot; in magic v&quot; +</span>
+<span class="nc" id="L601">                        magic() + &quot; batch&quot;);</span>
+<span class="fc" id="L602">            this.numRecords = numRecords;</span>
+<span class="fc" id="L603">        }</span>
+
+        @Override
+        public boolean hasNext() {
+<span class="fc bfc" id="L607" title="All 2 branches covered.">            return readRecords &lt; numRecords;</span>
+        }
+
+        @Override
+        public Record next() {
+<span class="pc bpc" id="L612" title="1 of 2 branches missed.">            if (readRecords &gt;= numRecords)</span>
+<span class="nc" id="L613">                throw new NoSuchElementException();</span>
+
+<span class="fc" id="L615">            readRecords++;</span>
+<span class="fc" id="L616">            Record rec = readNext(baseOffset, firstTimestamp, baseSequence, logAppendTime);</span>
+<span class="fc bfc" id="L617" title="All 2 branches covered.">            if (readRecords == numRecords) {</span>
+                // Validate that the actual size of the batch is equal to declared size
+                // by checking that after reading declared number of items, there no items left
+                // (overflow case, i.e. reading past buffer end is checked elsewhere).
+<span class="fc bfc" id="L621" title="All 2 branches covered.">                if (!ensureNoneRemaining())</span>
+<span class="fc" id="L622">                    throw new InvalidRecordException(&quot;Incorrect declared batch size, records still remaining in file&quot;);</span>
+            }
+<span class="fc" id="L624">            return rec;</span>
+        }
+
+        protected abstract Record readNext(long baseOffset, long firstTimestamp, int baseSequence, Long logAppendTime);
+
+        protected abstract boolean ensureNoneRemaining();
+
+        @Override
+        public void remove() {
+<span class="nc" id="L633">            throw new UnsupportedOperationException();</span>
+        }
+
+    }
+
+    private abstract class StreamRecordIterator extends RecordIterator {
+        private final DataInputStream inputStream;
+
+<span class="fc" id="L641">        StreamRecordIterator(DataInputStream inputStream) {</span>
+<span class="fc" id="L642">            super();</span>
+<span class="fc" id="L643">            this.inputStream = inputStream;</span>
+<span class="fc" id="L644">        }</span>
+
+        abstract Record doReadRecord(long baseOffset, long firstTimestamp, int baseSequence, Long logAppendTime) throws IOException;
+
+        @Override
+        protected Record readNext(long baseOffset, long firstTimestamp, int baseSequence, Long logAppendTime) {
+            try {
+<span class="fc" id="L651">                return doReadRecord(baseOffset, firstTimestamp, baseSequence, logAppendTime);</span>
+<span class="fc" id="L652">            } catch (EOFException e) {</span>
+<span class="fc" id="L653">                throw new InvalidRecordException(&quot;Incorrect declared batch size, premature EOF reached&quot;);</span>
+<span class="nc" id="L654">            } catch (IOException e) {</span>
+<span class="nc" id="L655">                throw new KafkaException(&quot;Failed to decompress record stream&quot;, e);</span>
+            }
+        }
+
+        @Override
+        protected boolean ensureNoneRemaining() {
+            try {
+<span class="fc bfc" id="L662" title="All 2 branches covered.">                return inputStream.read() == -1;</span>
+<span class="nc" id="L663">            } catch (IOException e) {</span>
+<span class="nc" id="L664">                throw new KafkaException(&quot;Error checking for remaining bytes after reading batch&quot;, e);</span>
+            }
+        }
+
+        @Override
+        public void close() {
+            try {
+<span class="fc" id="L671">                inputStream.close();</span>
+<span class="nc" id="L672">            } catch (IOException e) {</span>
+<span class="nc" id="L673">                throw new KafkaException(&quot;Failed to close record stream&quot;, e);</span>
+<span class="fc" id="L674">            }</span>
+<span class="fc" id="L675">        }</span>
+    }
+
+    static class DefaultFileChannelRecordBatch extends FileLogInputStream.FileChannelRecordBatch {
+
+        DefaultFileChannelRecordBatch(long offset,
+                                      byte magic,
+                                      FileRecords fileRecords,
+                                      int position,
+                                      int batchSize) {
+<span class="fc" id="L685">            super(offset, magic, fileRecords, position, batchSize);</span>
+<span class="fc" id="L686">        }</span>
+
+        @Override
+        protected RecordBatch toMemoryRecordBatch(ByteBuffer buffer) {
+<span class="fc" id="L690">            return new DefaultRecordBatch(buffer);</span>
+        }
+
+        @Override
+        public long baseOffset() {
+<span class="fc" id="L695">            return offset;</span>
+        }
+
+        @Override
+        public long lastOffset() {
+<span class="fc" id="L700">            return loadBatchHeader().lastOffset();</span>
+        }
+
+        @Override
+        public long producerId() {
+<span class="fc" id="L705">            return loadBatchHeader().producerId();</span>
+        }
+
+        @Override
+        public short producerEpoch() {
+<span class="fc" id="L710">            return loadBatchHeader().producerEpoch();</span>
+        }
+
+        @Override
+        public int baseSequence() {
+<span class="fc" id="L715">            return loadBatchHeader().baseSequence();</span>
+        }
+
+        @Override
+        public int lastSequence() {
+<span class="fc" id="L720">            return loadBatchHeader().lastSequence();</span>
+        }
+
+        @Override
+        public long checksum() {
+<span class="nc" id="L725">            return loadBatchHeader().checksum();</span>
+        }
+
+        @Override
+        public Integer countOrNull() {
+<span class="fc" id="L730">            return loadBatchHeader().countOrNull();</span>
+        }
+
+        @Override
+        public boolean isTransactional() {
+<span class="fc" id="L735">            return loadBatchHeader().isTransactional();</span>
+        }
+
+        @Override
+        public boolean isControlBatch() {
+<span class="fc" id="L740">            return loadBatchHeader().isControlBatch();</span>
+        }
+
+        @Override
+        public int partitionLeaderEpoch() {
+<span class="fc" id="L745">            return loadBatchHeader().partitionLeaderEpoch();</span>
+        }
+
+        @Override
+        protected int headerSize() {
+<span class="fc" id="L750">            return RECORD_BATCH_OVERHEAD;</span>
+        }
+    }
+
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

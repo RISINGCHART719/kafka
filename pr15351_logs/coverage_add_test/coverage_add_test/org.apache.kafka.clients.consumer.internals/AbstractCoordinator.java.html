@@ -1,0 +1,1572 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>AbstractCoordinator.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.clients.consumer.internals</a> &gt; <span class="el_source">AbstractCoordinator.java</span></div><h1>AbstractCoordinator.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.clients.consumer.internals;
+
+import org.apache.kafka.clients.ClientResponse;
+import org.apache.kafka.clients.GroupRebalanceConfig;
+import org.apache.kafka.common.KafkaException;
+import org.apache.kafka.common.Node;
+import org.apache.kafka.common.errors.AuthenticationException;
+import org.apache.kafka.common.errors.DisconnectException;
+import org.apache.kafka.common.errors.FencedInstanceIdException;
+import org.apache.kafka.common.errors.GroupAuthorizationException;
+import org.apache.kafka.common.errors.GroupMaxSizeReachedException;
+import org.apache.kafka.common.errors.IllegalGenerationException;
+import org.apache.kafka.common.errors.InterruptException;
+import org.apache.kafka.common.errors.MemberIdRequiredException;
+import org.apache.kafka.common.errors.RebalanceInProgressException;
+import org.apache.kafka.common.errors.RetriableException;
+import org.apache.kafka.common.errors.UnknownMemberIdException;
+import org.apache.kafka.common.message.FindCoordinatorRequestData;
+import org.apache.kafka.common.message.FindCoordinatorResponseData.Coordinator;
+import org.apache.kafka.common.message.HeartbeatRequestData;
+import org.apache.kafka.common.message.JoinGroupRequestData;
+import org.apache.kafka.common.message.JoinGroupResponseData;
+import org.apache.kafka.common.message.LeaveGroupRequestData.MemberIdentity;
+import org.apache.kafka.common.message.LeaveGroupResponseData.MemberResponse;
+import org.apache.kafka.common.message.SyncGroupRequestData;
+import org.apache.kafka.common.metrics.Measurable;
+import org.apache.kafka.common.metrics.MetricConfig;
+import org.apache.kafka.common.metrics.Metrics;
+import org.apache.kafka.common.metrics.Sensor;
+import org.apache.kafka.common.metrics.stats.Avg;
+import org.apache.kafka.common.metrics.stats.CumulativeCount;
+import org.apache.kafka.common.metrics.stats.CumulativeSum;
+import org.apache.kafka.common.metrics.stats.Max;
+import org.apache.kafka.common.metrics.stats.Meter;
+import org.apache.kafka.common.metrics.stats.Rate;
+import org.apache.kafka.common.metrics.stats.WindowedCount;
+import org.apache.kafka.common.protocol.ApiKeys;
+import org.apache.kafka.common.protocol.Errors;
+import org.apache.kafka.common.requests.FindCoordinatorRequest;
+import org.apache.kafka.common.requests.FindCoordinatorRequest.CoordinatorType;
+import org.apache.kafka.common.requests.FindCoordinatorResponse;
+import org.apache.kafka.common.requests.HeartbeatRequest;
+import org.apache.kafka.common.requests.HeartbeatResponse;
+import org.apache.kafka.common.requests.JoinGroupRequest;
+import org.apache.kafka.common.requests.JoinGroupResponse;
+import org.apache.kafka.common.requests.LeaveGroupRequest;
+import org.apache.kafka.common.requests.LeaveGroupResponse;
+import org.apache.kafka.common.requests.OffsetCommitRequest;
+import org.apache.kafka.common.requests.SyncGroupRequest;
+import org.apache.kafka.common.requests.SyncGroupResponse;
+import org.apache.kafka.common.utils.KafkaThread;
+import org.apache.kafka.common.utils.LogContext;
+import org.apache.kafka.common.utils.Time;
+import org.apache.kafka.common.utils.Timer;
+import org.apache.kafka.common.utils.Utils;
+import org.slf4j.Logger;
+
+import java.io.Closeable;
+import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+
+/**
+ * AbstractCoordinator implements group management for a single group member by interacting with
+ * a designated Kafka broker (the coordinator). Group semantics are provided by extending this class.
+ * See {@link ConsumerCoordinator} for example usage.
+ *
+ * From a high level, Kafka's group management protocol consists of the following sequence of actions:
+ *
+ * &lt;ol&gt;
+ *     &lt;li&gt;Group Registration: Group members register with the coordinator providing their own metadata
+ *         (such as the set of topics they are interested in).&lt;/li&gt;
+ *     &lt;li&gt;Group/Leader Selection: The coordinator select the members of the group and chooses one member
+ *         as the leader.&lt;/li&gt;
+ *     &lt;li&gt;State Assignment: The leader collects the metadata from all the members of the group and
+ *         assigns state.&lt;/li&gt;
+ *     &lt;li&gt;Group Stabilization: Each member receives the state assigned by the leader and begins
+ *         processing.&lt;/li&gt;
+ * &lt;/ol&gt;
+ *
+ * To leverage this protocol, an implementation must define the format of metadata provided by each
+ * member for group registration in {@link #metadata()} and the format of the state assignment provided
+ * by the leader in {@link #performAssignment(String, String, List)} and becomes available to members in
+ * {@link #onJoinComplete(int, String, String, ByteBuffer)}.
+ *
+ * Note on locking: this class shares state between the caller and a background thread which is
+ * used for sending heartbeats after the client has joined the group. All mutable state as well as
+ * state transitions are protected with the class's monitor. Generally this means acquiring the lock
+ * before reading or writing the state of the group (e.g. generation, memberId) and holding the lock
+ * when sending a request that affects the state of the group (e.g. JoinGroup, LeaveGroup).
+ */
+public abstract class AbstractCoordinator implements Closeable {
+    public static final String HEARTBEAT_THREAD_PREFIX = &quot;kafka-coordinator-heartbeat-thread&quot;;
+    public static final int JOIN_GROUP_TIMEOUT_LAPSE = 5000;
+
+<span class="fc" id="L117">    protected enum MemberState {</span>
+<span class="fc" id="L118">        UNJOINED,             // the client is not part of a group</span>
+<span class="fc" id="L119">        PREPARING_REBALANCE,  // the client has sent the join group request, but have not received response</span>
+<span class="fc" id="L120">        COMPLETING_REBALANCE, // the client has received join group response, but have not received assignment</span>
+<span class="fc" id="L121">        STABLE;               // the client has joined and is sending heartbeats</span>
+
+        public boolean hasNotJoinedGroup() {
+<span class="fc bfc" id="L124" title="All 4 branches covered.">            return equals(UNJOINED) || equals(PREPARING_REBALANCE);</span>
+        }
+    }
+
+    private final Logger log;
+    private final Heartbeat heartbeat;
+    private final GroupCoordinatorMetrics sensors;
+    private final GroupRebalanceConfig rebalanceConfig;
+
+    protected final Time time;
+    protected final ConsumerNetworkClient client;
+
+<span class="fc" id="L136">    private Node coordinator = null;</span>
+<span class="fc" id="L137">    private boolean rejoinNeeded = true;</span>
+<span class="fc" id="L138">    private boolean needsJoinPrepare = true;</span>
+<span class="fc" id="L139">    private HeartbeatThread heartbeatThread = null;</span>
+<span class="fc" id="L140">    private RequestFuture&lt;ByteBuffer&gt; joinFuture = null;</span>
+<span class="fc" id="L141">    private RequestFuture&lt;Void&gt; findCoordinatorFuture = null;</span>
+<span class="fc" id="L142">    private volatile RuntimeException fatalFindCoordinatorException = null;</span>
+<span class="fc" id="L143">    private Generation generation = Generation.NO_GENERATION;</span>
+<span class="fc" id="L144">    private long lastRebalanceStartMs = -1L;</span>
+<span class="fc" id="L145">    private long lastRebalanceEndMs = -1L;</span>
+<span class="fc" id="L146">    private long lastTimeOfConnectionMs = -1L; // starting logging a warning only after unable to connect for a while</span>
+
+<span class="fc" id="L148">    protected MemberState state = MemberState.UNJOINED;</span>
+
+
+    /**
+     * Initialize the coordination manager.
+     */
+    public AbstractCoordinator(GroupRebalanceConfig rebalanceConfig,
+                               LogContext logContext,
+                               ConsumerNetworkClient client,
+                               Metrics metrics,
+                               String metricGrpPrefix,
+<span class="fc" id="L159">                               Time time) {</span>
+<span class="fc" id="L160">        Objects.requireNonNull(rebalanceConfig.groupId,</span>
+                               &quot;Expected a non-null group id for coordinator construction&quot;);
+<span class="fc" id="L162">        this.rebalanceConfig = rebalanceConfig;</span>
+<span class="fc" id="L163">        this.log = logContext.logger(this.getClass());</span>
+<span class="fc" id="L164">        this.client = client;</span>
+<span class="fc" id="L165">        this.time = time;</span>
+<span class="fc" id="L166">        this.heartbeat = new Heartbeat(rebalanceConfig, time);</span>
+<span class="fc" id="L167">        this.sensors = new GroupCoordinatorMetrics(metrics, metricGrpPrefix);</span>
+<span class="fc" id="L168">    }</span>
+
+    /**
+     * Unique identifier for the class of supported protocols (e.g. &quot;consumer&quot; or &quot;connect&quot;).
+     * @return Non-null protocol type name
+     */
+    protected abstract String protocolType();
+
+    /**
+     * Get the current list of protocols and their associated metadata supported
+     * by the local member. The order of the protocols in the list indicates the preference
+     * of the protocol (the first entry is the most preferred). The coordinator takes this
+     * preference into account when selecting the generation protocol (generally more preferred
+     * protocols will be selected as long as all members support them and there is no disagreement
+     * on the preference).
+     * @return Non-empty map of supported protocols and metadata
+     */
+    protected abstract JoinGroupRequestData.JoinGroupRequestProtocolCollection metadata();
+
+    /**
+     * Invoked prior to each group join or rejoin. This is typically used to perform any
+     * cleanup from the previous generation (such as committing offsets for the consumer)
+     * @param generation The previous generation or -1 if there was none
+     * @param memberId The identifier of this member in the previous group or &quot;&quot; if there was none
+     */
+    protected abstract void onJoinPrepare(int generation, String memberId);
+
+    /**
+     * Perform assignment for the group. This is used by the leader to push state to all the members
+     * of the group (e.g. to push partition assignments in the case of the new consumer)
+     * @param leaderId The id of the leader (which is this member)
+     * @param protocol The protocol selected by the coordinator
+     * @param allMemberMetadata Metadata from all members of the group
+     * @return A map from each member to their state assignment
+     */
+    protected abstract Map&lt;String, ByteBuffer&gt; performAssignment(String leaderId,
+                                                                 String protocol,
+                                                                 List&lt;JoinGroupResponseData.JoinGroupResponseMember&gt; allMemberMetadata);
+
+    /**
+     * Invoked when a group member has successfully joined a group. If this call fails with an exception,
+     * then it will be retried using the same assignment state on the next call to {@link #ensureActiveGroup()}.
+     *
+     * @param generation The generation that was joined
+     * @param memberId The identifier for the local member in the group
+     * @param protocol The protocol selected by the coordinator
+     * @param memberAssignment The assignment propagated from the group leader
+     */
+    protected abstract void onJoinComplete(int generation,
+                                           String memberId,
+                                           String protocol,
+                                           ByteBuffer memberAssignment);
+
+    /**
+     * Invoked prior to each leave group event. This is typically used to cleanup assigned partitions;
+     * note it is triggered by the consumer's API caller thread (i.e. background heartbeat thread would
+     * not trigger it even if it tries to force leaving group upon heartbeat session expiration)
+     */
+<span class="fc" id="L226">    protected void onLeavePrepare() {}</span>
+
+    /**
+     * Visible for testing.
+     *
+     * Ensure that the coordinator is ready to receive requests.
+     *
+     * @param timer Timer bounding how long this method can block
+     * @return true If coordinator discovery and initial connection succeeded, false otherwise
+     */
+    protected synchronized boolean ensureCoordinatorReady(final Timer timer) {
+<span class="fc bfc" id="L237" title="All 2 branches covered.">        if (!coordinatorUnknown())</span>
+<span class="fc" id="L238">            return true;</span>
+
+        do {
+<span class="pc bpc" id="L241" title="1 of 2 branches missed.">            if (fatalFindCoordinatorException != null) {</span>
+<span class="nc" id="L242">                final RuntimeException fatalException = fatalFindCoordinatorException;</span>
+<span class="nc" id="L243">                fatalFindCoordinatorException = null;</span>
+<span class="nc" id="L244">                throw fatalException;</span>
+            }
+<span class="fc" id="L246">            final RequestFuture&lt;Void&gt; future = lookupCoordinator();</span>
+<span class="fc" id="L247">            client.poll(future, timer);</span>
+
+<span class="fc bfc" id="L249" title="All 2 branches covered.">            if (!future.isDone()) {</span>
+                // ran out of time
+<span class="fc" id="L251">                break;</span>
+            }
+
+<span class="fc" id="L254">            RuntimeException fatalException = null;</span>
+
+<span class="fc bfc" id="L256" title="All 2 branches covered.">            if (future.failed()) {</span>
+<span class="fc bfc" id="L257" title="All 2 branches covered.">                if (future.isRetriable()) {</span>
+<span class="fc" id="L258">                    log.debug(&quot;Coordinator discovery failed, refreshing metadata&quot;, future.exception());</span>
+<span class="fc" id="L259">                    client.awaitMetadataUpdate(timer);</span>
+                } else {
+<span class="fc" id="L261">                    fatalException = future.exception();</span>
+<span class="fc" id="L262">                    log.info(&quot;FindCoordinator request hit fatal exception&quot;, fatalException);</span>
+                }
+<span class="pc bpc" id="L264" title="1 of 4 branches missed.">            } else if (coordinator != null &amp;&amp; client.isUnavailable(coordinator)) {</span>
+                // we found the coordinator, but the connection has failed, so mark
+                // it dead and backoff before retrying discovery
+<span class="fc" id="L267">                markCoordinatorUnknown(&quot;coordinator unavailable&quot;);</span>
+<span class="fc" id="L268">                timer.sleep(rebalanceConfig.retryBackoffMs);</span>
+            }
+
+<span class="fc" id="L271">            clearFindCoordinatorFuture();</span>
+<span class="fc bfc" id="L272" title="All 2 branches covered.">            if (fatalException != null)</span>
+<span class="fc" id="L273">                throw fatalException;</span>
+<span class="fc bfc" id="L274" title="All 4 branches covered.">        } while (coordinatorUnknown() &amp;&amp; timer.notExpired());</span>
+
+<span class="fc bfc" id="L276" title="All 2 branches covered.">        return !coordinatorUnknown();</span>
+    }
+
+    protected synchronized RequestFuture&lt;Void&gt; lookupCoordinator() {
+<span class="fc bfc" id="L280" title="All 2 branches covered.">        if (findCoordinatorFuture == null) {</span>
+            // find a node to ask about the coordinator
+<span class="fc" id="L282">            Node node = this.client.leastLoadedNode();</span>
+<span class="fc bfc" id="L283" title="All 2 branches covered.">            if (node == null) {</span>
+<span class="fc" id="L284">                log.debug(&quot;No broker available to send FindCoordinator request&quot;);</span>
+<span class="fc" id="L285">                return RequestFuture.noBrokersAvailable();</span>
+            } else {
+<span class="fc" id="L287">                findCoordinatorFuture = sendFindCoordinatorRequest(node);</span>
+            }
+        }
+<span class="fc" id="L290">        return findCoordinatorFuture;</span>
+    }
+
+    private synchronized void clearFindCoordinatorFuture() {
+<span class="fc" id="L294">        findCoordinatorFuture = null;</span>
+<span class="fc" id="L295">    }</span>
+
+    /**
+     * Check whether the group should be rejoined (e.g. if metadata changes) or whether a
+     * rejoin request is already in flight and needs to be completed.
+     *
+     * @return true if it should, false otherwise
+     */
+    protected synchronized boolean rejoinNeededOrPending() {
+        // if there's a pending joinFuture, we should try to complete handling it.
+<span class="fc bfc" id="L305" title="All 4 branches covered.">        return rejoinNeeded || joinFuture != null;</span>
+    }
+
+    /**
+     * Check the status of the heartbeat thread (if it is active) and indicate the liveness
+     * of the client. This must be called periodically after joining with {@link #ensureActiveGroup()}
+     * to ensure that the member stays in the group. If an interval of time longer than the
+     * provided rebalance timeout expires without calling this method, then the client will proactively
+     * leave the group.
+     *
+     * @param now current time in milliseconds
+     * @throws RuntimeException for unexpected errors raised from the heartbeat thread
+     */
+    protected synchronized void pollHeartbeat(long now) {
+<span class="fc bfc" id="L319" title="All 2 branches covered.">        if (heartbeatThread != null) {</span>
+<span class="fc bfc" id="L320" title="All 2 branches covered.">            if (heartbeatThread.hasFailed()) {</span>
+                // set the heartbeat thread to null and raise an exception. If the user catches it,
+                // the next call to ensureActiveGroup() will spawn a new heartbeat thread.
+<span class="fc" id="L323">                RuntimeException cause = heartbeatThread.failureCause();</span>
+<span class="fc" id="L324">                heartbeatThread = null;</span>
+<span class="fc" id="L325">                throw cause;</span>
+            }
+            // Awake the heartbeat thread if needed
+<span class="fc bfc" id="L328" title="All 2 branches covered.">            if (heartbeat.shouldHeartbeat(now)) {</span>
+<span class="fc" id="L329">                notify();</span>
+            }
+<span class="fc" id="L331">            heartbeat.poll(now);</span>
+        }
+<span class="fc" id="L333">    }</span>
+
+    protected synchronized long timeToNextHeartbeat(long now) {
+        // if we have not joined the group or we are preparing rebalance,
+        // we don't need to send heartbeats
+<span class="fc bfc" id="L338" title="All 2 branches covered.">        if (state.hasNotJoinedGroup())</span>
+<span class="fc" id="L339">            return Long.MAX_VALUE;</span>
+<span class="fc" id="L340">        return heartbeat.timeToNextHeartbeat(now);</span>
+    }
+
+    /**
+     * Ensure that the group is active (i.e. joined and synced)
+     */
+    public void ensureActiveGroup() {
+<span class="pc bpc" id="L347" title="1 of 2 branches missed.">        while (!ensureActiveGroup(time.timer(Long.MAX_VALUE))) {</span>
+<span class="nc" id="L348">            log.warn(&quot;still waiting to ensure active group&quot;);</span>
+        }
+<span class="fc" id="L350">    }</span>
+
+    /**
+     * Ensure the group is active (i.e., joined and synced)
+     *
+     * @param timer Timer bounding how long this method can block
+     * @throws KafkaException if the callback throws exception
+     * @return true iff the group is active
+     */
+    boolean ensureActiveGroup(final Timer timer) {
+        // always ensure that the coordinator is ready because we may have been disconnected
+        // when sending heartbeats and does not necessarily require us to rejoin the group.
+<span class="pc bpc" id="L362" title="1 of 2 branches missed.">        if (!ensureCoordinatorReady(timer)) {</span>
+<span class="nc" id="L363">            return false;</span>
+        }
+
+<span class="fc" id="L366">        startHeartbeatThreadIfNeeded();</span>
+<span class="fc" id="L367">        return joinGroupIfNeeded(timer);</span>
+    }
+
+    private synchronized void startHeartbeatThreadIfNeeded() {
+<span class="fc bfc" id="L371" title="All 2 branches covered.">        if (heartbeatThread == null) {</span>
+<span class="fc" id="L372">            heartbeatThread = new HeartbeatThread();</span>
+<span class="fc" id="L373">            heartbeatThread.start();</span>
+        }
+<span class="fc" id="L375">    }</span>
+
+    private void closeHeartbeatThread() {
+        HeartbeatThread thread;
+<span class="fc" id="L379">        synchronized (this) {</span>
+<span class="fc bfc" id="L380" title="All 2 branches covered.">            if (heartbeatThread == null)</span>
+<span class="fc" id="L381">                return;</span>
+<span class="fc" id="L382">            heartbeatThread.close();</span>
+<span class="fc" id="L383">            thread = heartbeatThread;</span>
+<span class="fc" id="L384">            heartbeatThread = null;</span>
+<span class="fc" id="L385">        }</span>
+        try {
+<span class="fc" id="L387">            thread.join();</span>
+<span class="nc" id="L388">        } catch (InterruptedException e) {</span>
+<span class="nc" id="L389">            log.warn(&quot;Interrupted while waiting for consumer heartbeat thread to close&quot;);</span>
+<span class="nc" id="L390">            throw new InterruptException(e);</span>
+<span class="fc" id="L391">        }</span>
+<span class="fc" id="L392">    }</span>
+
+    /**
+     * Joins the group without starting the heartbeat thread.
+     *
+     * If this function returns true, the state must always be in STABLE and heartbeat enabled.
+     * If this function returns false, the state can be in one of the following:
+     *  * UNJOINED: got error response but times out before being able to re-join, heartbeat disabled
+     *  * PREPARING_REBALANCE: not yet received join-group response before timeout, heartbeat disabled
+     *  * COMPLETING_REBALANCE: not yet received sync-group response before timeout, heartbeat enabled
+     *
+     * Visible for testing.
+     *
+     * @param timer Timer bounding how long this method can block
+     * @throws KafkaException if the callback throws exception
+     * @return true iff the operation succeeded
+     */
+    boolean joinGroupIfNeeded(final Timer timer) {
+<span class="fc bfc" id="L410" title="All 2 branches covered.">        while (rejoinNeededOrPending()) {</span>
+<span class="pc bpc" id="L411" title="1 of 2 branches missed.">            if (!ensureCoordinatorReady(timer)) {</span>
+<span class="nc" id="L412">                return false;</span>
+            }
+
+            // call onJoinPrepare if needed. We set a flag to make sure that we do not call it a second
+            // time if the client is woken up before a pending rebalance completes. This must be called
+            // on each iteration of the loop because an event requiring a rebalance (such as a metadata
+            // refresh which changes the matched subscription set) can occur while another rebalance is
+            // still in progress.
+<span class="fc bfc" id="L420" title="All 2 branches covered.">            if (needsJoinPrepare) {</span>
+                // need to set the flag before calling onJoinPrepare since the user callback may throw
+                // exception, in which case upon retry we should not retry onJoinPrepare either.
+<span class="fc" id="L423">                needsJoinPrepare = false;</span>
+<span class="fc" id="L424">                onJoinPrepare(generation.generationId, generation.memberId);</span>
+            }
+
+<span class="fc" id="L427">            final RequestFuture&lt;ByteBuffer&gt; future = initiateJoinGroup();</span>
+<span class="fc" id="L428">            client.poll(future, timer);</span>
+<span class="fc bfc" id="L429" title="All 2 branches covered.">            if (!future.isDone()) {</span>
+                // we ran out of time
+<span class="fc" id="L431">                return false;</span>
+            }
+
+<span class="fc bfc" id="L434" title="All 2 branches covered.">            if (future.succeeded()) {</span>
+                Generation generationSnapshot;
+                MemberState stateSnapshot;
+
+                // Generation data maybe concurrently cleared by Heartbeat thread.
+                // Can't use synchronized for {@code onJoinComplete}, because it can be long enough
+                // and shouldn't block heartbeat thread.
+                // See {@link PlaintextConsumerTest#testMaxPollIntervalMsDelayInAssignment}
+<span class="fc" id="L442">                synchronized (AbstractCoordinator.this) {</span>
+<span class="fc" id="L443">                    generationSnapshot = this.generation;</span>
+<span class="fc" id="L444">                    stateSnapshot = this.state;</span>
+<span class="fc" id="L445">                }</span>
+
+<span class="pc bpc" id="L447" title="2 of 4 branches missed.">                if (!generationSnapshot.equals(Generation.NO_GENERATION) &amp;&amp; stateSnapshot == MemberState.STABLE) {</span>
+                    // Duplicate the buffer in case `onJoinComplete` does not complete and needs to be retried.
+<span class="fc" id="L449">                    ByteBuffer memberAssignment = future.value().duplicate();</span>
+
+<span class="fc" id="L451">                    onJoinComplete(generationSnapshot.generationId, generationSnapshot.memberId, generationSnapshot.protocolName, memberAssignment);</span>
+
+                    // Generally speaking we should always resetJoinGroupFuture once the future is done, but here
+                    // we can only reset the join group future after the completion callback returns. This ensures
+                    // that if the callback is woken up, we will retry it on the next joinGroupIfNeeded.
+                    // And because of that we should explicitly trigger resetJoinGroupFuture in other conditions below.
+<span class="fc" id="L457">                    resetJoinGroupFuture();</span>
+<span class="fc" id="L458">                    needsJoinPrepare = true;</span>
+<span class="fc" id="L459">                } else {</span>
+<span class="nc" id="L460">                    final String reason = String.format(&quot;rebalance failed since the generation/state was &quot; +</span>
+                            &quot;modified by heartbeat thread to %s/%s before the rebalance callback triggered&quot;,
+                            generationSnapshot, stateSnapshot);
+
+<span class="nc" id="L464">                    resetStateAndRejoin(reason);</span>
+<span class="nc" id="L465">                    resetJoinGroupFuture();</span>
+                }
+<span class="fc" id="L467">            } else {</span>
+<span class="fc" id="L468">                final RuntimeException exception = future.exception();</span>
+
+<span class="fc" id="L470">                resetJoinGroupFuture();</span>
+<span class="fc" id="L471">                rejoinNeeded = true;</span>
+
+<span class="fc bfc" id="L473" title="All 8 branches covered.">                if (exception instanceof UnknownMemberIdException ||</span>
+                    exception instanceof IllegalGenerationException ||
+                    exception instanceof RebalanceInProgressException ||
+                    exception instanceof MemberIdRequiredException)
+<span class="fc" id="L477">                    continue;</span>
+<span class="fc bfc" id="L478" title="All 2 branches covered.">                else if (!future.isRetriable())</span>
+<span class="fc" id="L479">                    throw exception;</span>
+
+<span class="fc" id="L481">                timer.sleep(rebalanceConfig.retryBackoffMs);</span>
+            }
+<span class="fc" id="L483">        }</span>
+<span class="fc" id="L484">        return true;</span>
+    }
+
+    private synchronized void resetJoinGroupFuture() {
+<span class="fc" id="L488">        this.joinFuture = null;</span>
+<span class="fc" id="L489">    }</span>
+
+    private synchronized RequestFuture&lt;ByteBuffer&gt; initiateJoinGroup() {
+        // we store the join future in case we are woken up by the user after beginning the
+        // rebalance in the call to poll below. This ensures that we do not mistakenly attempt
+        // to rejoin before the pending rebalance has completed.
+<span class="fc bfc" id="L495" title="All 2 branches covered.">        if (joinFuture == null) {</span>
+<span class="fc" id="L496">            state = MemberState.PREPARING_REBALANCE;</span>
+            // a rebalance can be triggered consecutively if the previous one failed,
+            // in this case we would not update the start time.
+<span class="fc bfc" id="L499" title="All 2 branches covered.">            if (lastRebalanceStartMs == -1L)</span>
+<span class="fc" id="L500">                lastRebalanceStartMs = time.milliseconds();</span>
+<span class="fc" id="L501">            joinFuture = sendJoinGroupRequest();</span>
+<span class="fc" id="L502">            joinFuture.addListener(new RequestFutureListener&lt;ByteBuffer&gt;() {</span>
+                @Override
+                public void onSuccess(ByteBuffer value) {
+                    // do nothing since all the handler logic are in SyncGroupResponseHandler already
+<span class="fc" id="L506">                }</span>
+
+                @Override
+                public void onFailure(RuntimeException e) {
+                    // we handle failures below after the request finishes. if the join completes
+                    // after having been woken up, the exception is ignored and we will rejoin;
+                    // this can be triggered when either join or sync request failed
+<span class="fc" id="L513">                    synchronized (AbstractCoordinator.this) {</span>
+<span class="fc" id="L514">                        sensors.failedRebalanceSensor.record();</span>
+<span class="fc" id="L515">                    }</span>
+<span class="fc" id="L516">                }</span>
+            });
+        }
+<span class="fc" id="L519">        return joinFuture;</span>
+    }
+
+    /**
+     * Join the group and return the assignment for the next generation. This function handles both
+     * JoinGroup and SyncGroup, delegating to {@link #performAssignment(String, String, List)} if
+     * elected leader by the coordinator.
+     *
+     * NOTE: This is visible only for testing
+     *
+     * @return A request future which wraps the assignment returned from the group leader
+     */
+    RequestFuture&lt;ByteBuffer&gt; sendJoinGroupRequest() {
+<span class="pc bpc" id="L532" title="1 of 2 branches missed.">        if (coordinatorUnknown())</span>
+<span class="nc" id="L533">            return RequestFuture.coordinatorNotAvailable();</span>
+
+        // send a join group request to the coordinator
+<span class="fc" id="L536">        log.info(&quot;(Re-)joining group&quot;);</span>
+<span class="fc" id="L537">        JoinGroupRequest.Builder requestBuilder = new JoinGroupRequest.Builder(</span>
+                new JoinGroupRequestData()
+<span class="fc" id="L539">                        .setGroupId(rebalanceConfig.groupId)</span>
+<span class="fc" id="L540">                        .setSessionTimeoutMs(this.rebalanceConfig.sessionTimeoutMs)</span>
+<span class="fc" id="L541">                        .setMemberId(this.generation.memberId)</span>
+<span class="fc" id="L542">                        .setGroupInstanceId(this.rebalanceConfig.groupInstanceId.orElse(null))</span>
+<span class="fc" id="L543">                        .setProtocolType(protocolType())</span>
+<span class="fc" id="L544">                        .setProtocols(metadata())</span>
+<span class="fc" id="L545">                        .setRebalanceTimeoutMs(this.rebalanceConfig.rebalanceTimeoutMs)</span>
+        );
+
+<span class="fc" id="L548">        log.debug(&quot;Sending JoinGroup ({}) to coordinator {}&quot;, requestBuilder, this.coordinator);</span>
+
+        // Note that we override the request timeout using the rebalance timeout since that is the
+        // maximum time that it may block on the coordinator. We add an extra 5 seconds for small delays.
+<span class="fc" id="L552">        int joinGroupTimeoutMs = Math.max(client.defaultRequestTimeoutMs(),</span>
+            rebalanceConfig.rebalanceTimeoutMs + JOIN_GROUP_TIMEOUT_LAPSE);
+<span class="fc" id="L554">        return client.send(coordinator, requestBuilder, joinGroupTimeoutMs)</span>
+<span class="fc" id="L555">                .compose(new JoinGroupResponseHandler(generation));</span>
+    }
+
+    private class JoinGroupResponseHandler extends CoordinatorResponseHandler&lt;JoinGroupResponse, ByteBuffer&gt; {
+<span class="fc" id="L559">        private JoinGroupResponseHandler(final Generation generation) {</span>
+<span class="fc" id="L560">            super(generation);</span>
+<span class="fc" id="L561">        }</span>
+
+        @Override
+        public void handle(JoinGroupResponse joinResponse, RequestFuture&lt;ByteBuffer&gt; future) {
+<span class="fc" id="L565">            Errors error = joinResponse.error();</span>
+<span class="fc bfc" id="L566" title="All 2 branches covered.">            if (error == Errors.NONE) {</span>
+<span class="fc bfc" id="L567" title="All 2 branches covered.">                if (isProtocolTypeInconsistent(joinResponse.data().protocolType())) {</span>
+<span class="fc" id="L568">                    log.error(&quot;JoinGroup failed: Inconsistent Protocol Type, received {} but expected {}&quot;,</span>
+<span class="fc" id="L569">                        joinResponse.data().protocolType(), protocolType());</span>
+<span class="fc" id="L570">                    future.raise(Errors.INCONSISTENT_GROUP_PROTOCOL);</span>
+                } else {
+<span class="fc" id="L572">                    log.debug(&quot;Received successful JoinGroup response: {}&quot;, joinResponse);</span>
+<span class="fc" id="L573">                    sensors.joinSensor.record(response.requestLatencyMs());</span>
+
+<span class="fc" id="L575">                    synchronized (AbstractCoordinator.this) {</span>
+<span class="pc bpc" id="L576" title="1 of 2 branches missed.">                        if (state != MemberState.PREPARING_REBALANCE) {</span>
+                            // if the consumer was woken up before a rebalance completes, we may have already left
+                            // the group. In this case, we do not want to continue with the sync group.
+<span class="nc" id="L579">                            future.raise(new UnjoinedGroupException());</span>
+                        } else {
+<span class="fc" id="L581">                            state = MemberState.COMPLETING_REBALANCE;</span>
+
+                            // we only need to enable heartbeat thread whenever we transit to
+                            // COMPLETING_REBALANCE state since we always transit from this state to STABLE
+<span class="fc bfc" id="L585" title="All 2 branches covered.">                            if (heartbeatThread != null)</span>
+<span class="fc" id="L586">                                heartbeatThread.enable();</span>
+
+<span class="fc" id="L588">                            AbstractCoordinator.this.generation = new Generation(</span>
+<span class="fc" id="L589">                                joinResponse.data().generationId(),</span>
+<span class="fc" id="L590">                                joinResponse.data().memberId(), joinResponse.data().protocolName());</span>
+
+<span class="fc" id="L592">                            log.info(&quot;Successfully joined group with generation {}&quot;, AbstractCoordinator.this.generation);</span>
+
+<span class="fc bfc" id="L594" title="All 2 branches covered.">                            if (joinResponse.isLeader()) {</span>
+<span class="fc" id="L595">                                onJoinLeader(joinResponse).chain(future);</span>
+                            } else {
+<span class="fc" id="L597">                                onJoinFollower().chain(future);</span>
+                            }
+                        }
+<span class="fc" id="L600">                    }</span>
+                }
+<span class="pc bpc" id="L602" title="1 of 2 branches missed.">            } else if (error == Errors.COORDINATOR_LOAD_IN_PROGRESS) {</span>
+<span class="nc" id="L603">                log.info(&quot;JoinGroup failed: Coordinator {} is loading the group.&quot;, coordinator());</span>
+                // backoff and retry
+<span class="nc" id="L605">                future.raise(error);</span>
+<span class="fc bfc" id="L606" title="All 2 branches covered.">            } else if (error == Errors.UNKNOWN_MEMBER_ID) {</span>
+<span class="fc" id="L607">                log.info(&quot;JoinGroup failed: {} Need to re-join the group. Sent generation was {}&quot;,</span>
+<span class="fc" id="L608">                         error.message(), sentGeneration);</span>
+                // only need to reset the member id if generation has not been changed,
+                // then retry immediately
+<span class="fc bfc" id="L611" title="All 2 branches covered.">                if (generationUnchanged())</span>
+<span class="fc" id="L612">                    resetGenerationOnResponseError(ApiKeys.JOIN_GROUP, error);</span>
+
+<span class="fc" id="L614">                future.raise(error);</span>
+<span class="pc bpc" id="L615" title="1 of 4 branches missed.">            } else if (error == Errors.COORDINATOR_NOT_AVAILABLE</span>
+                    || error == Errors.NOT_COORDINATOR) {
+                // re-discover the coordinator and retry with backoff
+<span class="fc" id="L618">                markCoordinatorUnknown(error);</span>
+<span class="fc" id="L619">                log.info(&quot;JoinGroup failed: {} Marking coordinator unknown. Sent generation was {}&quot;,</span>
+<span class="fc" id="L620">                          error.message(), sentGeneration);</span>
+<span class="fc" id="L621">                future.raise(error);</span>
+<span class="fc bfc" id="L622" title="All 2 branches covered.">            } else if (error == Errors.FENCED_INSTANCE_ID) {</span>
+                // for join-group request, even if the generation has changed we would not expect the instance id
+                // gets fenced, and hence we always treat this as a fatal error
+<span class="fc" id="L625">                log.error(&quot;JoinGroup failed: The group instance id {} has been fenced by another instance. &quot; +</span>
+<span class="fc" id="L626">                              &quot;Sent generation was {}&quot;, rebalanceConfig.groupInstanceId, sentGeneration);</span>
+<span class="fc" id="L627">                future.raise(error);</span>
+<span class="pc bpc" id="L628" title="1 of 10 branches missed.">            } else if (error == Errors.INCONSISTENT_GROUP_PROTOCOL</span>
+                    || error == Errors.INVALID_SESSION_TIMEOUT
+                    || error == Errors.INVALID_GROUP_ID
+                    || error == Errors.GROUP_AUTHORIZATION_FAILED
+                    || error == Errors.GROUP_MAX_SIZE_REACHED) {
+                // log the error and re-throw the exception
+<span class="fc" id="L634">                log.error(&quot;JoinGroup failed due to fatal error: {}&quot;, error.message());</span>
+<span class="fc bfc" id="L635" title="All 2 branches covered.">                if (error == Errors.GROUP_MAX_SIZE_REACHED) {</span>
+<span class="fc" id="L636">                    future.raise(new GroupMaxSizeReachedException(&quot;Consumer group &quot; + rebalanceConfig.groupId +</span>
+                            &quot; already has the configured maximum number of members.&quot;));
+<span class="fc bfc" id="L638" title="All 2 branches covered.">                } else if (error == Errors.GROUP_AUTHORIZATION_FAILED) {</span>
+<span class="fc" id="L639">                    future.raise(GroupAuthorizationException.forGroupId(rebalanceConfig.groupId));</span>
+                } else {
+<span class="fc" id="L641">                    future.raise(error);</span>
+                }
+<span class="pc bpc" id="L643" title="1 of 2 branches missed.">            } else if (error == Errors.UNSUPPORTED_VERSION) {</span>
+<span class="nc" id="L644">                log.error(&quot;JoinGroup failed due to unsupported version error. Please unset field group.instance.id &quot; +</span>
+                          &quot;and retry to see if the problem resolves&quot;);
+<span class="nc" id="L646">                future.raise(error);</span>
+<span class="fc bfc" id="L647" title="All 2 branches covered.">            } else if (error == Errors.MEMBER_ID_REQUIRED) {</span>
+                // Broker requires a concrete member id to be allowed to join the group. Update member id
+                // and send another join group request in next cycle.
+<span class="fc" id="L650">                String memberId = joinResponse.data().memberId();</span>
+<span class="fc" id="L651">                log.debug(&quot;JoinGroup failed due to non-fatal error: {} Will set the member id as {} and then rejoin. &quot; +</span>
+                              &quot;Sent generation was  {}&quot;, error, memberId, sentGeneration);
+<span class="fc" id="L653">                synchronized (AbstractCoordinator.this) {</span>
+<span class="fc" id="L654">                    AbstractCoordinator.this.generation = new Generation(OffsetCommitRequest.DEFAULT_GENERATION_ID, memberId, null);</span>
+<span class="fc" id="L655">                }</span>
+<span class="fc" id="L656">                requestRejoin(&quot;need to re-join with the given member-id&quot;);</span>
+
+<span class="fc" id="L658">                future.raise(error);</span>
+<span class="pc bpc" id="L659" title="1 of 2 branches missed.">            } else if (error == Errors.REBALANCE_IN_PROGRESS) {</span>
+<span class="fc" id="L660">                log.info(&quot;JoinGroup failed due to non-fatal error: REBALANCE_IN_PROGRESS, &quot; +</span>
+                    &quot;which could indicate a replication timeout on the broker. Will retry.&quot;);
+<span class="fc" id="L662">                future.raise(error);</span>
+            } else {
+                // unexpected error, throw the exception
+<span class="nc" id="L665">                log.error(&quot;JoinGroup failed due to unexpected error: {}&quot;, error.message());</span>
+<span class="nc" id="L666">                future.raise(new KafkaException(&quot;Unexpected error in join group response: &quot; + error.message()));</span>
+            }
+<span class="fc" id="L668">        }</span>
+    }
+
+    private RequestFuture&lt;ByteBuffer&gt; onJoinFollower() {
+        // send follower's sync group with an empty assignment
+<span class="fc" id="L673">        SyncGroupRequest.Builder requestBuilder =</span>
+                new SyncGroupRequest.Builder(
+                        new SyncGroupRequestData()
+<span class="fc" id="L676">                                .setGroupId(rebalanceConfig.groupId)</span>
+<span class="fc" id="L677">                                .setMemberId(generation.memberId)</span>
+<span class="fc" id="L678">                                .setProtocolType(protocolType())</span>
+<span class="fc" id="L679">                                .setProtocolName(generation.protocolName)</span>
+<span class="fc" id="L680">                                .setGroupInstanceId(this.rebalanceConfig.groupInstanceId.orElse(null))</span>
+<span class="fc" id="L681">                                .setGenerationId(generation.generationId)</span>
+<span class="fc" id="L682">                                .setAssignments(Collections.emptyList())</span>
+                );
+<span class="fc" id="L684">        log.debug(&quot;Sending follower SyncGroup to coordinator {} at generation {}: {}&quot;, this.coordinator, this.generation, requestBuilder);</span>
+<span class="fc" id="L685">        return sendSyncGroupRequest(requestBuilder);</span>
+    }
+
+    private RequestFuture&lt;ByteBuffer&gt; onJoinLeader(JoinGroupResponse joinResponse) {
+        try {
+            // perform the leader synchronization and send back the assignment for the group
+<span class="fc" id="L691">            Map&lt;String, ByteBuffer&gt; groupAssignment = performAssignment(joinResponse.data().leader(), joinResponse.data().protocolName(),</span>
+<span class="fc" id="L692">                    joinResponse.data().members());</span>
+
+<span class="fc" id="L694">            List&lt;SyncGroupRequestData.SyncGroupRequestAssignment&gt; groupAssignmentList = new ArrayList&lt;&gt;();</span>
+<span class="fc bfc" id="L695" title="All 2 branches covered.">            for (Map.Entry&lt;String, ByteBuffer&gt; assignment : groupAssignment.entrySet()) {</span>
+<span class="fc" id="L696">                groupAssignmentList.add(new SyncGroupRequestData.SyncGroupRequestAssignment()</span>
+<span class="fc" id="L697">                        .setMemberId(assignment.getKey())</span>
+<span class="fc" id="L698">                        .setAssignment(Utils.toArray(assignment.getValue()))</span>
+                );
+<span class="fc" id="L700">            }</span>
+
+<span class="fc" id="L702">            SyncGroupRequest.Builder requestBuilder =</span>
+                    new SyncGroupRequest.Builder(
+                            new SyncGroupRequestData()
+<span class="fc" id="L705">                                    .setGroupId(rebalanceConfig.groupId)</span>
+<span class="fc" id="L706">                                    .setMemberId(generation.memberId)</span>
+<span class="fc" id="L707">                                    .setProtocolType(protocolType())</span>
+<span class="fc" id="L708">                                    .setProtocolName(generation.protocolName)</span>
+<span class="fc" id="L709">                                    .setGroupInstanceId(this.rebalanceConfig.groupInstanceId.orElse(null))</span>
+<span class="fc" id="L710">                                    .setGenerationId(generation.generationId)</span>
+<span class="fc" id="L711">                                    .setAssignments(groupAssignmentList)</span>
+                    );
+<span class="fc" id="L713">            log.debug(&quot;Sending leader SyncGroup to coordinator {} at generation {}: {}&quot;, this.coordinator, this.generation, requestBuilder);</span>
+<span class="fc" id="L714">            return sendSyncGroupRequest(requestBuilder);</span>
+<span class="nc" id="L715">        } catch (RuntimeException e) {</span>
+<span class="nc" id="L716">            return RequestFuture.failure(e);</span>
+        }
+    }
+
+    private RequestFuture&lt;ByteBuffer&gt; sendSyncGroupRequest(SyncGroupRequest.Builder requestBuilder) {
+<span class="pc bpc" id="L721" title="1 of 2 branches missed.">        if (coordinatorUnknown())</span>
+<span class="nc" id="L722">            return RequestFuture.coordinatorNotAvailable();</span>
+<span class="fc" id="L723">        return client.send(coordinator, requestBuilder)</span>
+<span class="fc" id="L724">                .compose(new SyncGroupResponseHandler(generation));</span>
+    }
+
+    private class SyncGroupResponseHandler extends CoordinatorResponseHandler&lt;SyncGroupResponse, ByteBuffer&gt; {
+<span class="fc" id="L728">        private SyncGroupResponseHandler(final Generation generation) {</span>
+<span class="fc" id="L729">            super(generation);</span>
+<span class="fc" id="L730">        }</span>
+
+        @Override
+        public void handle(SyncGroupResponse syncResponse,
+                           RequestFuture&lt;ByteBuffer&gt; future) {
+<span class="fc" id="L735">            Errors error = syncResponse.error();</span>
+<span class="fc bfc" id="L736" title="All 2 branches covered.">            if (error == Errors.NONE) {</span>
+<span class="fc bfc" id="L737" title="All 2 branches covered.">                if (isProtocolTypeInconsistent(syncResponse.data().protocolType())) {</span>
+<span class="fc" id="L738">                    log.error(&quot;SyncGroup failed due to inconsistent Protocol Type, received {} but expected {}&quot;,</span>
+<span class="fc" id="L739">                        syncResponse.data().protocolType(), protocolType());</span>
+<span class="fc" id="L740">                    future.raise(Errors.INCONSISTENT_GROUP_PROTOCOL);</span>
+                } else {
+<span class="fc" id="L742">                    log.debug(&quot;Received successful SyncGroup response: {}&quot;, syncResponse);</span>
+<span class="fc" id="L743">                    sensors.syncSensor.record(response.requestLatencyMs());</span>
+
+<span class="fc" id="L745">                    synchronized (AbstractCoordinator.this) {</span>
+<span class="pc bpc" id="L746" title="1 of 4 branches missed.">                        if (!generation.equals(Generation.NO_GENERATION) &amp;&amp; state == MemberState.COMPLETING_REBALANCE) {</span>
+                            // check protocol name only if the generation is not reset
+<span class="fc" id="L748">                            final String protocolName = syncResponse.data().protocolName();</span>
+<span class="fc bfc" id="L749" title="All 2 branches covered.">                            final boolean protocolNameInconsistent = protocolName != null &amp;&amp;</span>
+<span class="fc bfc" id="L750" title="All 2 branches covered.">                                !protocolName.equals(generation.protocolName);</span>
+
+<span class="fc bfc" id="L752" title="All 2 branches covered.">                            if (protocolNameInconsistent) {</span>
+<span class="fc" id="L753">                                log.error(&quot;SyncGroup failed due to inconsistent Protocol Name, received {} but expected {}&quot;,</span>
+<span class="fc" id="L754">                                    protocolName, generation.protocolName);</span>
+
+<span class="fc" id="L756">                                future.raise(Errors.INCONSISTENT_GROUP_PROTOCOL);</span>
+                            } else {
+<span class="fc" id="L758">                                log.info(&quot;Successfully synced group in generation {}&quot;, generation);</span>
+<span class="fc" id="L759">                                state = MemberState.STABLE;</span>
+<span class="fc" id="L760">                                rejoinNeeded = false;</span>
+                                // record rebalance latency
+<span class="fc" id="L762">                                lastRebalanceEndMs = time.milliseconds();</span>
+<span class="fc" id="L763">                                sensors.successfulRebalanceSensor.record(lastRebalanceEndMs - lastRebalanceStartMs);</span>
+<span class="fc" id="L764">                                lastRebalanceStartMs = -1L;</span>
+
+<span class="fc" id="L766">                                future.complete(ByteBuffer.wrap(syncResponse.data().assignment()));</span>
+                            }
+<span class="fc" id="L768">                        } else {</span>
+<span class="fc" id="L769">                            log.info(&quot;Generation data was cleared by heartbeat thread to {} and state is now {} before &quot; +</span>
+                                &quot;receiving SyncGroup response, marking this rebalance as failed and retry&quot;,
+<span class="fc" id="L771">                                generation, state);</span>
+                            // use ILLEGAL_GENERATION error code to let it retry immediately
+<span class="fc" id="L773">                            future.raise(Errors.ILLEGAL_GENERATION);</span>
+                        }
+<span class="fc" id="L775">                    }</span>
+                }
+            } else {
+<span class="pc bpc" id="L778" title="1 of 2 branches missed.">                if (error == Errors.GROUP_AUTHORIZATION_FAILED) {</span>
+<span class="nc" id="L779">                    future.raise(GroupAuthorizationException.forGroupId(rebalanceConfig.groupId));</span>
+<span class="fc bfc" id="L780" title="All 2 branches covered.">                } else if (error == Errors.REBALANCE_IN_PROGRESS) {</span>
+<span class="fc" id="L781">                    log.info(&quot;SyncGroup failed: The group began another rebalance. Need to re-join the group. &quot; +</span>
+                                 &quot;Sent generation was {}&quot;, sentGeneration);
+<span class="fc" id="L783">                    future.raise(error);</span>
+<span class="fc bfc" id="L784" title="All 2 branches covered.">                } else if (error == Errors.FENCED_INSTANCE_ID) {</span>
+                    // for sync-group request, even if the generation has changed we would not expect the instance id
+                    // gets fenced, and hence we always treat this as a fatal error
+<span class="fc" id="L787">                    log.error(&quot;SyncGroup failed: The group instance id {} has been fenced by another instance. &quot; +</span>
+<span class="fc" id="L788">                        &quot;Sent generation was {}&quot;, rebalanceConfig.groupInstanceId, sentGeneration);</span>
+<span class="fc" id="L789">                    future.raise(error);</span>
+<span class="fc bfc" id="L790" title="All 4 branches covered.">                } else if (error == Errors.UNKNOWN_MEMBER_ID</span>
+                        || error == Errors.ILLEGAL_GENERATION) {
+<span class="fc" id="L792">                    log.info(&quot;SyncGroup failed: {} Need to re-join the group. Sent generation was {}&quot;,</span>
+<span class="fc" id="L793">                            error.message(), sentGeneration);</span>
+<span class="fc bfc" id="L794" title="All 2 branches covered.">                    if (generationUnchanged())</span>
+<span class="fc" id="L795">                        resetGenerationOnResponseError(ApiKeys.SYNC_GROUP, error);</span>
+
+<span class="fc" id="L797">                    future.raise(error);</span>
+<span class="pc bpc" id="L798" title="2 of 4 branches missed.">                } else if (error == Errors.COORDINATOR_NOT_AVAILABLE</span>
+                        || error == Errors.NOT_COORDINATOR) {
+<span class="nc" id="L800">                    log.info(&quot;SyncGroup failed: {} Marking coordinator unknown. Sent generation was {}&quot;,</span>
+<span class="nc" id="L801">                             error.message(), sentGeneration);</span>
+<span class="nc" id="L802">                    markCoordinatorUnknown(error);</span>
+<span class="nc" id="L803">                    future.raise(error);</span>
+                } else {
+<span class="fc" id="L805">                    future.raise(new KafkaException(&quot;Unexpected error from SyncGroup: &quot; + error.message()));</span>
+                }
+            }
+<span class="fc" id="L808">        }</span>
+    }
+
+    /**
+     * Discover the current coordinator for the group. Sends a GroupMetadata request to
+     * one of the brokers. The returned future should be polled to get the result of the request.
+     * @return A request future which indicates the completion of the metadata request
+     */
+    private RequestFuture&lt;Void&gt; sendFindCoordinatorRequest(Node node) {
+        // initiate the group metadata request
+<span class="fc" id="L818">        log.info(&quot;Sending FindCoordinator request to broker {}&quot;, node);</span>
+<span class="fc" id="L819">        FindCoordinatorRequestData data = new FindCoordinatorRequestData()</span>
+<span class="fc" id="L820">                .setKeyType(CoordinatorType.GROUP.id())</span>
+<span class="fc" id="L821">                .setKey(this.rebalanceConfig.groupId);</span>
+<span class="fc" id="L822">        FindCoordinatorRequest.Builder requestBuilder = new FindCoordinatorRequest.Builder(data);</span>
+<span class="fc" id="L823">        return client.send(node, requestBuilder)</span>
+<span class="fc" id="L824">                .compose(new FindCoordinatorResponseHandler());</span>
+    }
+
+<span class="fc" id="L827">    private class FindCoordinatorResponseHandler extends RequestFutureAdapter&lt;ClientResponse, Void&gt; {</span>
+
+        @Override
+        public void onSuccess(ClientResponse resp, RequestFuture&lt;Void&gt; future) {
+<span class="fc" id="L831">            log.debug(&quot;Received FindCoordinator response {}&quot;, resp);</span>
+
+<span class="fc" id="L833">            List&lt;Coordinator&gt; coordinators = ((FindCoordinatorResponse) resp.responseBody()).coordinators();</span>
+<span class="pc bpc" id="L834" title="1 of 2 branches missed.">            if (coordinators.size() != 1) {</span>
+<span class="nc" id="L835">                log.error(&quot;Group coordinator lookup failed: Invalid response containing more than a single coordinator&quot;);</span>
+<span class="nc" id="L836">                future.raise(new IllegalStateException(&quot;Group coordinator lookup failed: Invalid response containing more than a single coordinator&quot;));</span>
+            }
+<span class="fc" id="L838">            Coordinator coordinatorData = coordinators.get(0);</span>
+<span class="fc" id="L839">            Errors error = Errors.forCode(coordinatorData.errorCode());</span>
+<span class="fc bfc" id="L840" title="All 2 branches covered.">            if (error == Errors.NONE) {</span>
+<span class="fc" id="L841">                synchronized (AbstractCoordinator.this) {</span>
+                    // use MAX_VALUE - node.id as the coordinator id to allow separate connections
+                    // for the coordinator in the underlying network client layer
+<span class="fc" id="L844">                    int coordinatorConnectionId = Integer.MAX_VALUE - coordinatorData.nodeId();</span>
+
+<span class="fc" id="L846">                    AbstractCoordinator.this.coordinator = new Node(</span>
+                            coordinatorConnectionId,
+<span class="fc" id="L848">                            coordinatorData.host(),</span>
+<span class="fc" id="L849">                            coordinatorData.port());</span>
+<span class="fc" id="L850">                    log.info(&quot;Discovered group coordinator {}&quot;, coordinator);</span>
+<span class="fc" id="L851">                    client.tryConnect(coordinator);</span>
+<span class="fc" id="L852">                    heartbeat.resetSessionTimeout();</span>
+<span class="fc" id="L853">                }</span>
+<span class="fc" id="L854">                future.complete(null);</span>
+<span class="pc bpc" id="L855" title="1 of 2 branches missed.">            } else if (error == Errors.GROUP_AUTHORIZATION_FAILED) {</span>
+<span class="fc" id="L856">                future.raise(GroupAuthorizationException.forGroupId(rebalanceConfig.groupId));</span>
+            } else {
+<span class="nc" id="L858">                log.info(&quot;Group coordinator lookup failed: {}&quot;, coordinatorData.errorMessage());</span>
+<span class="nc" id="L859">                future.raise(error);</span>
+            }
+<span class="fc" id="L861">        }</span>
+
+        @Override
+        public void onFailure(RuntimeException e, RequestFuture&lt;Void&gt; future) {
+<span class="fc" id="L865">            log.debug(&quot;FindCoordinator request failed due to {}&quot;, e.toString());</span>
+
+<span class="fc bfc" id="L867" title="All 2 branches covered.">            if (!(e instanceof RetriableException)) {</span>
+                // Remember the exception if fatal so we can ensure it gets thrown by the main thread
+<span class="fc" id="L869">                fatalFindCoordinatorException = e;</span>
+            }
+
+<span class="fc" id="L872">            super.onFailure(e, future);</span>
+<span class="fc" id="L873">        }</span>
+    }
+
+    /**
+     * Check if we know who the coordinator is and we have an active connection
+     * @return true if the coordinator is unknown
+     */
+    public boolean coordinatorUnknown() {
+<span class="fc bfc" id="L881" title="All 2 branches covered.">        return checkAndGetCoordinator() == null;</span>
+    }
+
+    /**
+     * Get the coordinator if its connection is still active. Otherwise mark it unknown and
+     * return null.
+     *
+     * @return the current coordinator or null if it is unknown
+     */
+    protected synchronized Node checkAndGetCoordinator() {
+<span class="pc bpc" id="L891" title="1 of 4 branches missed.">        if (coordinator != null &amp;&amp; client.isUnavailable(coordinator)) {</span>
+<span class="nc" id="L892">            markCoordinatorUnknown(true, &quot;coordinator unavailable&quot;);</span>
+<span class="nc" id="L893">            return null;</span>
+        }
+<span class="fc" id="L895">        return this.coordinator;</span>
+    }
+
+    private synchronized Node coordinator() {
+<span class="fc" id="L899">        return this.coordinator;</span>
+    }
+
+
+    protected synchronized void markCoordinatorUnknown(Errors error) {
+<span class="fc" id="L904">        markCoordinatorUnknown(false, &quot;error response &quot; + error.name());</span>
+<span class="fc" id="L905">    }</span>
+
+    protected synchronized void markCoordinatorUnknown(String cause) {
+<span class="fc" id="L908">        markCoordinatorUnknown(false, cause);</span>
+<span class="fc" id="L909">    }</span>
+
+    protected synchronized void markCoordinatorUnknown(boolean isDisconnected, String cause) {
+<span class="fc bfc" id="L912" title="All 2 branches covered.">        if (this.coordinator != null) {</span>
+<span class="fc" id="L913">            log.info(&quot;Group coordinator {} is unavailable or invalid due to cause: {}.&quot;</span>
+                    + &quot;isDisconnected: {}. Rediscovery will be attempted.&quot;, this.coordinator,
+<span class="fc" id="L915">                    cause, isDisconnected);</span>
+<span class="fc" id="L916">            Node oldCoordinator = this.coordinator;</span>
+
+            // Mark the coordinator dead before disconnecting requests since the callbacks for any pending
+            // requests may attempt to do likewise. This also prevents new requests from being sent to the
+            // coordinator while the disconnect is in progress.
+<span class="fc" id="L921">            this.coordinator = null;</span>
+
+            // Disconnect from the coordinator to ensure that there are no in-flight requests remaining.
+            // Pending callbacks will be invoked with a DisconnectException on the next call to poll.
+<span class="fc bfc" id="L925" title="All 2 branches covered.">            if (!isDisconnected)</span>
+<span class="fc" id="L926">                client.disconnectAsync(oldCoordinator);</span>
+
+<span class="fc" id="L928">            lastTimeOfConnectionMs = time.milliseconds();</span>
+<span class="fc" id="L929">        } else {</span>
+<span class="fc" id="L930">            long durationOfOngoingDisconnect = time.milliseconds() - lastTimeOfConnectionMs;</span>
+<span class="fc bfc" id="L931" title="All 2 branches covered.">            if (durationOfOngoingDisconnect &gt; rebalanceConfig.rebalanceTimeoutMs)</span>
+<span class="fc" id="L932">                log.warn(&quot;Consumer has been disconnected from the group coordinator for {}ms&quot;, durationOfOngoingDisconnect);</span>
+        }
+<span class="fc" id="L934">    }</span>
+
+    /**
+     * Get the current generation state, regardless of whether it is currently stable.
+     * Note that the generation information can be updated while we are still in the middle
+     * of a rebalance, after the join-group response is received.
+     *
+     * @return the current generation
+     */
+    protected synchronized Generation generation() {
+<span class="fc" id="L944">        return generation;</span>
+    }
+
+    /**
+     * Get the current generation state if the group is stable, otherwise return null
+     *
+     * @return the current generation or null
+     */
+    protected synchronized Generation generationIfStable() {
+<span class="fc bfc" id="L953" title="All 2 branches covered.">        if (this.state != MemberState.STABLE)</span>
+<span class="fc" id="L954">            return null;</span>
+<span class="fc" id="L955">        return generation;</span>
+    }
+
+    protected synchronized boolean rebalanceInProgress() {
+<span class="pc bpc" id="L959" title="1 of 4 branches missed.">        return this.state == MemberState.PREPARING_REBALANCE || this.state == MemberState.COMPLETING_REBALANCE;</span>
+    }
+
+    protected synchronized String memberId() {
+<span class="fc" id="L963">        return generation.memberId;</span>
+    }
+
+    private synchronized void resetStateAndGeneration(final String reason) {
+<span class="fc" id="L967">        log.info(&quot;Resetting generation due to: {}&quot;, reason);</span>
+
+<span class="fc" id="L969">        state = MemberState.UNJOINED;</span>
+<span class="fc" id="L970">        generation = Generation.NO_GENERATION;</span>
+<span class="fc" id="L971">    }</span>
+
+    private synchronized void resetStateAndRejoin(final String reason) {
+<span class="fc" id="L974">        resetStateAndGeneration(reason);</span>
+<span class="fc" id="L975">        requestRejoin(reason);</span>
+<span class="fc" id="L976">        needsJoinPrepare = true;</span>
+<span class="fc" id="L977">    }</span>
+
+    synchronized void resetGenerationOnResponseError(ApiKeys api, Errors error) {
+<span class="fc" id="L980">        final String reason = String.format(&quot;encountered %s from %s response&quot;, error, api);</span>
+<span class="fc" id="L981">        resetStateAndRejoin(reason);</span>
+<span class="fc" id="L982">    }</span>
+
+    synchronized void resetGenerationOnLeaveGroup() {
+<span class="fc" id="L985">        resetStateAndRejoin(&quot;consumer pro-actively leaving the group&quot;);</span>
+<span class="fc" id="L986">    }</span>
+
+    public synchronized void requestRejoin(final String reason) {
+<span class="fc" id="L989">        log.info(&quot;Request joining group due to: {}&quot;, reason);</span>
+<span class="fc" id="L990">        this.rejoinNeeded = true;</span>
+<span class="fc" id="L991">    }</span>
+
+    private boolean isProtocolTypeInconsistent(String protocolType) {
+<span class="fc bfc" id="L994" title="All 4 branches covered.">        return protocolType != null &amp;&amp; !protocolType.equals(protocolType());</span>
+    }
+
+    /**
+     * Close the coordinator, waiting if needed to send LeaveGroup.
+     */
+    @Override
+    public final void close() {
+<span class="fc" id="L1002">        close(time.timer(0));</span>
+<span class="fc" id="L1003">    }</span>
+
+    /**
+     * @throws KafkaException if the rebalance callback throws exception
+     */
+    protected void close(Timer timer) {
+        try {
+<span class="fc" id="L1010">            closeHeartbeatThread();</span>
+        } finally {
+            // Synchronize after closing the heartbeat thread since heartbeat thread
+            // needs this lock to complete and terminate after close flag is set.
+<span class="fc" id="L1014">            synchronized (this) {</span>
+<span class="fc bfc" id="L1015" title="All 2 branches covered.">                if (rebalanceConfig.leaveGroupOnClose) {</span>
+<span class="fc" id="L1016">                    onLeavePrepare();</span>
+<span class="fc" id="L1017">                    maybeLeaveGroup(&quot;the consumer is being closed&quot;);</span>
+                }
+
+                // At this point, there may be pending commits (async commits or sync commits that were
+                // interrupted using wakeup) and the leave group request which have been queued, but not
+                // yet sent to the broker. Wait up to close timeout for these pending requests to be processed.
+                // If coordinator is not known, requests are aborted.
+<span class="fc" id="L1024">                Node coordinator = checkAndGetCoordinator();</span>
+<span class="fc bfc" id="L1025" title="All 4 branches covered.">                if (coordinator != null &amp;&amp; !client.awaitPendingRequests(coordinator, timer))</span>
+<span class="fc" id="L1026">                    log.warn(&quot;Close timed out with {} pending requests to coordinator, terminating client connections&quot;,</span>
+<span class="fc" id="L1027">                            client.pendingRequestCount(coordinator));</span>
+<span class="fc" id="L1028">            }</span>
+        }
+<span class="fc" id="L1030">    }</span>
+
+    /**
+     * Sends LeaveGroupRequest and logs the {@code leaveReason}, unless this member is using static membership or is already
+     * not part of the group (ie does not have a valid member id, is in the UNJOINED state, or the coordinator is unknown).
+     *
+     * @param leaveReason the reason to leave the group for logging
+     * @throws KafkaException if the rebalance callback throws exception
+     */
+    public synchronized RequestFuture&lt;Void&gt; maybeLeaveGroup(String leaveReason) {
+<span class="fc" id="L1040">        RequestFuture&lt;Void&gt; future = null;</span>
+
+        // Starting from 2.3, only dynamic members will send LeaveGroupRequest to the broker,
+        // consumer with valid group.instance.id is viewed as static member that never sends LeaveGroup,
+        // and the membership expiration is only controlled by session timeout.
+<span class="fc bfc" id="L1045" title="All 6 branches covered.">        if (isDynamicMember() &amp;&amp; !coordinatorUnknown() &amp;&amp;</span>
+<span class="fc bfc" id="L1046" title="All 2 branches covered.">            state != MemberState.UNJOINED &amp;&amp; generation.hasMemberId()) {</span>
+            // this is a minimal effort attempt to leave the group. we do not
+            // attempt any resending if the request fails or times out.
+<span class="fc" id="L1049">            log.info(&quot;Member {} sending LeaveGroup request to coordinator {} due to {}&quot;,</span>
+                generation.memberId, coordinator, leaveReason);
+<span class="fc" id="L1051">            LeaveGroupRequest.Builder request = new LeaveGroupRequest.Builder(</span>
+                rebalanceConfig.groupId,
+<span class="fc" id="L1053">                Collections.singletonList(new MemberIdentity().setMemberId(generation.memberId))</span>
+            );
+
+<span class="fc" id="L1056">            future = client.send(coordinator, request).compose(new LeaveGroupResponseHandler(generation));</span>
+<span class="fc" id="L1057">            client.pollNoWakeup();</span>
+        }
+
+<span class="fc" id="L1060">        resetGenerationOnLeaveGroup();</span>
+
+<span class="fc" id="L1062">        return future;</span>
+    }
+
+    protected boolean isDynamicMember() {
+<span class="fc bfc" id="L1066" title="All 2 branches covered.">        return !rebalanceConfig.groupInstanceId.isPresent();</span>
+    }
+
+    private class LeaveGroupResponseHandler extends CoordinatorResponseHandler&lt;LeaveGroupResponse, Void&gt; {
+<span class="fc" id="L1070">        private LeaveGroupResponseHandler(final Generation generation) {</span>
+<span class="fc" id="L1071">            super(generation);</span>
+<span class="fc" id="L1072">        }</span>
+
+        @Override
+        public void handle(LeaveGroupResponse leaveResponse, RequestFuture&lt;Void&gt; future) {
+<span class="fc" id="L1076">            final List&lt;MemberResponse&gt; members = leaveResponse.memberResponses();</span>
+<span class="fc bfc" id="L1077" title="All 2 branches covered.">            if (members.size() &gt; 1) {</span>
+<span class="fc" id="L1078">                future.raise(new IllegalStateException(&quot;The expected leave group response &quot; +</span>
+                                                           &quot;should only contain no more than one member info, however get &quot; + members));
+            }
+
+<span class="fc" id="L1082">            final Errors error = leaveResponse.error();</span>
+<span class="fc bfc" id="L1083" title="All 2 branches covered.">            if (error == Errors.NONE) {</span>
+<span class="fc" id="L1084">                log.debug(&quot;LeaveGroup response with {} returned successfully: {}&quot;, sentGeneration, response);</span>
+<span class="fc" id="L1085">                future.complete(null);</span>
+            } else {
+<span class="fc" id="L1087">                log.error(&quot;LeaveGroup request with {} failed with error: {}&quot;, sentGeneration, error.message());</span>
+<span class="fc" id="L1088">                future.raise(error);</span>
+            }
+<span class="fc" id="L1090">        }</span>
+    }
+
+    // visible for testing
+    synchronized RequestFuture&lt;Void&gt; sendHeartbeatRequest() {
+<span class="fc" id="L1095">        log.debug(&quot;Sending Heartbeat request with generation {} and member id {} to coordinator {}&quot;,</span>
+<span class="fc" id="L1096">            generation.generationId, generation.memberId, coordinator);</span>
+<span class="fc" id="L1097">        HeartbeatRequest.Builder requestBuilder =</span>
+                new HeartbeatRequest.Builder(new HeartbeatRequestData()
+<span class="fc" id="L1099">                        .setGroupId(rebalanceConfig.groupId)</span>
+<span class="fc" id="L1100">                        .setMemberId(this.generation.memberId)</span>
+<span class="fc" id="L1101">                        .setGroupInstanceId(this.rebalanceConfig.groupInstanceId.orElse(null))</span>
+<span class="fc" id="L1102">                        .setGenerationId(this.generation.generationId));</span>
+<span class="fc" id="L1103">        return client.send(coordinator, requestBuilder)</span>
+<span class="fc" id="L1104">                .compose(new HeartbeatResponseHandler(generation));</span>
+    }
+
+    private class HeartbeatResponseHandler extends CoordinatorResponseHandler&lt;HeartbeatResponse, Void&gt; {
+<span class="fc" id="L1108">        private HeartbeatResponseHandler(final Generation generation) {</span>
+<span class="fc" id="L1109">            super(generation);</span>
+<span class="fc" id="L1110">        }</span>
+
+        @Override
+        public void handle(HeartbeatResponse heartbeatResponse, RequestFuture&lt;Void&gt; future) {
+<span class="fc" id="L1114">            sensors.heartbeatSensor.record(response.requestLatencyMs());</span>
+<span class="fc" id="L1115">            Errors error = heartbeatResponse.error();</span>
+
+<span class="fc bfc" id="L1117" title="All 2 branches covered.">            if (error == Errors.NONE) {</span>
+<span class="fc" id="L1118">                log.debug(&quot;Received successful Heartbeat response&quot;);</span>
+<span class="fc" id="L1119">                future.complete(null);</span>
+<span class="fc bfc" id="L1120" title="All 4 branches covered.">            } else if (error == Errors.COORDINATOR_NOT_AVAILABLE</span>
+                    || error == Errors.NOT_COORDINATOR) {
+<span class="fc" id="L1122">                log.info(&quot;Attempt to heartbeat failed since coordinator {} is either not started or not valid&quot;,</span>
+<span class="fc" id="L1123">                        coordinator());</span>
+<span class="fc" id="L1124">                markCoordinatorUnknown(error);</span>
+<span class="fc" id="L1125">                future.raise(error);</span>
+<span class="fc bfc" id="L1126" title="All 2 branches covered.">            } else if (error == Errors.REBALANCE_IN_PROGRESS) {</span>
+                // since we may be sending the request during rebalance, we should check
+                // this case and ignore the REBALANCE_IN_PROGRESS error
+<span class="fc" id="L1129">                synchronized (AbstractCoordinator.this) {</span>
+<span class="fc bfc" id="L1130" title="All 2 branches covered.">                    if (state == MemberState.STABLE) {</span>
+<span class="fc" id="L1131">                        requestRejoin(&quot;group is already rebalancing&quot;);</span>
+<span class="fc" id="L1132">                        future.raise(error);</span>
+                    } else {
+<span class="fc" id="L1134">                        log.debug(&quot;Ignoring heartbeat response with error {} during {} state&quot;, error, state);</span>
+<span class="fc" id="L1135">                        future.complete(null);</span>
+                    }
+<span class="fc" id="L1137">                }</span>
+<span class="fc bfc" id="L1138" title="All 6 branches covered.">            } else if (error == Errors.ILLEGAL_GENERATION ||</span>
+                       error == Errors.UNKNOWN_MEMBER_ID ||
+                       error == Errors.FENCED_INSTANCE_ID) {
+<span class="fc bfc" id="L1141" title="All 2 branches covered.">                if (generationUnchanged()) {</span>
+<span class="fc" id="L1142">                    log.info(&quot;Attempt to heartbeat with {} and group instance id {} failed due to {}, resetting generation&quot;,</span>
+<span class="fc" id="L1143">                        sentGeneration, rebalanceConfig.groupInstanceId, error);</span>
+<span class="fc" id="L1144">                    resetGenerationOnResponseError(ApiKeys.HEARTBEAT, error);</span>
+<span class="fc" id="L1145">                    future.raise(error);</span>
+                } else {
+                    // if the generation has changed, then ignore this error
+<span class="fc" id="L1148">                    log.info(&quot;Attempt to heartbeat with stale {} and group instance id {} failed due to {}, ignoring the error&quot;,</span>
+<span class="fc" id="L1149">                        sentGeneration, rebalanceConfig.groupInstanceId, error);</span>
+<span class="fc" id="L1150">                    future.complete(null);</span>
+                }
+<span class="pc bpc" id="L1152" title="1 of 2 branches missed.">            } else if (error == Errors.GROUP_AUTHORIZATION_FAILED) {</span>
+<span class="nc" id="L1153">                future.raise(GroupAuthorizationException.forGroupId(rebalanceConfig.groupId));</span>
+            } else {
+<span class="fc" id="L1155">                future.raise(new KafkaException(&quot;Unexpected error in heartbeat response: &quot; + error.message()));</span>
+            }
+<span class="fc" id="L1157">        }</span>
+    }
+
+    protected abstract class CoordinatorResponseHandler&lt;R, T&gt; extends RequestFutureAdapter&lt;ClientResponse, T&gt; {
+<span class="fc" id="L1161">        CoordinatorResponseHandler(final Generation generation) {</span>
+<span class="fc" id="L1162">            this.sentGeneration = generation;</span>
+<span class="fc" id="L1163">        }</span>
+
+        final Generation sentGeneration;
+        ClientResponse response;
+
+        public abstract void handle(R response, RequestFuture&lt;T&gt; future);
+
+        @Override
+        public void onFailure(RuntimeException e, RequestFuture&lt;T&gt; future) {
+            // mark the coordinator as dead
+<span class="fc bfc" id="L1173" title="All 2 branches covered.">            if (e instanceof DisconnectException) {</span>
+<span class="fc" id="L1174">                markCoordinatorUnknown(true, e.getMessage());</span>
+            }
+<span class="fc" id="L1176">            future.raise(e);</span>
+<span class="fc" id="L1177">        }</span>
+
+        @Override
+        @SuppressWarnings(&quot;unchecked&quot;)
+        public void onSuccess(ClientResponse clientResponse, RequestFuture&lt;T&gt; future) {
+            try {
+<span class="fc" id="L1183">                this.response = clientResponse;</span>
+<span class="fc" id="L1184">                R responseObj = (R) clientResponse.responseBody();</span>
+<span class="fc" id="L1185">                handle(responseObj, future);</span>
+<span class="fc" id="L1186">            } catch (RuntimeException e) {</span>
+<span class="pc bpc" id="L1187" title="1 of 2 branches missed.">                if (!future.isDone())</span>
+<span class="nc" id="L1188">                    future.raise(e);</span>
+<span class="fc" id="L1189">            }</span>
+<span class="fc" id="L1190">        }</span>
+
+        boolean generationUnchanged() {
+<span class="fc" id="L1193">            synchronized (AbstractCoordinator.this) {</span>
+<span class="fc" id="L1194">                return generation.equals(sentGeneration);</span>
+            }
+        }
+    }
+
+    protected Meter createMeter(Metrics metrics, String groupName, String baseName, String descriptiveName) {
+<span class="fc" id="L1200">        return new Meter(new WindowedCount(),</span>
+<span class="fc" id="L1201">                metrics.metricName(baseName + &quot;-rate&quot;, groupName,</span>
+<span class="fc" id="L1202">                        String.format(&quot;The number of %s per second&quot;, descriptiveName)),</span>
+<span class="fc" id="L1203">                metrics.metricName(baseName + &quot;-total&quot;, groupName,</span>
+<span class="fc" id="L1204">                        String.format(&quot;The total number of %s&quot;, descriptiveName)));</span>
+    }
+
+    private class GroupCoordinatorMetrics {
+        public final String metricGrpName;
+
+        public final Sensor heartbeatSensor;
+        public final Sensor joinSensor;
+        public final Sensor syncSensor;
+        public final Sensor successfulRebalanceSensor;
+        public final Sensor failedRebalanceSensor;
+
+<span class="fc" id="L1216">        public GroupCoordinatorMetrics(Metrics metrics, String metricGrpPrefix) {</span>
+<span class="fc" id="L1217">            this.metricGrpName = metricGrpPrefix + &quot;-coordinator-metrics&quot;;</span>
+
+<span class="fc" id="L1219">            this.heartbeatSensor = metrics.sensor(&quot;heartbeat-latency&quot;);</span>
+<span class="fc" id="L1220">            this.heartbeatSensor.add(metrics.metricName(&quot;heartbeat-response-time-max&quot;,</span>
+                this.metricGrpName,
+                &quot;The max time taken to receive a response to a heartbeat request&quot;), new Max());
+<span class="fc" id="L1223">            this.heartbeatSensor.add(createMeter(metrics, metricGrpName, &quot;heartbeat&quot;, &quot;heartbeats&quot;));</span>
+
+<span class="fc" id="L1225">            this.joinSensor = metrics.sensor(&quot;join-latency&quot;);</span>
+<span class="fc" id="L1226">            this.joinSensor.add(metrics.metricName(&quot;join-time-avg&quot;,</span>
+                this.metricGrpName,
+                &quot;The average time taken for a group rejoin&quot;), new Avg());
+<span class="fc" id="L1229">            this.joinSensor.add(metrics.metricName(&quot;join-time-max&quot;,</span>
+                this.metricGrpName,
+                &quot;The max time taken for a group rejoin&quot;), new Max());
+<span class="fc" id="L1232">            this.joinSensor.add(createMeter(metrics, metricGrpName, &quot;join&quot;, &quot;group joins&quot;));</span>
+
+<span class="fc" id="L1234">            this.syncSensor = metrics.sensor(&quot;sync-latency&quot;);</span>
+<span class="fc" id="L1235">            this.syncSensor.add(metrics.metricName(&quot;sync-time-avg&quot;,</span>
+                this.metricGrpName,
+                &quot;The average time taken for a group sync&quot;), new Avg());
+<span class="fc" id="L1238">            this.syncSensor.add(metrics.metricName(&quot;sync-time-max&quot;,</span>
+                this.metricGrpName,
+                &quot;The max time taken for a group sync&quot;), new Max());
+<span class="fc" id="L1241">            this.syncSensor.add(createMeter(metrics, metricGrpName, &quot;sync&quot;, &quot;group syncs&quot;));</span>
+
+<span class="fc" id="L1243">            this.successfulRebalanceSensor = metrics.sensor(&quot;rebalance-latency&quot;);</span>
+<span class="fc" id="L1244">            this.successfulRebalanceSensor.add(metrics.metricName(&quot;rebalance-latency-avg&quot;,</span>
+                this.metricGrpName,
+                &quot;The average time taken for a group to complete a successful rebalance, which may be composed of &quot; +
+                    &quot;several failed re-trials until it succeeded&quot;), new Avg());
+<span class="fc" id="L1248">            this.successfulRebalanceSensor.add(metrics.metricName(&quot;rebalance-latency-max&quot;,</span>
+                this.metricGrpName,
+                &quot;The max time taken for a group to complete a successful rebalance, which may be composed of &quot; +
+                    &quot;several failed re-trials until it succeeded&quot;), new Max());
+<span class="fc" id="L1252">            this.successfulRebalanceSensor.add(metrics.metricName(&quot;rebalance-latency-total&quot;,</span>
+                this.metricGrpName,
+                &quot;The total number of milliseconds this consumer has spent in successful rebalances since creation&quot;),
+                new CumulativeSum());
+<span class="fc" id="L1256">            this.successfulRebalanceSensor.add(</span>
+<span class="fc" id="L1257">                metrics.metricName(&quot;rebalance-total&quot;,</span>
+                    this.metricGrpName,
+                    &quot;The total number of successful rebalance events, each event is composed of &quot; +
+                        &quot;several failed re-trials until it succeeded&quot;),
+                new CumulativeCount()
+            );
+<span class="fc" id="L1263">            this.successfulRebalanceSensor.add(</span>
+<span class="fc" id="L1264">                metrics.metricName(</span>
+                    &quot;rebalance-rate-per-hour&quot;,
+                    this.metricGrpName,
+                    &quot;The number of successful rebalance events per hour, each event is composed of &quot; +
+                        &quot;several failed re-trials until it succeeded&quot;),
+                new Rate(TimeUnit.HOURS, new WindowedCount())
+            );
+
+<span class="fc" id="L1272">            this.failedRebalanceSensor = metrics.sensor(&quot;failed-rebalance&quot;);</span>
+<span class="fc" id="L1273">            this.failedRebalanceSensor.add(</span>
+<span class="fc" id="L1274">                metrics.metricName(&quot;failed-rebalance-total&quot;,</span>
+                    this.metricGrpName,
+                    &quot;The total number of failed rebalance events&quot;),
+                new CumulativeCount()
+            );
+<span class="fc" id="L1279">            this.failedRebalanceSensor.add(</span>
+<span class="fc" id="L1280">                metrics.metricName(</span>
+                    &quot;failed-rebalance-rate-per-hour&quot;,
+                    this.metricGrpName,
+                    &quot;The number of failed rebalance events per hour&quot;),
+                new Rate(TimeUnit.HOURS, new WindowedCount())
+            );
+
+<span class="fc" id="L1287">            Measurable lastRebalance = (config, now) -&gt; {</span>
+<span class="fc bfc" id="L1288" title="All 2 branches covered.">                if (lastRebalanceEndMs == -1L)</span>
+                    // if no rebalance is ever triggered, we just return -1.
+<span class="fc" id="L1290">                    return -1d;</span>
+                else
+<span class="fc" id="L1292">                    return TimeUnit.SECONDS.convert(now - lastRebalanceEndMs, TimeUnit.MILLISECONDS);</span>
+            };
+<span class="fc" id="L1294">            metrics.addMetric(metrics.metricName(&quot;last-rebalance-seconds-ago&quot;,</span>
+                this.metricGrpName,
+                &quot;The number of seconds since the last successful rebalance event&quot;),
+                lastRebalance);
+
+<span class="fc" id="L1299">            Measurable lastHeartbeat = (config, now) -&gt; {</span>
+<span class="fc bfc" id="L1300" title="All 2 branches covered.">                if (heartbeat.lastHeartbeatSend() == 0L)</span>
+                    // if no heartbeat is ever triggered, just return -1.
+<span class="fc" id="L1302">                    return -1d;</span>
+                else
+<span class="fc" id="L1304">                    return TimeUnit.SECONDS.convert(now - heartbeat.lastHeartbeatSend(), TimeUnit.MILLISECONDS);</span>
+            };
+<span class="fc" id="L1306">            metrics.addMetric(metrics.metricName(&quot;last-heartbeat-seconds-ago&quot;,</span>
+                this.metricGrpName,
+                &quot;The number of seconds since the last coordinator heartbeat was sent&quot;),
+                lastHeartbeat);
+
+            //HOTFIX - extra liveliness-related metrics
+
+<span class="fc" id="L1313">            Measurable lastHeartbeatReceived =</span>
+<span class="fc" id="L1314">                new Measurable() {</span>
+                    public double measure(MetricConfig config, long now) {
+<span class="nc" id="L1316">                        return TimeUnit.SECONDS.convert(now - heartbeat.lastHeartbeatReceive(), TimeUnit.MILLISECONDS);</span>
+                    }
+                };
+<span class="fc" id="L1319">            metrics.addMetric(metrics.metricName(&quot;last-heartbeat-received-seconds-ago&quot;,</span>
+                this.metricGrpName,
+                &quot;The number of seconds since the last successful controller heartbeat was received&quot;),
+                lastHeartbeatReceived);
+
+            //end HOTFIX
+<span class="fc" id="L1325">        }</span>
+    }
+
+    private class HeartbeatThread extends KafkaThread implements AutoCloseable {
+<span class="fc" id="L1329">        private boolean enabled = false;</span>
+<span class="fc" id="L1330">        private boolean closed = false;</span>
+<span class="fc" id="L1331">        private final AtomicReference&lt;RuntimeException&gt; failed = new AtomicReference&lt;&gt;(null);</span>
+
+<span class="fc" id="L1333">        private HeartbeatThread() {</span>
+<span class="pc bpc" id="L1334" title="1 of 2 branches missed.">            super(HEARTBEAT_THREAD_PREFIX + (rebalanceConfig.groupId.isEmpty() ? &quot;&quot; : &quot; | &quot; + rebalanceConfig.groupId), true);</span>
+<span class="fc" id="L1335">        }</span>
+
+        public void enable() {
+<span class="fc" id="L1338">            synchronized (AbstractCoordinator.this) {</span>
+<span class="fc" id="L1339">                log.debug(&quot;Enabling heartbeat thread&quot;);</span>
+<span class="fc" id="L1340">                this.enabled = true;</span>
+<span class="fc" id="L1341">                heartbeat.resetTimeouts();</span>
+<span class="fc" id="L1342">                AbstractCoordinator.this.notify();</span>
+<span class="fc" id="L1343">            }</span>
+<span class="fc" id="L1344">        }</span>
+
+        public void disable() {
+<span class="fc" id="L1347">            synchronized (AbstractCoordinator.this) {</span>
+<span class="fc" id="L1348">                log.debug(&quot;Disabling heartbeat thread&quot;);</span>
+<span class="fc" id="L1349">                this.enabled = false;</span>
+<span class="fc" id="L1350">            }</span>
+<span class="fc" id="L1351">        }</span>
+
+        public void close() {
+<span class="fc" id="L1354">            synchronized (AbstractCoordinator.this) {</span>
+<span class="fc" id="L1355">                this.closed = true;</span>
+<span class="fc" id="L1356">                AbstractCoordinator.this.notify();</span>
+<span class="fc" id="L1357">            }</span>
+<span class="fc" id="L1358">        }</span>
+
+        private boolean hasFailed() {
+<span class="fc bfc" id="L1361" title="All 2 branches covered.">            return failed.get() != null;</span>
+        }
+
+        private RuntimeException failureCause() {
+<span class="fc" id="L1365">            return failed.get();</span>
+        }
+
+        @Override
+        public void run() {
+            try {
+<span class="fc" id="L1371">                log.debug(&quot;Heartbeat thread started&quot;);</span>
+                while (true) {
+<span class="fc" id="L1373">                    synchronized (AbstractCoordinator.this) {</span>
+<span class="fc bfc" id="L1374" title="All 2 branches covered.">                        if (closed)</span>
+<span class="fc" id="L1375">                            return;</span>
+
+<span class="fc bfc" id="L1377" title="All 2 branches covered.">                        if (!enabled) {</span>
+<span class="fc" id="L1378">                            AbstractCoordinator.this.wait();</span>
+<span class="fc" id="L1379">                            continue;</span>
+                        }
+
+                        // we do not need to heartbeat we are not part of a group yet;
+                        // also if we already have fatal error, the client will be
+                        // crashed soon, hence we do not need to continue heartbeating either
+<span class="pc bpc" id="L1385" title="1 of 4 branches missed.">                        if (state.hasNotJoinedGroup() || hasFailed()) {</span>
+<span class="fc" id="L1386">                            disable();</span>
+<span class="fc" id="L1387">                            continue;</span>
+                        }
+
+<span class="fc" id="L1390">                        client.pollNoWakeup();</span>
+<span class="fc" id="L1391">                        long now = time.milliseconds();</span>
+
+<span class="fc bfc" id="L1393" title="All 2 branches covered.">                        if (coordinatorUnknown()) {</span>
+<span class="fc bfc" id="L1394" title="All 2 branches covered.">                            if (findCoordinatorFuture != null) {</span>
+                                // clear the future so that after the backoff, if the hb still sees coordinator unknown in
+                                // the next iteration it will try to re-discover the coordinator in case the main thread cannot
+<span class="fc" id="L1397">                                clearFindCoordinatorFuture();</span>
+
+                                // backoff properly
+<span class="fc" id="L1400">                                AbstractCoordinator.this.wait(rebalanceConfig.retryBackoffMs);</span>
+                            } else {
+<span class="fc" id="L1402">                                lookupCoordinator();</span>
+                            }
+<span class="fc bfc" id="L1404" title="All 2 branches covered.">                        } else if (heartbeat.sessionTimeoutExpired(now)) {</span>
+                            // the session timeout has expired without seeing a successful heartbeat, so we should
+                            // probably make sure the coordinator is still healthy.
+<span class="fc" id="L1407">                            markCoordinatorUnknown(&quot;session timed out without receiving a &quot;</span>
+                                    + &quot;heartbeat response&quot;);
+<span class="pc bpc" id="L1409" title="1 of 2 branches missed.">                        } else if (heartbeat.pollTimeoutExpired(now)) {</span>
+                            // the poll timeout has expired, which means that the foreground thread has stalled
+                            // in between calls to poll().
+<span class="nc" id="L1412">                            log.warn(&quot;consumer poll timeout has expired. This means the time between subsequent calls to poll() &quot; +</span>
+                                &quot;was longer than the configured max.poll.interval.ms, which typically implies that &quot; +
+                                &quot;the poll loop is spending too much time processing messages. You can address this &quot; +
+                                &quot;either by increasing max.poll.interval.ms or by reducing the maximum size of batches &quot; +
+                                &quot;returned in poll() with max.poll.records.&quot;);
+
+<span class="nc" id="L1418">                            maybeLeaveGroup(&quot;consumer poll timeout has expired.&quot;);</span>
+<span class="fc bfc" id="L1419" title="All 2 branches covered.">                        } else if (!heartbeat.shouldHeartbeat(now)) {</span>
+                            // poll again after waiting for the retry backoff in case the heartbeat failed or the
+                            // coordinator disconnected
+<span class="fc" id="L1422">                            AbstractCoordinator.this.wait(rebalanceConfig.retryBackoffMs);</span>
+                        } else {
+<span class="fc" id="L1424">                            heartbeat.sentHeartbeat(now);</span>
+<span class="fc" id="L1425">                            final RequestFuture&lt;Void&gt; heartbeatFuture = sendHeartbeatRequest();</span>
+<span class="fc" id="L1426">                            heartbeatFuture.addListener(new RequestFutureListener&lt;Void&gt;() {</span>
+                                @Override
+                                public void onSuccess(Void value) {
+<span class="fc" id="L1429">                                    synchronized (AbstractCoordinator.this) {</span>
+<span class="fc" id="L1430">                                        heartbeat.receiveHeartbeat();</span>
+<span class="fc" id="L1431">                                    }</span>
+<span class="fc" id="L1432">                                }</span>
+
+                                @Override
+                                public void onFailure(RuntimeException e) {
+<span class="fc" id="L1436">                                    synchronized (AbstractCoordinator.this) {</span>
+<span class="fc bfc" id="L1437" title="All 2 branches covered.">                                        if (e instanceof RebalanceInProgressException) {</span>
+                                            // it is valid to continue heartbeating while the group is rebalancing. This
+                                            // ensures that the coordinator keeps the member in the group for as long
+                                            // as the duration of the rebalance timeout. If we stop sending heartbeats,
+                                            // however, then the session timeout may expire before we can rejoin.
+<span class="fc" id="L1442">                                            heartbeat.receiveHeartbeat();</span>
+<span class="fc bfc" id="L1443" title="All 2 branches covered.">                                        } else if (e instanceof FencedInstanceIdException) {</span>
+<span class="fc" id="L1444">                                            log.error(&quot;Caught fenced group.instance.id {} error in heartbeat thread&quot;, rebalanceConfig.groupInstanceId);</span>
+<span class="fc" id="L1445">                                            heartbeatThread.failed.set(e);</span>
+                                        } else {
+<span class="fc" id="L1447">                                            heartbeat.failHeartbeat();</span>
+                                            // wake up the thread if it's sleeping to reschedule the heartbeat
+<span class="fc" id="L1449">                                            AbstractCoordinator.this.notify();</span>
+                                        }
+<span class="fc" id="L1451">                                    }</span>
+<span class="fc" id="L1452">                                }</span>
+                            });
+                        }
+<span class="fc" id="L1455">                    }</span>
+                }
+<span class="nc" id="L1457">            } catch (AuthenticationException e) {</span>
+<span class="nc" id="L1458">                log.error(&quot;An authentication error occurred in the heartbeat thread&quot;, e);</span>
+<span class="nc" id="L1459">                this.failed.set(e);</span>
+<span class="nc" id="L1460">            } catch (GroupAuthorizationException e) {</span>
+<span class="nc" id="L1461">                log.error(&quot;A group authorization error occurred in the heartbeat thread&quot;, e);</span>
+<span class="nc" id="L1462">                this.failed.set(e);</span>
+<span class="nc" id="L1463">            } catch (InterruptedException | InterruptException e) {</span>
+<span class="nc" id="L1464">                Thread.interrupted();</span>
+<span class="nc" id="L1465">                log.error(&quot;Unexpected interrupt received in heartbeat thread&quot;, e);</span>
+<span class="nc" id="L1466">                this.failed.set(new RuntimeException(e));</span>
+<span class="fc" id="L1467">            } catch (Throwable e) {</span>
+<span class="fc" id="L1468">                log.error(&quot;Heartbeat thread failed due to unexpected error&quot;, e);</span>
+<span class="pc bpc" id="L1469" title="1 of 2 branches missed.">                if (e instanceof RuntimeException)</span>
+<span class="fc" id="L1470">                    this.failed.set((RuntimeException) e);</span>
+                else
+<span class="nc" id="L1472">                    this.failed.set(new RuntimeException(e));</span>
+            } finally {
+<span class="fc" id="L1474">                log.debug(&quot;Heartbeat thread has closed&quot;);</span>
+            }
+<span class="fc" id="L1476">        }</span>
+
+    }
+
+    protected static class Generation {
+<span class="fc" id="L1481">        public static final Generation NO_GENERATION = new Generation(</span>
+                OffsetCommitRequest.DEFAULT_GENERATION_ID,
+                JoinGroupRequest.UNKNOWN_MEMBER_ID,
+                null);
+
+        public final int generationId;
+        public final String memberId;
+        public final String protocolName;
+
+<span class="fc" id="L1490">        public Generation(int generationId, String memberId, String protocolName) {</span>
+<span class="fc" id="L1491">            this.generationId = generationId;</span>
+<span class="fc" id="L1492">            this.memberId = memberId;</span>
+<span class="fc" id="L1493">            this.protocolName = protocolName;</span>
+<span class="fc" id="L1494">        }</span>
+
+        /**
+         * @return true if this generation has a valid member id, false otherwise. A member might have an id before
+         * it becomes part of a group generation.
+         */
+        public boolean hasMemberId() {
+<span class="fc bfc" id="L1501" title="All 2 branches covered.">            return !memberId.isEmpty();</span>
+        }
+
+        @Override
+        public boolean equals(final Object o) {
+<span class="fc bfc" id="L1506" title="All 2 branches covered.">            if (this == o) return true;</span>
+<span class="pc bpc" id="L1507" title="2 of 4 branches missed.">            if (o == null || getClass() != o.getClass()) return false;</span>
+<span class="fc" id="L1508">            final Generation that = (Generation) o;</span>
+<span class="fc bfc" id="L1509" title="All 2 branches covered.">            return generationId == that.generationId &amp;&amp;</span>
+<span class="fc bfc" id="L1510" title="All 2 branches covered.">                    Objects.equals(memberId, that.memberId) &amp;&amp;</span>
+<span class="pc bpc" id="L1511" title="1 of 2 branches missed.">                    Objects.equals(protocolName, that.protocolName);</span>
+        }
+
+        @Override
+        public int hashCode() {
+<span class="nc" id="L1516">            return Objects.hash(generationId, memberId, protocolName);</span>
+        }
+
+        @Override
+        public String toString() {
+<span class="fc" id="L1521">            return &quot;Generation{&quot; +</span>
+                    &quot;generationId=&quot; + generationId +
+                    &quot;, memberId='&quot; + memberId + '\'' +
+                    &quot;, protocol='&quot; + protocolName + '\'' +
+                    '}';
+        }
+    }
+
+    @SuppressWarnings(&quot;serial&quot;)
+    private static class UnjoinedGroupException extends RetriableException {
+
+    }
+
+    // For testing only below
+    final Heartbeat heartbeat() {
+<span class="fc" id="L1536">        return heartbeat;</span>
+    }
+
+    final synchronized void setLastRebalanceTime(final long timestamp) {
+<span class="fc" id="L1540">        lastRebalanceEndMs = timestamp;</span>
+<span class="fc" id="L1541">    }</span>
+
+    /**
+     * Check whether given generation id is matching the record within current generation.
+     *
+     * @param generationId generation id
+     * @return true if the two ids are matching.
+     */
+    final boolean hasMatchingGenerationId(int generationId) {
+<span class="pc bpc" id="L1550" title="2 of 4 branches missed.">        return !generation.equals(Generation.NO_GENERATION) &amp;&amp; generation.generationId == generationId;</span>
+    }
+
+    final boolean hasUnknownGeneration() {
+<span class="fc" id="L1554">        return generation.equals(Generation.NO_GENERATION);</span>
+    }
+
+    /**
+     * @return true if the current generation's member ID is valid, false otherwise
+     */
+    final boolean hasValidMemberId() {
+<span class="pc bpc" id="L1561" title="2 of 4 branches missed.">        return !hasUnknownGeneration() &amp;&amp; generation.hasMemberId();</span>
+    }
+
+    final synchronized void setNewGeneration(final Generation generation) {
+<span class="fc" id="L1565">        this.generation = generation;</span>
+<span class="fc" id="L1566">    }</span>
+
+    final synchronized void setNewState(final MemberState state) {
+<span class="fc" id="L1569">        this.state = state;</span>
+<span class="fc" id="L1570">    }</span>
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

@@ -1,0 +1,385 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>BufferPool.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.clients.producer.internals</a> &gt; <span class="el_source">BufferPool.java</span></div><h1>BufferPool.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.clients.producer.internals;
+
+import java.nio.ByteBuffer;
+import java.util.ArrayDeque;
+import java.util.Deque;
+import java.util.Iterator;
+import java.util.LinkedHashSet;
+import java.util.Set;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.Condition;
+import java.util.concurrent.locks.ReentrantLock;
+
+import org.apache.kafka.clients.producer.BufferExhaustedException;
+import org.apache.kafka.common.KafkaException;
+import org.apache.kafka.common.MetricName;
+import org.apache.kafka.common.metrics.Metrics;
+import org.apache.kafka.common.metrics.Sensor;
+import org.apache.kafka.common.metrics.stats.Meter;
+import org.apache.kafka.common.utils.Time;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+
+/**
+ * A pool of ByteBuffers kept under a given memory limit. This class is fairly specific to the needs of the producer. In
+ * particular it has the following properties:
+ * &lt;ol&gt;
+ * &lt;li&gt;There is a special &quot;poolable size&quot; and buffers of this size are kept in a free list and recycled
+ * &lt;li&gt;It is fair. That is all memory is given to the longest waiting thread until it has sufficient memory. This
+ * prevents starvation or deadlock when a thread asks for a large chunk of memory and needs to block until multiple
+ * buffers are deallocated.
+ * &lt;/ol&gt;
+ */
+public class BufferPool {
+
+<span class="fc" id="L52">    private static final Logger log = LoggerFactory.getLogger(BufferPool.class);</span>
+
+    static final String WAIT_TIME_SENSOR_NAME = &quot;bufferpool-wait-time&quot;;
+
+    private final long totalMemory;
+    private final int poolableSize;
+    private final ReentrantLock lock;
+    private final Set&lt;byte[]&gt; free;
+    private final Deque&lt;Condition&gt; waiters;
+    /** Total available memory is the sum of nonPooledAvailableMemory and the number of byte buffers in free * poolableSize.  */
+    private long nonPooledAvailableMemory;
+    private final Metrics metrics;
+    private final Time time;
+    private final Sensor waitTime;
+    private boolean closed;
+    private long nextOvermemoryWarn;
+
+    /**
+     * Create a new buffer pool
+     *
+     * @param memory The maximum amount of memory that this buffer pool can allocate
+     * @param poolableSize The buffer size to cache in the free list rather than deallocating
+     * @param metrics instance of Metrics
+     * @param time time instance
+     * @param metricGrpName logical group name for metrics
+     */
+<span class="fc" id="L78">    public BufferPool(long memory, int poolableSize, Metrics metrics, Time time, String metricGrpName) {</span>
+<span class="fc" id="L79">        this.poolableSize = poolableSize;</span>
+<span class="fc" id="L80">        this.lock = new ReentrantLock();</span>
+<span class="fc" id="L81">        this.free = new LinkedHashSet&lt;&gt;();</span>
+<span class="fc" id="L82">        this.waiters = new ArrayDeque&lt;&gt;();</span>
+<span class="fc" id="L83">        this.totalMemory = memory;</span>
+<span class="fc" id="L84">        this.nonPooledAvailableMemory = memory;</span>
+<span class="fc" id="L85">        this.metrics = metrics;</span>
+<span class="fc" id="L86">        this.time = time;</span>
+<span class="fc" id="L87">        this.waitTime = this.metrics.sensor(WAIT_TIME_SENSOR_NAME);</span>
+<span class="fc" id="L88">        MetricName rateMetricName = metrics.metricName(&quot;bufferpool-wait-ratio&quot;,</span>
+                                                   metricGrpName,
+                                                   &quot;The fraction of time an appender waits for space allocation.&quot;);
+<span class="fc" id="L91">        MetricName totalMetricName = metrics.metricName(&quot;bufferpool-wait-time-total&quot;,</span>
+                                                   metricGrpName,
+                                                   &quot;The total time an appender waits for space allocation.&quot;);
+
+<span class="fc" id="L95">        Sensor bufferExhaustedRecordSensor = metrics.sensor(&quot;buffer-exhausted-records&quot;);</span>
+<span class="fc" id="L96">        MetricName bufferExhaustedRateMetricName = metrics.metricName(&quot;buffer-exhausted-rate&quot;, metricGrpName, &quot;The average per-second number of record sends that are dropped due to buffer exhaustion&quot;);</span>
+<span class="fc" id="L97">        MetricName bufferExhaustedTotalMetricName = metrics.metricName(&quot;buffer-exhausted-total&quot;, metricGrpName, &quot;The total number of record sends that are dropped due to buffer exhaustion&quot;);</span>
+<span class="fc" id="L98">        bufferExhaustedRecordSensor.add(new Meter(bufferExhaustedRateMetricName, bufferExhaustedTotalMetricName));</span>
+
+<span class="fc" id="L100">        this.waitTime.add(new Meter(TimeUnit.NANOSECONDS, rateMetricName, totalMetricName));</span>
+<span class="fc" id="L101">        this.closed = false;</span>
+<span class="fc" id="L102">        this.nextOvermemoryWarn = 0;</span>
+<span class="fc" id="L103">    }</span>
+
+    /**
+     * Allocate a buffer of the given size. This method blocks if there is not enough memory and the buffer pool
+     * is configured with blocking mode.
+     *
+     * @param size The buffer size to allocate in bytes
+     * @param maxTimeToBlockMs The maximum time in milliseconds to block for buffer memory to be available
+     * @return The buffer
+     * @throws InterruptedException If the thread is interrupted while blocked
+     * @throws IllegalArgumentException if size is larger than the total memory controlled by the pool (and hence we would block
+     *         forever)
+     */
+    public ByteBuffer allocate(int size, long maxTimeToBlockMs) throws InterruptedException {
+<span class="fc bfc" id="L117" title="All 2 branches covered.">        if (size &gt; this.totalMemory)</span>
+<span class="fc" id="L118">            throw new IllegalArgumentException(&quot;Attempt to allocate &quot; + size</span>
+                                               + &quot; bytes, but there is a hard limit of &quot;
+                                               + this.totalMemory
+                                               + &quot; on memory allocations.&quot;);
+
+<span class="fc" id="L123">        ByteBuffer buffer = null;</span>
+<span class="fc" id="L124">        this.lock.lock();</span>
+
+<span class="fc bfc" id="L126" title="All 2 branches covered.">        if (this.closed) {</span>
+<span class="fc" id="L127">            this.lock.unlock();</span>
+<span class="fc" id="L128">            throw new KafkaException(&quot;Producer closed while allocating memory&quot;);</span>
+        }
+
+        try {
+            // check if we have a free buffer of the right size pooled
+<span class="fc bfc" id="L133" title="All 4 branches covered.">            if (size == poolableSize &amp;&amp; !this.free.isEmpty())</span>
+<span class="fc" id="L134">                return popBuffer();</span>
+
+            // now check if the request is immediately satisfiable with the
+            // memory on hand or if we need to block
+<span class="fc" id="L138">            int freeListSize = freeSize() * this.poolableSize;</span>
+<span class="fc bfc" id="L139" title="All 2 branches covered.">            if (this.nonPooledAvailableMemory + freeListSize &gt;= size) {</span>
+                // we have enough unallocated or pooled memory to immediately
+                // satisfy the request, but need to allocate the buffer
+<span class="fc" id="L142">                freeUp(size);</span>
+<span class="fc" id="L143">                this.nonPooledAvailableMemory -= size;</span>
+            } else {
+                // we are out of memory and will have to block
+<span class="fc" id="L146">                int accumulated = 0;</span>
+<span class="fc" id="L147">                Condition moreMemory = this.lock.newCondition();</span>
+                try {
+<span class="fc" id="L149">                    long remainingTimeToBlockNs = TimeUnit.MILLISECONDS.toNanos(maxTimeToBlockMs);</span>
+<span class="fc" id="L150">                    this.waiters.addLast(moreMemory);</span>
+                    // loop over and over until we have a buffer or have reserved
+                    // enough memory to allocate one
+<span class="fc bfc" id="L153" title="All 2 branches covered.">                    while (accumulated &lt; size) {</span>
+<span class="fc" id="L154">                        long startWaitNs = time.nanoseconds();</span>
+                        long timeNs;
+                        boolean waitingTimeElapsed;
+                        try {
+<span class="fc bfc" id="L158" title="All 2 branches covered.">                            waitingTimeElapsed = !moreMemory.await(remainingTimeToBlockNs, TimeUnit.NANOSECONDS);</span>
+                        } finally {
+<span class="fc" id="L160">                            long endWaitNs = time.nanoseconds();</span>
+<span class="fc" id="L161">                            timeNs = Math.max(0L, endWaitNs - startWaitNs);</span>
+<span class="fc" id="L162">                            recordWaitTime(timeNs);</span>
+                        }
+
+<span class="fc bfc" id="L165" title="All 2 branches covered.">                        if (this.closed)</span>
+<span class="fc" id="L166">                            throw new KafkaException(&quot;Producer closed while allocating memory&quot;);</span>
+
+<span class="fc bfc" id="L168" title="All 2 branches covered.">                        if (waitingTimeElapsed) {</span>
+<span class="fc" id="L169">                            this.metrics.sensor(&quot;buffer-exhausted-records&quot;).record();</span>
+<span class="fc" id="L170">                            throw new BufferExhaustedException(&quot;Failed to allocate memory within the configured max blocking time &quot; + maxTimeToBlockMs + &quot; ms.&quot;);</span>
+                        }
+
+<span class="fc" id="L173">                        remainingTimeToBlockNs -= timeNs;</span>
+
+                        // check if we can satisfy this request from the free list,
+                        // otherwise allocate memory
+<span class="fc bfc" id="L177" title="All 6 branches covered.">                        if (accumulated == 0 &amp;&amp; size == this.poolableSize &amp;&amp; !this.free.isEmpty()) {</span>
+                            // just grab a buffer from the free list
+<span class="fc" id="L179">                            buffer = popBuffer();</span>
+<span class="fc" id="L180">                            accumulated = size;</span>
+                        } else {
+                            // we'll need to allocate memory, but we may only get
+                            // part of what we need on this iteration
+<span class="fc" id="L184">                            freeUp(size - accumulated);</span>
+<span class="fc" id="L185">                            int got = (int) Math.min(size - accumulated, this.nonPooledAvailableMemory);</span>
+<span class="fc" id="L186">                            this.nonPooledAvailableMemory -= got;</span>
+<span class="fc" id="L187">                            accumulated += got;</span>
+                        }
+<span class="fc" id="L189">                    }</span>
+                    // Don't reclaim memory on throwable since nothing was thrown
+<span class="fc" id="L191">                    accumulated = 0;</span>
+                } finally {
+                    // When this loop was not able to successfully terminate don't loose available memory
+<span class="fc" id="L194">                    this.nonPooledAvailableMemory += accumulated;</span>
+<span class="fc" id="L195">                    this.waiters.remove(moreMemory);</span>
+                }
+            }
+        } finally {
+            // signal any additional waiters if there is more memory left
+            // over for them
+            try {
+<span class="fc bfc" id="L202" title="All 6 branches covered.">                if (!(this.nonPooledAvailableMemory == 0 &amp;&amp; this.free.isEmpty()) &amp;&amp; !this.waiters.isEmpty())</span>
+<span class="fc" id="L203">                    this.waiters.peekFirst().signal();</span>
+            } finally {
+                // Another finally... otherwise find bugs complains
+<span class="fc" id="L206">                lock.unlock();</span>
+            }
+        }
+
+<span class="fc bfc" id="L210" title="All 2 branches covered.">        if (buffer == null)</span>
+<span class="fc" id="L211">            return safeAllocateByteBuffer(size);</span>
+        else
+<span class="fc" id="L213">            return buffer;</span>
+    }
+
+    // Protected for testing
+    protected void recordWaitTime(long timeNs) {
+<span class="fc" id="L218">        this.waitTime.record(timeNs, time.milliseconds());</span>
+<span class="fc" id="L219">    }</span>
+
+    /**
+     * Allocate a buffer.  If buffer allocation fails (e.g. because of OOM) then return the size count back to
+     * available memory and signal the next waiter if it exists.
+     */
+    private ByteBuffer safeAllocateByteBuffer(int size) {
+<span class="fc" id="L226">        boolean error = true;</span>
+        try {
+<span class="fc" id="L228">            ByteBuffer buffer = allocateByteBuffer(size);</span>
+<span class="fc" id="L229">            error = false;</span>
+<span class="fc" id="L230">            return buffer;</span>
+        } finally {
+<span class="pc bpc" id="L232" title="1 of 2 branches missed.">            if (error) {</span>
+<span class="nc" id="L233">                this.lock.lock();</span>
+                try {
+<span class="nc" id="L235">                    this.nonPooledAvailableMemory += size;</span>
+<span class="nc bnc" id="L236" title="All 2 branches missed.">                    if (!this.waiters.isEmpty())</span>
+<span class="nc" id="L237">                        this.waiters.peekFirst().signal();</span>
+                } finally {
+<span class="nc" id="L239">                    this.lock.unlock();</span>
+                }
+            }
+        }
+    }
+
+    // Protected for testing.
+    protected ByteBuffer allocateByteBuffer(int size) {
+<span class="fc" id="L247">        return ByteBuffer.allocate(size);</span>
+    }
+
+    /**
+     * Attempt to ensure we have at least the requested number of bytes of memory for allocation by deallocating pooled
+     * buffers (if needed)
+     */
+    private void freeUp(int size) {
+<span class="fc bfc" id="L255" title="All 4 branches covered.">        while (!this.free.isEmpty() &amp;&amp; this.nonPooledAvailableMemory &lt; size)</span>
+<span class="fc" id="L256">            this.nonPooledAvailableMemory += popBuffer().capacity();</span>
+<span class="fc" id="L257">    }</span>
+
+    /**
+     * Return buffers to the pool. If they are of the poolable size add them to the free list, otherwise just mark the
+     * memory as free.
+     *
+     * @param buffer The buffer to return to the pool.
+     * @param size The size of the buffer to mark as deallocated, note that this may be smaller than buffer.capacity
+     *          since the buffer may re-allocate itself during in-place compression
+     */
+    public void deallocate(ByteBuffer buffer, int size) {
+<span class="fc" id="L268">        lock.lock();</span>
+        try {
+<span class="fc" id="L270">            long availableMemory = availableMemoryUnlocked();</span>
+<span class="pc bpc" id="L271" title="1 of 4 branches missed.">            if (availableMemory + size &gt; this.totalMemory &amp;&amp; nextOvermemoryWarn &lt; this.time.milliseconds()) {</span>
+                //Don't flood logs.
+<span class="fc" id="L273">                log.error(&quot;Detected an attempt to bring available memory &quot; + availableMemory + &quot; to &quot; +</span>
+                    (availableMemory + size) + &quot; which is higher than totalMemory &quot; + this.totalMemory + &quot;.&quot;, new Exception());
+<span class="fc" id="L275">                this.nextOvermemoryWarn = this.time.milliseconds() + TimeUnit.HOURS.toMillis(1);</span>
+            }
+<span class="pc bpc" id="L277" title="1 of 6 branches missed.">            if (buffer.hasArray() &amp;&amp; buffer.array().length == this.poolableSize &amp;&amp;</span>
+                this.poolableSize + availableMemory &lt;= this.totalMemory) {
+<span class="pc bpc" id="L279" title="3 of 4 branches missed.">                if (!this.free.add(buffer.array()) &amp;&amp; this.nextOvermemoryWarn &lt; time.milliseconds()) {</span>
+<span class="nc" id="L280">                    log.error(&quot;Detected an attempt to double deallocate the same buffer.&quot;, new Exception());</span>
+<span class="nc" id="L281">                    this.nextOvermemoryWarn = this.time.milliseconds() + TimeUnit.HOURS.toMillis(1);</span>
+                }
+            } else {
+<span class="fc" id="L284">                long freeMem = Math.min(size, this.totalMemory - availableMemory);</span>
+<span class="fc" id="L285">                this.nonPooledAvailableMemory += freeMem;</span>
+            }
+<span class="fc" id="L287">            Condition moreMem = this.waiters.peekFirst();</span>
+<span class="fc bfc" id="L288" title="All 2 branches covered.">            if (moreMem != null)</span>
+<span class="fc" id="L289">                moreMem.signal();</span>
+        } finally {
+<span class="fc" id="L291">            lock.unlock();</span>
+        }
+<span class="fc" id="L293">    }</span>
+
+    public void deallocate(ByteBuffer buffer) {
+<span class="fc" id="L296">        deallocate(buffer, buffer.capacity());</span>
+<span class="fc" id="L297">    }</span>
+
+    /**
+     * the total free memory both unallocated and in the free list
+     */
+    public long availableMemory() {
+<span class="fc" id="L303">        lock.lock();</span>
+        try {
+<span class="fc" id="L305">            return availableMemoryUnlocked();</span>
+        } finally {
+<span class="fc" id="L307">            lock.unlock();</span>
+        }
+    }
+
+    private long availableMemoryUnlocked() {
+<span class="fc" id="L312">        return this.nonPooledAvailableMemory + freeSize() * (long) this.poolableSize;</span>
+    }
+
+    // Protected for testing.
+    protected int freeSize() {
+<span class="fc" id="L317">        return this.free.size();</span>
+    }
+
+    /**
+     * Get the unallocated memory (not in the free list or in use)
+     */
+    public long unallocatedMemory() {
+<span class="fc" id="L324">        lock.lock();</span>
+        try {
+<span class="fc" id="L326">            return this.nonPooledAvailableMemory;</span>
+        } finally {
+<span class="fc" id="L328">            lock.unlock();</span>
+        }
+    }
+
+    /**
+     * The number of threads blocked waiting on memory
+     */
+    public int queued() {
+<span class="fc" id="L336">        lock.lock();</span>
+        try {
+<span class="fc" id="L338">            return this.waiters.size();</span>
+        } finally {
+<span class="fc" id="L340">            lock.unlock();</span>
+        }
+    }
+
+    /**
+     * The buffer size that will be retained in the free list after use
+     */
+    public int poolableSize() {
+<span class="fc" id="L348">        return this.poolableSize;</span>
+    }
+
+    /**
+     * The total memory managed by this pool
+     */
+    public long totalMemory() {
+<span class="fc" id="L355">        return this.totalMemory;</span>
+    }
+
+    // package-private method used only for testing
+    Deque&lt;Condition&gt; waiters() {
+<span class="fc" id="L360">        return this.waiters;</span>
+    }
+
+    /**
+     * Closes the buffer pool. Memory will be prevented from being allocated, but may be deallocated. All allocations
+     * awaiting available memory will be notified to abort.
+     */
+    public void close() {
+<span class="fc" id="L368">        this.lock.lock();</span>
+<span class="fc" id="L369">        this.closed = true;</span>
+        try {
+<span class="fc bfc" id="L371" title="All 2 branches covered.">            for (Condition waiter : this.waiters)</span>
+<span class="fc" id="L372">                waiter.signal();</span>
+        } finally {
+<span class="fc" id="L374">            this.lock.unlock();</span>
+        }
+<span class="fc" id="L376">    }</span>
+
+    private ByteBuffer popBuffer() {
+<span class="fc" id="L379">        Iterator&lt;byte[]&gt; it = free.iterator();</span>
+<span class="fc" id="L380">        byte[] array = it.next();</span>
+<span class="fc" id="L381">        it.remove();</span>
+<span class="fc" id="L382">        return ByteBuffer.wrap(array);</span>
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

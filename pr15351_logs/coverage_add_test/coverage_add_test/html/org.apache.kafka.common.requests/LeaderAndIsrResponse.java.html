@@ -1,0 +1,130 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>LeaderAndIsrResponse.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common.requests</a> &gt; <span class="el_source">LeaderAndIsrResponse.java</span></div><h1>LeaderAndIsrResponse.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.common.requests;
+
+import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.Uuid;
+import org.apache.kafka.common.message.LeaderAndIsrResponseData;
+import org.apache.kafka.common.message.LeaderAndIsrResponseData.LeaderAndIsrTopicError;
+import org.apache.kafka.common.message.LeaderAndIsrResponseData.LeaderAndIsrTopicErrorCollection;
+import org.apache.kafka.common.protocol.ApiKeys;
+import org.apache.kafka.common.protocol.ByteBufferAccessor;
+import org.apache.kafka.common.protocol.Errors;
+
+import java.nio.ByteBuffer;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+public class LeaderAndIsrResponse extends AbstractResponse {
+
+    /**
+     * Possible error code:
+     *
+     * STALE_CONTROLLER_EPOCH (11)
+     * STALE_BROKER_EPOCH (77)
+     */
+    private final LeaderAndIsrResponseData data;
+    private final short version;
+
+    public LeaderAndIsrResponse(LeaderAndIsrResponseData data, short version) {
+<span class="fc" id="L46">        super(ApiKeys.LEADER_AND_ISR);</span>
+<span class="fc" id="L47">        this.data = data;</span>
+<span class="fc" id="L48">        this.version = version;</span>
+<span class="fc" id="L49">    }</span>
+
+    public LeaderAndIsrTopicErrorCollection topics() {
+<span class="fc" id="L52">        return this.data.topics();</span>
+    }
+
+    public short errorCode() {
+<span class="nc" id="L56">        return data.errorCode();</span>
+    }
+
+    public Errors error() {
+<span class="fc" id="L60">        return Errors.forCode(data.errorCode());</span>
+    }
+
+    @Override
+    public Map&lt;Errors, Integer&gt; errorCounts() {
+<span class="fc" id="L65">        Errors error = error();</span>
+<span class="fc bfc" id="L66" title="All 2 branches covered.">        if (error != Errors.NONE) {</span>
+            // Minor optimization since the top-level error applies to all partitions
+<span class="fc bfc" id="L68" title="All 2 branches covered.">            if (version &lt; 6)</span>
+<span class="fc" id="L69">                return Collections.singletonMap(error, data.partitionErrors().size() + 1);</span>
+<span class="fc" id="L70">            return Collections.singletonMap(error,</span>
+<span class="fc" id="L71">                    data.topics().stream().mapToInt(t -&gt; t.partitionErrors().size()).sum() + 1);</span>
+        }
+        Map&lt;Errors, Integer&gt; errors;
+<span class="fc bfc" id="L74" title="All 2 branches covered.">        if (version &lt; 6)</span>
+<span class="fc" id="L75">            errors = errorCounts(data.partitionErrors().stream().map(l -&gt; Errors.forCode(l.errorCode())));</span>
+        else
+<span class="fc" id="L77">            errors = errorCounts(data.topics().stream().flatMap(t -&gt; t.partitionErrors().stream()).map(l -&gt;</span>
+<span class="fc" id="L78">                Errors.forCode(l.errorCode())));</span>
+<span class="fc" id="L79">        updateErrorCounts(errors, Errors.NONE);</span>
+<span class="fc" id="L80">        return errors;</span>
+    }
+
+    public List&lt;LeaderAndIsrResponseData.LeaderAndIsrPartitionError&gt; rawPartitionErrors() {
+<span class="nc" id="L84">        return data.partitionErrors();</span>
+    }
+
+    public LeaderAndIsrTopicErrorCollection rawTopics() {
+<span class="nc" id="L88">        return data.topics();</span>
+    }
+
+    public Map&lt;TopicPartition, Errors&gt; partitionErrors(Map&lt;Uuid, String&gt; topicNames) {
+<span class="nc" id="L92">        Map&lt;TopicPartition, Errors&gt; errors = new HashMap&lt;&gt;();</span>
+<span class="nc bnc" id="L93" title="All 2 branches missed.">        if (version &lt; 6) {</span>
+<span class="nc" id="L94">            data.partitionErrors().forEach(partition -&gt;</span>
+<span class="nc" id="L95">                    errors.put(new TopicPartition(partition.topicName(), partition.partitionIndex()),</span>
+<span class="nc" id="L96">                            Errors.forCode(partition.errorCode())));</span>
+        } else {
+<span class="nc bnc" id="L98" title="All 2 branches missed.">            for (LeaderAndIsrTopicError topic : data.topics()) {</span>
+<span class="nc" id="L99">                String topicName = topicNames.get(topic.topicId());</span>
+<span class="nc bnc" id="L100" title="All 2 branches missed.">                if (topicName != null) {</span>
+<span class="nc" id="L101">                    topic.partitionErrors().forEach(partition -&gt;</span>
+<span class="nc" id="L102">                            errors.put(new TopicPartition(topicName, partition.partitionIndex()),</span>
+<span class="nc" id="L103">                                    Errors.forCode(partition.errorCode())));</span>
+                }
+<span class="nc" id="L105">            }</span>
+        }
+<span class="nc" id="L107">        return errors;</span>
+    }
+
+    @Override
+    public int throttleTimeMs() {
+<span class="nc" id="L112">        return DEFAULT_THROTTLE_TIME;</span>
+    }
+
+    public static LeaderAndIsrResponse parse(ByteBuffer buffer, short version) {
+<span class="fc" id="L116">        return new LeaderAndIsrResponse(new LeaderAndIsrResponseData(new ByteBufferAccessor(buffer), version), version);</span>
+    }
+
+    @Override
+    public LeaderAndIsrResponseData data() {
+<span class="fc" id="L121">        return data;</span>
+    }
+
+    @Override
+    public String toString() {
+<span class="fc" id="L126">        return data.toString();</span>
+    }
+
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

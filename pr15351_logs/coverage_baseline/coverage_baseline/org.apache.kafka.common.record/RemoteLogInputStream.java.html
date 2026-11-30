@@ -1,0 +1,76 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>RemoteLogInputStream.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common.record</a> &gt; <span class="el_source">RemoteLogInputStream.java</span></div><h1>RemoteLogInputStream.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.common.record;
+
+import org.apache.kafka.common.errors.CorruptRecordException;
+import org.apache.kafka.common.utils.Utils;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.ByteBuffer;
+
+import static org.apache.kafka.common.record.Records.HEADER_SIZE_UP_TO_MAGIC;
+import static org.apache.kafka.common.record.Records.LOG_OVERHEAD;
+import static org.apache.kafka.common.record.Records.MAGIC_OFFSET;
+import static org.apache.kafka.common.record.Records.OFFSET_OFFSET;
+import static org.apache.kafka.common.record.Records.SIZE_OFFSET;
+
+public class RemoteLogInputStream implements LogInputStream&lt;RecordBatch&gt; {
+    private final InputStream is;
+<span class="fc" id="L34">    private final ByteBuffer logHeaderBuffer = ByteBuffer.allocate(HEADER_SIZE_UP_TO_MAGIC);</span>
+
+<span class="fc" id="L36">    public RemoteLogInputStream(InputStream is) {</span>
+<span class="fc" id="L37">        this.is = is;</span>
+<span class="fc" id="L38">    }</span>
+
+    @Override
+    public RecordBatch nextBatch() throws IOException {
+<span class="fc" id="L42">        logHeaderBuffer.rewind();</span>
+<span class="fc" id="L43">        Utils.readFully(is, logHeaderBuffer);</span>
+
+<span class="fc bfc" id="L45" title="All 2 branches covered.">        if (logHeaderBuffer.position() &lt; HEADER_SIZE_UP_TO_MAGIC)</span>
+<span class="fc" id="L46">            return null;</span>
+
+<span class="fc" id="L48">        logHeaderBuffer.rewind();</span>
+<span class="fc" id="L49">        logHeaderBuffer.getLong(OFFSET_OFFSET);</span>
+<span class="fc" id="L50">        int size = logHeaderBuffer.getInt(SIZE_OFFSET);</span>
+
+        // V0 has the smallest overhead, stricter checking is done later
+<span class="pc bpc" id="L53" title="1 of 2 branches missed.">        if (size &lt; LegacyRecord.RECORD_OVERHEAD_V0)</span>
+<span class="nc" id="L54">            throw new CorruptRecordException(String.format(&quot;Found record size %d smaller than minimum record &quot; +</span>
+<span class="nc" id="L55">                                                                   &quot;overhead (%d).&quot;, size, LegacyRecord.RECORD_OVERHEAD_V0));</span>
+
+<span class="fc" id="L57">        byte magic = logHeaderBuffer.get(MAGIC_OFFSET);</span>
+<span class="fc" id="L58">        ByteBuffer buffer = ByteBuffer.allocate(size + LOG_OVERHEAD);</span>
+<span class="fc" id="L59">        System.arraycopy(logHeaderBuffer.array(), 0, buffer.array(), 0, logHeaderBuffer.limit());</span>
+<span class="fc" id="L60">        buffer.position(logHeaderBuffer.limit());</span>
+
+<span class="fc" id="L62">        Utils.readFully(is, buffer);</span>
+<span class="pc bpc" id="L63" title="1 of 2 branches missed.">        if (buffer.position() != size + LOG_OVERHEAD)</span>
+<span class="nc" id="L64">            return null;</span>
+<span class="fc" id="L65">        buffer.rewind();</span>
+
+        MutableRecordBatch batch;
+<span class="fc bfc" id="L68" title="All 2 branches covered.">        if (magic &gt; RecordBatch.MAGIC_VALUE_V1)</span>
+<span class="fc" id="L69">            batch = new DefaultRecordBatch(buffer);</span>
+        else
+<span class="fc" id="L71">            batch = new AbstractLegacyRecordBatch.ByteBufferLegacyRecordBatch(buffer);</span>
+
+<span class="fc" id="L73">        return batch;</span>
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

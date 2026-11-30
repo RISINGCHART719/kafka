@@ -1,0 +1,267 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>ScramSaslServer.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common.security.scram.internals</a> &gt; <span class="el_source">ScramSaslServer.java</span></div><h1>ScramSaslServer.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.common.security.scram.internals;
+
+import java.security.InvalidKeyException;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.Arrays;
+import java.util.Collection;
+import java.util.Map;
+import java.util.Set;
+
+import javax.security.auth.callback.Callback;
+import javax.security.auth.callback.CallbackHandler;
+import javax.security.auth.callback.NameCallback;
+import javax.security.sasl.SaslException;
+import javax.security.sasl.SaslServer;
+import javax.security.sasl.SaslServerFactory;
+
+import org.apache.kafka.common.errors.AuthenticationException;
+import org.apache.kafka.common.errors.IllegalSaslStateException;
+import org.apache.kafka.common.errors.SaslAuthenticationException;
+import org.apache.kafka.common.security.authenticator.SaslInternalConfigs;
+import org.apache.kafka.common.security.scram.ScramCredential;
+import org.apache.kafka.common.security.scram.ScramCredentialCallback;
+import org.apache.kafka.common.security.scram.ScramLoginModule;
+import org.apache.kafka.common.security.scram.internals.ScramMessages.ClientFinalMessage;
+import org.apache.kafka.common.security.scram.internals.ScramMessages.ClientFirstMessage;
+import org.apache.kafka.common.security.scram.internals.ScramMessages.ServerFinalMessage;
+import org.apache.kafka.common.security.scram.internals.ScramMessages.ServerFirstMessage;
+import org.apache.kafka.common.security.token.delegation.internals.DelegationTokenCredentialCallback;
+import org.apache.kafka.common.utils.Utils;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+/**
+ * SaslServer implementation for SASL/SCRAM. This server is configured with a callback
+ * handler for integration with a credential manager. Kafka brokers provide callbacks
+ * based on a Zookeeper-based password store.
+ *
+ * @see &lt;a href=&quot;https://tools.ietf.org/html/rfc5802&quot;&gt;RFC 5802&lt;/a&gt;
+ */
+public class ScramSaslServer implements SaslServer {
+
+<span class="fc" id="L59">    private static final Logger log = LoggerFactory.getLogger(ScramSaslServer.class);</span>
+<span class="fc" id="L60">    private static final Set&lt;String&gt; SUPPORTED_EXTENSIONS = Utils.mkSet(ScramLoginModule.TOKEN_AUTH_CONFIG);</span>
+
+<span class="fc" id="L62">    enum State {</span>
+<span class="fc" id="L63">        RECEIVE_CLIENT_FIRST_MESSAGE,</span>
+<span class="fc" id="L64">        RECEIVE_CLIENT_FINAL_MESSAGE,</span>
+<span class="fc" id="L65">        COMPLETE,</span>
+<span class="fc" id="L66">        FAILED</span>
+    }
+
+    private final ScramMechanism mechanism;
+    private final ScramFormatter formatter;
+    private final CallbackHandler callbackHandler;
+    private State state;
+    private String username;
+    private ClientFirstMessage clientFirstMessage;
+    private ServerFirstMessage serverFirstMessage;
+    private ScramExtensions scramExtensions;
+    private ScramCredential scramCredential;
+    private String authorizationId;
+    private Long tokenExpiryTimestamp;
+
+<span class="fc" id="L81">    public ScramSaslServer(ScramMechanism mechanism, Map&lt;String, ?&gt; props, CallbackHandler callbackHandler) throws NoSuchAlgorithmException {</span>
+<span class="fc" id="L82">        this.mechanism = mechanism;</span>
+<span class="fc" id="L83">        this.formatter = new ScramFormatter(mechanism);</span>
+<span class="fc" id="L84">        this.callbackHandler = callbackHandler;</span>
+<span class="fc" id="L85">        setState(State.RECEIVE_CLIENT_FIRST_MESSAGE);</span>
+<span class="fc" id="L86">    }</span>
+
+    /**
+     * @throws SaslAuthenticationException if the requested authorization id is not the same as username.
+     * &lt;p&gt;
+     * &lt;b&gt;Note:&lt;/b&gt; This method may throw {@link SaslAuthenticationException} to provide custom error messages
+     * to clients. But care should be taken to avoid including any information in the exception message that
+     * should not be leaked to unauthenticated clients. It may be safer to throw {@link SaslException} in
+     * most cases so that a standard error message is returned to clients.
+     * &lt;/p&gt;
+     */
+    @Override
+    public byte[] evaluateResponse(byte[] response) throws SaslException, SaslAuthenticationException {
+        try {
+<span class="pc bpc" id="L100" title="1 of 3 branches missed.">            switch (state) {</span>
+                case RECEIVE_CLIENT_FIRST_MESSAGE:
+<span class="fc" id="L102">                    this.clientFirstMessage = new ClientFirstMessage(response);</span>
+<span class="fc" id="L103">                    this.scramExtensions = clientFirstMessage.extensions();</span>
+<span class="pc bpc" id="L104" title="1 of 2 branches missed.">                    if (!SUPPORTED_EXTENSIONS.containsAll(scramExtensions.map().keySet())) {</span>
+<span class="nc" id="L105">                        log.debug(&quot;Unsupported extensions will be ignored, supported {}, provided {}&quot;,</span>
+<span class="nc" id="L106">                                SUPPORTED_EXTENSIONS, scramExtensions.map().keySet());</span>
+                    }
+<span class="fc" id="L108">                    String serverNonce = formatter.secureRandomString();</span>
+                    try {
+<span class="fc" id="L110">                        String saslName = clientFirstMessage.saslName();</span>
+<span class="fc" id="L111">                        this.username = ScramFormatter.username(saslName);</span>
+<span class="fc" id="L112">                        NameCallback nameCallback = new NameCallback(&quot;username&quot;, username);</span>
+                        ScramCredentialCallback credentialCallback;
+<span class="fc bfc" id="L114" title="All 2 branches covered.">                        if (scramExtensions.tokenAuthenticated()) {</span>
+<span class="fc" id="L115">                            DelegationTokenCredentialCallback tokenCallback = new DelegationTokenCredentialCallback();</span>
+<span class="fc" id="L116">                            credentialCallback = tokenCallback;</span>
+<span class="fc" id="L117">                            callbackHandler.handle(new Callback[]{nameCallback, tokenCallback});</span>
+<span class="fc bfc" id="L118" title="All 2 branches covered.">                            if (tokenCallback.tokenOwner() == null)</span>
+<span class="fc" id="L119">                                throw new SaslException(&quot;Token Authentication failed: Invalid tokenId : &quot; + username);</span>
+<span class="fc" id="L120">                            this.authorizationId = tokenCallback.tokenOwner();</span>
+<span class="fc" id="L121">                            this.tokenExpiryTimestamp = tokenCallback.tokenExpiryTimestamp();</span>
+<span class="fc" id="L122">                        } else {</span>
+<span class="fc" id="L123">                            credentialCallback = new ScramCredentialCallback();</span>
+<span class="fc" id="L124">                            callbackHandler.handle(new Callback[]{nameCallback, credentialCallback});</span>
+<span class="fc" id="L125">                            this.authorizationId = username;</span>
+<span class="fc" id="L126">                            this.tokenExpiryTimestamp = null;</span>
+                        }
+<span class="fc" id="L128">                        this.scramCredential = credentialCallback.scramCredential();</span>
+<span class="fc bfc" id="L129" title="All 2 branches covered.">                        if (scramCredential == null)</span>
+<span class="fc" id="L130">                            throw new SaslException(&quot;Authentication failed: Invalid user credentials&quot;);</span>
+<span class="fc" id="L131">                        String authorizationIdFromClient = clientFirstMessage.authorizationId();</span>
+<span class="fc bfc" id="L132" title="All 4 branches covered.">                        if (!authorizationIdFromClient.isEmpty() &amp;&amp; !authorizationIdFromClient.equals(username))</span>
+<span class="fc" id="L133">                            throw new SaslAuthenticationException(&quot;Authentication failed: Client requested an authorization id that is different from username&quot;);</span>
+
+<span class="pc bpc" id="L135" title="1 of 2 branches missed.">                        if (scramCredential.iterations() &lt; mechanism.minIterations())</span>
+<span class="nc" id="L136">                            throw new SaslException(&quot;Iterations &quot; + scramCredential.iterations() +  &quot; is less than the minimum &quot; + mechanism.minIterations() + &quot; for &quot; + mechanism);</span>
+<span class="fc" id="L137">                        this.serverFirstMessage = new ServerFirstMessage(clientFirstMessage.nonce(),</span>
+                                serverNonce,
+<span class="fc" id="L139">                                scramCredential.salt(),</span>
+<span class="fc" id="L140">                                scramCredential.iterations());</span>
+<span class="fc" id="L141">                        setState(State.RECEIVE_CLIENT_FINAL_MESSAGE);</span>
+<span class="fc" id="L142">                        return serverFirstMessage.toBytes();</span>
+<span class="fc" id="L143">                    } catch (SaslException | AuthenticationException e) {</span>
+<span class="fc" id="L144">                        throw e;</span>
+<span class="fc" id="L145">                    } catch (Throwable e) {</span>
+<span class="fc" id="L146">                        throw new SaslException(&quot;Authentication failed: Credentials could not be obtained&quot;, e);</span>
+                    }
+
+                case RECEIVE_CLIENT_FINAL_MESSAGE:
+                    try {
+<span class="fc" id="L151">                        ClientFinalMessage clientFinalMessage = new ClientFinalMessage(response);</span>
+<span class="fc" id="L152">                        verifyClientProof(clientFinalMessage);</span>
+<span class="fc" id="L153">                        byte[] serverKey = scramCredential.serverKey();</span>
+<span class="fc" id="L154">                        byte[] serverSignature = formatter.serverSignature(serverKey, clientFirstMessage, serverFirstMessage, clientFinalMessage);</span>
+<span class="fc" id="L155">                        ServerFinalMessage serverFinalMessage = new ServerFinalMessage(null, serverSignature);</span>
+<span class="fc" id="L156">                        clearCredentials();</span>
+<span class="fc" id="L157">                        setState(State.COMPLETE);</span>
+<span class="fc" id="L158">                        return serverFinalMessage.toBytes();</span>
+<span class="nc" id="L159">                    } catch (InvalidKeyException e) {</span>
+<span class="nc" id="L160">                        throw new SaslException(&quot;Authentication failed: Invalid client final message&quot;, e);</span>
+                    }
+
+                default:
+<span class="nc" id="L164">                    throw new IllegalSaslStateException(&quot;Unexpected challenge in Sasl server state &quot; + state);</span>
+            }
+<span class="fc" id="L166">        } catch (SaslException | AuthenticationException e) {</span>
+<span class="fc" id="L167">            clearCredentials();</span>
+<span class="fc" id="L168">            setState(State.FAILED);</span>
+<span class="fc" id="L169">            throw e;</span>
+        }
+    }
+
+    @Override
+    public String getAuthorizationID() {
+<span class="pc bpc" id="L175" title="1 of 2 branches missed.">        if (!isComplete())</span>
+<span class="nc" id="L176">            throw new IllegalStateException(&quot;Authentication exchange has not completed&quot;);</span>
+<span class="fc" id="L177">        return authorizationId;</span>
+    }
+
+    @Override
+    public String getMechanismName() {
+<span class="fc" id="L182">        return mechanism.mechanismName();</span>
+    }
+
+    @Override
+    public Object getNegotiatedProperty(String propName) {
+<span class="pc bpc" id="L187" title="1 of 2 branches missed.">        if (!isComplete())</span>
+<span class="nc" id="L188">            throw new IllegalStateException(&quot;Authentication exchange has not completed&quot;);</span>
+<span class="fc bfc" id="L189" title="All 2 branches covered.">        if (SaslInternalConfigs.CREDENTIAL_LIFETIME_MS_SASL_NEGOTIATED_PROPERTY_KEY.equals(propName))</span>
+<span class="fc" id="L190">            return tokenExpiryTimestamp; // will be null if token not used</span>
+<span class="pc bpc" id="L191" title="1 of 2 branches missed.">        if (SUPPORTED_EXTENSIONS.contains(propName))</span>
+<span class="fc" id="L192">            return scramExtensions.map().get(propName);</span>
+        else
+<span class="nc" id="L194">            return null;</span>
+    }
+
+    @Override
+    public boolean isComplete() {
+<span class="fc bfc" id="L199" title="All 2 branches covered.">        return state == State.COMPLETE;</span>
+    }
+
+    @Override
+    public byte[] unwrap(byte[] incoming, int offset, int len) {
+<span class="nc bnc" id="L204" title="All 2 branches missed.">        if (!isComplete())</span>
+<span class="nc" id="L205">            throw new IllegalStateException(&quot;Authentication exchange has not completed&quot;);</span>
+<span class="nc" id="L206">        return Arrays.copyOfRange(incoming, offset, offset + len);</span>
+    }
+
+    @Override
+    public byte[] wrap(byte[] outgoing, int offset, int len) {
+<span class="nc bnc" id="L211" title="All 2 branches missed.">        if (!isComplete())</span>
+<span class="nc" id="L212">            throw new IllegalStateException(&quot;Authentication exchange has not completed&quot;);</span>
+<span class="nc" id="L213">        return Arrays.copyOfRange(outgoing, offset, offset + len);</span>
+    }
+
+    @Override
+    public void dispose() {
+<span class="fc" id="L218">    }</span>
+
+    private void setState(State state) {
+<span class="fc" id="L221">        log.debug(&quot;Setting SASL/{} server state to {}&quot;, mechanism, state);</span>
+<span class="fc" id="L222">        this.state = state;</span>
+<span class="fc" id="L223">    }</span>
+
+    private void verifyClientProof(ClientFinalMessage clientFinalMessage) throws SaslException {
+        try {
+<span class="fc" id="L227">            byte[] expectedStoredKey = scramCredential.storedKey();</span>
+<span class="fc" id="L228">            byte[] clientSignature = formatter.clientSignature(expectedStoredKey, clientFirstMessage, serverFirstMessage, clientFinalMessage);</span>
+<span class="fc" id="L229">            byte[] computedStoredKey = formatter.storedKey(clientSignature, clientFinalMessage.proof());</span>
+<span class="fc bfc" id="L230" title="All 2 branches covered.">            if (!MessageDigest.isEqual(computedStoredKey, expectedStoredKey))</span>
+<span class="fc" id="L231">                throw new SaslException(&quot;Invalid client credentials&quot;);</span>
+<span class="nc" id="L232">        } catch (InvalidKeyException e) {</span>
+<span class="nc" id="L233">            throw new SaslException(&quot;Sasl client verification failed&quot;, e);</span>
+<span class="fc" id="L234">        }</span>
+<span class="fc" id="L235">    }</span>
+
+    private void clearCredentials() {
+<span class="fc" id="L238">        scramCredential = null;</span>
+<span class="fc" id="L239">        clientFirstMessage = null;</span>
+<span class="fc" id="L240">        serverFirstMessage = null;</span>
+<span class="fc" id="L241">    }</span>
+
+<span class="fc" id="L243">    public static class ScramSaslServerFactory implements SaslServerFactory {</span>
+
+        @Override
+        public SaslServer createSaslServer(String mechanism, String protocol, String serverName, Map&lt;String, ?&gt; props, CallbackHandler cbh)
+            throws SaslException {
+
+<span class="pc bpc" id="L249" title="1 of 2 branches missed.">            if (!ScramMechanism.isScram(mechanism)) {</span>
+<span class="nc" id="L250">                throw new SaslException(String.format(&quot;Requested mechanism '%s' is not supported. Supported mechanisms are '%s'.&quot;,</span>
+<span class="nc" id="L251">                        mechanism, ScramMechanism.mechanismNames()));</span>
+            }
+            try {
+<span class="fc" id="L254">                return new ScramSaslServer(ScramMechanism.forMechanismName(mechanism), props, cbh);</span>
+<span class="nc" id="L255">            } catch (NoSuchAlgorithmException e) {</span>
+<span class="nc" id="L256">                throw new SaslException(&quot;Hash algorithm not supported for mechanism &quot; + mechanism, e);</span>
+            }
+        }
+
+        @Override
+        public String[] getMechanismNames(Map&lt;String, ?&gt; props) {
+<span class="nc" id="L262">            Collection&lt;String&gt; mechanisms = ScramMechanism.mechanismNames();</span>
+<span class="nc" id="L263">            return mechanisms.toArray(new String[0]);</span>
+        }
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

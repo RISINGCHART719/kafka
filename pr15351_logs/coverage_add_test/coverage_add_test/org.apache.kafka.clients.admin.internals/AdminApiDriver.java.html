@@ -1,0 +1,484 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>AdminApiDriver.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.clients.admin.internals</a> &gt; <span class="el_source">AdminApiDriver.java</span></div><h1>AdminApiDriver.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.clients.admin.internals;
+
+import org.apache.kafka.common.Node;
+import org.apache.kafka.common.errors.DisconnectException;
+import org.apache.kafka.common.requests.AbstractRequest;
+import org.apache.kafka.common.requests.AbstractResponse;
+import org.apache.kafka.common.requests.FindCoordinatorRequest.NoBatchedFindCoordinatorsException;
+import org.apache.kafka.common.utils.LogContext;
+import org.slf4j.Logger;
+
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.OptionalInt;
+import java.util.Set;
+import java.util.function.BiFunction;
+import java.util.function.Function;
+import java.util.stream.Collectors;
+
+/**
+ * The `KafkaAdminClient`'s internal `Call` primitive is not a good fit for multi-stage
+ * request workflows such as we see with the group coordinator APIs or any request which
+ * needs to be sent to a partition leader. Typically these APIs have two concrete stages:
+ *
+ * 1. Lookup: Find the broker that can fulfill the request (e.g. partition leader or group
+ *            coordinator)
+ * 2. Fulfillment: Send the request to the broker found in the first step
+ *
+ * This is complicated by the fact that `Admin` APIs are typically batched, which
+ * means the Lookup stage may result in a set of brokers. For example, take a `ListOffsets`
+ * request for a set of topic partitions. In the Lookup stage, we will find the partition
+ * leaders for this set of partitions; in the Fulfillment stage, we will group together
+ * partition according to the IDs of the discovered leaders.
+ *
+ * Additionally, the flow between these two stages is bi-directional. We may find after
+ * sending a `ListOffsets` request to an expected leader that there was a leader change.
+ * This would result in a topic partition being sent back to the Lookup stage.
+ *
+ * Managing this complexity by chaining together `Call` implementations is challenging
+ * and messy, so instead we use this class to do the bookkeeping. It handles both the
+ * batching aspect as well as the transitions between the Lookup and Fulfillment stages.
+ *
+ * Note that the interpretation of the `retries` configuration becomes ambiguous
+ * for this kind of pipeline. We could treat it as an overall limit on the number
+ * of requests that can be sent, but that is not very useful because each pipeline
+ * has a minimum number of requests that need to be sent in order to satisfy the request.
+ * Instead, we treat this number of retries independently at each stage so that each
+ * stage has at least one opportunity to complete. So if a user sets `retries=1`, then
+ * the full pipeline can still complete as long as there are no request failures.
+ *
+ * @param &lt;K&gt; The key type, which is also the granularity of the request routing (e.g.
+ *            this could be `TopicPartition` in the case of requests intended for a partition
+ *            leader or the `GroupId` in the case of consumer group requests intended for
+ *            the group coordinator)
+ * @param &lt;V&gt; The fulfillment type for each key (e.g. this could be consumer group state
+ *            when the key type is a consumer `GroupId`)
+ */
+public class AdminApiDriver&lt;K, V&gt; {
+    private final Logger log;
+    private final long retryBackoffMs;
+    private final long deadlineMs;
+    private final AdminApiHandler&lt;K, V&gt; handler;
+    private final AdminApiFuture&lt;K, V&gt; future;
+
+<span class="fc" id="L87">    private final BiMultimap&lt;ApiRequestScope, K&gt; lookupMap = new BiMultimap&lt;&gt;();</span>
+<span class="fc" id="L88">    private final BiMultimap&lt;FulfillmentScope, K&gt; fulfillmentMap = new BiMultimap&lt;&gt;();</span>
+<span class="fc" id="L89">    private final Map&lt;ApiRequestScope, RequestState&gt; requestStates = new HashMap&lt;&gt;();</span>
+
+    public AdminApiDriver(
+        AdminApiHandler&lt;K, V&gt; handler,
+        AdminApiFuture&lt;K, V&gt; future,
+        long deadlineMs,
+        long retryBackoffMs,
+        LogContext logContext
+<span class="fc" id="L97">    ) {</span>
+<span class="fc" id="L98">        this.handler = handler;</span>
+<span class="fc" id="L99">        this.future = future;</span>
+<span class="fc" id="L100">        this.deadlineMs = deadlineMs;</span>
+<span class="fc" id="L101">        this.retryBackoffMs = retryBackoffMs;</span>
+<span class="fc" id="L102">        this.log = logContext.logger(AdminApiDriver.class);</span>
+<span class="fc" id="L103">        retryLookup(future.lookupKeys());</span>
+<span class="fc" id="L104">    }</span>
+
+    /**
+     * Associate a key with a brokerId. This is called after a response in the Lookup
+     * stage reveals the mapping (e.g. when the `FindCoordinator` tells us the group
+     * coordinator for a specific consumer group).
+     */
+    private void map(K key, Integer brokerId) {
+<span class="fc" id="L112">        lookupMap.remove(key);</span>
+<span class="fc" id="L113">        fulfillmentMap.put(new FulfillmentScope(brokerId), key);</span>
+<span class="fc" id="L114">    }</span>
+
+    /**
+     * Disassociate a key from the currently mapped brokerId. This will send the key
+     * back to the Lookup stage, which will allow us to attempt lookup again.
+     */
+    private void unmap(K key) {
+<span class="fc" id="L121">        fulfillmentMap.remove(key);</span>
+
+<span class="fc" id="L123">        ApiRequestScope lookupScope = handler.lookupStrategy().lookupScope(key);</span>
+<span class="fc" id="L124">        OptionalInt destinationBrokerId = lookupScope.destinationBrokerId();</span>
+
+<span class="fc bfc" id="L126" title="All 2 branches covered.">        if (destinationBrokerId.isPresent()) {</span>
+<span class="fc" id="L127">            fulfillmentMap.put(new FulfillmentScope(destinationBrokerId.getAsInt()), key);</span>
+        } else {
+<span class="fc" id="L129">            lookupMap.put(handler.lookupStrategy().lookupScope(key), key);</span>
+        }
+<span class="fc" id="L131">    }</span>
+
+    private void clear(Collection&lt;K&gt; keys) {
+<span class="fc" id="L134">        keys.forEach(key -&gt; {</span>
+<span class="fc" id="L135">            lookupMap.remove(key);</span>
+<span class="fc" id="L136">            fulfillmentMap.remove(key);</span>
+<span class="fc" id="L137">        });</span>
+<span class="fc" id="L138">    }</span>
+
+    OptionalInt keyToBrokerId(K key) {
+<span class="fc" id="L141">        Optional&lt;FulfillmentScope&gt; scope = fulfillmentMap.getKey(key);</span>
+<span class="fc" id="L142">        return scope</span>
+<span class="fc" id="L143">            .map(fulfillmentScope -&gt; OptionalInt.of(fulfillmentScope.destinationBrokerId))</span>
+<span class="fc" id="L144">            .orElseGet(OptionalInt::empty);</span>
+    }
+
+    /**
+     * Complete the future associated with the given key exceptionally. After is called,
+     * the key will be taken out of both the Lookup and Fulfillment stages so that request
+     * are not retried.
+     */
+    private void completeExceptionally(Map&lt;K, Throwable&gt; errors) {
+<span class="fc bfc" id="L153" title="All 2 branches covered.">        if (!errors.isEmpty()) {</span>
+<span class="fc" id="L154">            future.completeExceptionally(errors);</span>
+<span class="fc" id="L155">            clear(errors.keySet());</span>
+        }
+<span class="fc" id="L157">    }</span>
+
+    private void completeLookupExceptionally(Map&lt;K, Throwable&gt; errors) {
+<span class="fc bfc" id="L160" title="All 2 branches covered.">        if (!errors.isEmpty()) {</span>
+<span class="fc" id="L161">            future.completeLookupExceptionally(errors);</span>
+<span class="fc" id="L162">            clear(errors.keySet());</span>
+        }
+<span class="fc" id="L164">    }</span>
+
+    private void retryLookup(Collection&lt;K&gt; keys) {
+<span class="fc" id="L167">        keys.forEach(this::unmap);</span>
+<span class="fc" id="L168">    }</span>
+
+    /**
+     * Complete the future associated with the given key. After this is called, all keys will
+     * be taken out of both the Lookup and Fulfillment stages so that request are not retried.
+     */
+    private void complete(Map&lt;K, V&gt; values) {
+<span class="fc bfc" id="L175" title="All 2 branches covered.">        if (!values.isEmpty()) {</span>
+<span class="fc" id="L176">            future.complete(values);</span>
+<span class="fc" id="L177">            clear(values.keySet());</span>
+        }
+<span class="fc" id="L179">    }</span>
+
+    private void completeLookup(Map&lt;K, Integer&gt; brokerIdMapping) {
+<span class="fc bfc" id="L182" title="All 2 branches covered.">        if (!brokerIdMapping.isEmpty()) {</span>
+<span class="fc" id="L183">            future.completeLookup(brokerIdMapping);</span>
+<span class="fc" id="L184">            brokerIdMapping.forEach(this::map);</span>
+        }
+<span class="fc" id="L186">    }</span>
+
+    /**
+     * Check whether any requests need to be sent. This should be called immediately
+     * after the driver is constructed and then again after each request returns
+     * (i.e. after {@link #onFailure(long, RequestSpec, Throwable)} or
+     * {@link #onResponse(long, RequestSpec, AbstractResponse, Node)}).
+     *
+     * @return A list of requests that need to be sent
+     */
+    public List&lt;RequestSpec&lt;K&gt;&gt; poll() {
+<span class="fc" id="L197">        List&lt;RequestSpec&lt;K&gt;&gt; requests = new ArrayList&lt;&gt;();</span>
+<span class="fc" id="L198">        collectLookupRequests(requests);</span>
+<span class="fc" id="L199">        collectFulfillmentRequests(requests);</span>
+<span class="fc" id="L200">        return requests;</span>
+    }
+
+    /**
+     * Callback that is invoked when a `Call` returns a response successfully.
+     */
+    public void onResponse(
+        long currentTimeMs,
+        RequestSpec&lt;K&gt; spec,
+        AbstractResponse response,
+        Node node
+    ) {
+<span class="fc" id="L212">        clearInflightRequest(currentTimeMs, spec);</span>
+
+<span class="fc bfc" id="L214" title="All 2 branches covered.">        if (spec.scope instanceof FulfillmentScope) {</span>
+<span class="fc" id="L215">            AdminApiHandler.ApiResult&lt;K, V&gt; result = handler.handleResponse(</span>
+                node,
+                spec.keys,
+                response
+            );
+<span class="fc" id="L220">            complete(result.completedKeys);</span>
+<span class="fc" id="L221">            completeExceptionally(result.failedKeys);</span>
+<span class="fc" id="L222">            retryLookup(result.unmappedKeys);</span>
+<span class="fc" id="L223">        } else {</span>
+<span class="fc" id="L224">            AdminApiLookupStrategy.LookupResult&lt;K&gt; result = handler.lookupStrategy().handleResponse(</span>
+                spec.keys,
+                response
+            );
+
+<span class="fc" id="L229">            result.completedKeys.forEach(lookupMap::remove);</span>
+<span class="fc" id="L230">            completeLookup(result.mappedKeys);</span>
+<span class="fc" id="L231">            completeLookupExceptionally(result.failedKeys);</span>
+        }
+<span class="fc" id="L233">    }</span>
+
+    /**
+     * Callback that is invoked when a `Call` is failed.
+     */
+    public void onFailure(
+        long currentTimeMs,
+        RequestSpec&lt;K&gt; spec,
+        Throwable t
+    ) {
+<span class="fc" id="L243">        clearInflightRequest(currentTimeMs, spec);</span>
+<span class="fc bfc" id="L244" title="All 2 branches covered.">        if (t instanceof DisconnectException) {</span>
+<span class="fc" id="L245">            log.debug(&quot;Node disconnected before response could be received for request {}. &quot; +</span>
+                &quot;Will attempt retry&quot;, spec.request);
+
+            // After a disconnect, we want the driver to attempt to lookup the key
+            // again. This gives us a chance to find a new coordinator or partition
+            // leader for example.
+<span class="fc" id="L251">            Set&lt;K&gt; keysToUnmap = spec.keys.stream()</span>
+<span class="fc" id="L252">                .filter(future.lookupKeys()::contains)</span>
+<span class="fc" id="L253">                .collect(Collectors.toSet());</span>
+<span class="fc" id="L254">            retryLookup(keysToUnmap);</span>
+
+<span class="fc bfc" id="L256" title="All 2 branches covered.">        } else if (t instanceof NoBatchedFindCoordinatorsException) {</span>
+<span class="fc" id="L257">            ((CoordinatorStrategy) handler.lookupStrategy()).disableBatch();</span>
+<span class="fc" id="L258">            Set&lt;K&gt; keysToUnmap = spec.keys.stream()</span>
+<span class="fc" id="L259">                .filter(future.lookupKeys()::contains)</span>
+<span class="fc" id="L260">                .collect(Collectors.toSet());</span>
+<span class="fc" id="L261">            retryLookup(keysToUnmap);</span>
+<span class="fc" id="L262">        } else {</span>
+<span class="fc" id="L263">            Map&lt;K, Throwable&gt; errors = spec.keys.stream().collect(Collectors.toMap(</span>
+<span class="fc" id="L264">                Function.identity(),</span>
+<span class="fc" id="L265">                key -&gt; t</span>
+            ));
+
+<span class="fc bfc" id="L268" title="All 2 branches covered.">            if (spec.scope instanceof FulfillmentScope) {</span>
+<span class="fc" id="L269">                completeExceptionally(errors);</span>
+            } else {
+<span class="fc" id="L271">                completeLookupExceptionally(errors);</span>
+            }
+        }
+<span class="fc" id="L274">    }</span>
+
+    private void clearInflightRequest(long currentTimeMs, RequestSpec&lt;K&gt; spec) {
+<span class="fc" id="L277">        RequestState requestState = requestStates.get(spec.scope);</span>
+<span class="pc bpc" id="L278" title="1 of 2 branches missed.">        if (requestState != null) {</span>
+            // Only apply backoff if it's not a retry of a lookup request
+<span class="fc bfc" id="L280" title="All 2 branches covered.">            if (spec.scope instanceof FulfillmentScope) {</span>
+<span class="fc" id="L281">                requestState.clearInflight(currentTimeMs + retryBackoffMs);</span>
+            } else {
+<span class="fc" id="L283">                requestState.clearInflight(currentTimeMs);</span>
+            }
+        }
+<span class="fc" id="L286">    }</span>
+
+    private &lt;T extends ApiRequestScope&gt; void collectRequests(
+        List&lt;RequestSpec&lt;K&gt;&gt; requests,
+        BiMultimap&lt;T, K&gt; multimap,
+        BiFunction&lt;Set&lt;K&gt;, T, AbstractRequest.Builder&lt;?&gt;&gt; buildRequest
+    ) {
+<span class="fc bfc" id="L293" title="All 2 branches covered.">        for (Map.Entry&lt;T, Set&lt;K&gt;&gt; entry : multimap.entrySet()) {</span>
+<span class="fc" id="L294">            T scope = entry.getKey();</span>
+
+<span class="fc" id="L296">            Set&lt;K&gt; keys = entry.getValue();</span>
+<span class="pc bpc" id="L297" title="1 of 2 branches missed.">            if (keys.isEmpty()) {</span>
+<span class="nc" id="L298">                continue;</span>
+            }
+
+<span class="fc" id="L301">            RequestState requestState = requestStates.computeIfAbsent(scope, c -&gt; new RequestState());</span>
+<span class="fc bfc" id="L302" title="All 2 branches covered.">            if (requestState.hasInflight()) {</span>
+<span class="fc" id="L303">                continue;</span>
+            }
+
+            // Copy the keys to avoid exposing the underlying mutable set
+<span class="fc" id="L307">            Set&lt;K&gt; copyKeys = Collections.unmodifiableSet(new HashSet&lt;&gt;(keys));</span>
+
+<span class="fc" id="L309">            AbstractRequest.Builder&lt;?&gt; request = buildRequest.apply(copyKeys, scope);</span>
+<span class="fc" id="L310">            RequestSpec&lt;K&gt; spec = new RequestSpec&lt;&gt;(</span>
+<span class="fc" id="L311">                handler.apiName() + &quot;(api=&quot; + request.apiKey() + &quot;)&quot;,</span>
+                scope,
+                copyKeys,
+                request,
+<span class="fc" id="L315">                requestState.nextAllowedRetryMs,</span>
+                deadlineMs,
+<span class="fc" id="L317">                requestState.tries</span>
+            );
+
+<span class="fc" id="L320">            requestState.setInflight(spec);</span>
+<span class="fc" id="L321">            requests.add(spec);</span>
+<span class="fc" id="L322">        }</span>
+<span class="fc" id="L323">    }</span>
+
+    private void collectLookupRequests(List&lt;RequestSpec&lt;K&gt;&gt; requests) {
+<span class="fc" id="L326">        collectRequests(</span>
+            requests,
+            lookupMap,
+<span class="fc" id="L329">            (keys, scope) -&gt; handler.lookupStrategy().buildRequest(keys)</span>
+        );
+<span class="fc" id="L331">    }</span>
+
+    private void collectFulfillmentRequests(List&lt;RequestSpec&lt;K&gt;&gt; requests) {
+<span class="fc" id="L334">        collectRequests(</span>
+            requests,
+            fulfillmentMap,
+<span class="fc" id="L337">            (keys, scope) -&gt; handler.buildRequest(scope.destinationBrokerId, keys)</span>
+        );
+<span class="fc" id="L339">    }</span>
+
+    /**
+     * This is a helper class which helps us to map requests that need to be sent
+     * to the internal `Call` implementation that is used internally in
+     * {@link org.apache.kafka.clients.admin.KafkaAdminClient}.
+     */
+    public static class RequestSpec&lt;K&gt; {
+        public final String name;
+        public final ApiRequestScope scope;
+        public final Set&lt;K&gt; keys;
+        public final AbstractRequest.Builder&lt;?&gt; request;
+        public final long nextAllowedTryMs;
+        public final long deadlineMs;
+        public final int tries;
+
+        public RequestSpec(
+            String name,
+            ApiRequestScope scope,
+            Set&lt;K&gt; keys,
+            AbstractRequest.Builder&lt;?&gt; request,
+            long nextAllowedTryMs,
+            long deadlineMs,
+            int tries
+<span class="fc" id="L363">        ) {</span>
+<span class="fc" id="L364">            this.name = name;</span>
+<span class="fc" id="L365">            this.scope = scope;</span>
+<span class="fc" id="L366">            this.keys = keys;</span>
+<span class="fc" id="L367">            this.request = request;</span>
+<span class="fc" id="L368">            this.nextAllowedTryMs = nextAllowedTryMs;</span>
+<span class="fc" id="L369">            this.deadlineMs = deadlineMs;</span>
+<span class="fc" id="L370">            this.tries = tries;</span>
+<span class="fc" id="L371">        }</span>
+
+        @Override
+        public String toString() {
+<span class="nc" id="L375">            return &quot;RequestSpec(&quot; +</span>
+                &quot;name=&quot; + name +
+                &quot;, scope=&quot; + scope +
+                &quot;, keys=&quot; + keys +
+                &quot;, request=&quot; + request +
+                &quot;, nextAllowedTryMs=&quot; + nextAllowedTryMs +
+                &quot;, deadlineMs=&quot; + deadlineMs +
+                &quot;, tries=&quot; + tries +
+                ')';
+        }
+    }
+
+    /**
+     * Helper class used to track the request state within each request scope.
+     * This class enforces a maximum number of inflight request and keeps track
+     * of backoff/retry state.
+     */
+<span class="fc" id="L392">    private class RequestState {</span>
+<span class="fc" id="L393">        private Optional&lt;RequestSpec&lt;K&gt;&gt; inflightRequest = Optional.empty();</span>
+<span class="fc" id="L394">        private int tries = 0;</span>
+<span class="fc" id="L395">        private long nextAllowedRetryMs = 0;</span>
+
+        boolean hasInflight() {
+<span class="fc" id="L398">            return inflightRequest.isPresent();</span>
+        }
+
+        public void clearInflight(long nextAllowedRetryMs) {
+<span class="fc" id="L402">            this.inflightRequest = Optional.empty();</span>
+<span class="fc" id="L403">            this.nextAllowedRetryMs = nextAllowedRetryMs;</span>
+<span class="fc" id="L404">        }</span>
+
+        public void setInflight(RequestSpec&lt;K&gt; spec) {
+<span class="fc" id="L407">            this.inflightRequest = Optional.of(spec);</span>
+<span class="fc" id="L408">            this.tries++;</span>
+<span class="fc" id="L409">        }</span>
+    }
+
+    /**
+     * Completion of the Lookup stage results in a destination broker to send the
+     * fulfillment request to. Each destination broker in the Fulfillment stage
+     * gets its own request scope.
+     */
+    private static class FulfillmentScope implements ApiRequestScope {
+        public final int destinationBrokerId;
+
+<span class="fc" id="L420">        private FulfillmentScope(int destinationBrokerId) {</span>
+<span class="fc" id="L421">            this.destinationBrokerId = destinationBrokerId;</span>
+<span class="fc" id="L422">        }</span>
+
+        @Override
+        public OptionalInt destinationBrokerId() {
+<span class="fc" id="L426">            return OptionalInt.of(destinationBrokerId);</span>
+        }
+
+        @Override
+        public boolean equals(Object o) {
+<span class="pc bpc" id="L431" title="1 of 2 branches missed.">            if (this == o) return true;</span>
+<span class="pc bpc" id="L432" title="2 of 4 branches missed.">            if (o == null || getClass() != o.getClass()) return false;</span>
+<span class="fc" id="L433">            FulfillmentScope that = (FulfillmentScope) o;</span>
+<span class="pc bpc" id="L434" title="1 of 2 branches missed.">            return destinationBrokerId == that.destinationBrokerId;</span>
+        }
+
+        @Override
+        public int hashCode() {
+<span class="fc" id="L439">            return Objects.hash(destinationBrokerId);</span>
+        }
+    }
+
+    /**
+     * Helper class which maintains a bi-directional mapping from a key to a set of values.
+     * Each value can map to one and only one key, but many values can be associated with
+     * a single key.
+     *
+     * @param &lt;K&gt; The key type
+     * @param &lt;V&gt; The value type
+     */
+<span class="fc" id="L451">    private static class BiMultimap&lt;K, V&gt; {</span>
+<span class="fc" id="L452">        private final Map&lt;V, K&gt; reverseMap = new HashMap&lt;&gt;();</span>
+<span class="fc" id="L453">        private final Map&lt;K, Set&lt;V&gt;&gt; map = new HashMap&lt;&gt;();</span>
+
+        void put(K key, V value) {
+<span class="fc" id="L456">            remove(value);</span>
+<span class="fc" id="L457">            reverseMap.put(value, key);</span>
+<span class="fc" id="L458">            map.computeIfAbsent(key, k -&gt; new HashSet&lt;&gt;()).add(value);</span>
+<span class="fc" id="L459">        }</span>
+
+        void remove(V value) {
+<span class="fc" id="L462">            K key = reverseMap.remove(value);</span>
+<span class="fc bfc" id="L463" title="All 2 branches covered.">            if (key != null) {</span>
+<span class="fc" id="L464">                Set&lt;V&gt; set = map.get(key);</span>
+<span class="pc bpc" id="L465" title="1 of 2 branches missed.">                if (set != null) {</span>
+<span class="fc" id="L466">                    set.remove(value);</span>
+<span class="fc bfc" id="L467" title="All 2 branches covered.">                    if (set.isEmpty()) {</span>
+<span class="fc" id="L468">                        map.remove(key);</span>
+                    }
+                }
+            }
+<span class="fc" id="L472">        }</span>
+
+        Optional&lt;K&gt; getKey(V value) {
+<span class="fc" id="L475">            return Optional.ofNullable(reverseMap.get(value));</span>
+        }
+
+        Set&lt;Map.Entry&lt;K, Set&lt;V&gt;&gt;&gt; entrySet() {
+<span class="fc" id="L479">            return map.entrySet();</span>
+        }
+    }
+
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

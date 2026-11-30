@@ -1,0 +1,525 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>CreateDelegationTokenRequestData.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common.message</a> &gt; <span class="el_source">CreateDelegationTokenRequestData.java</span></div><h1>CreateDelegationTokenRequestData.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+// THIS CODE IS AUTOMATICALLY GENERATED.  DO NOT EDIT.
+
+package org.apache.kafka.common.message;
+
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+import org.apache.kafka.common.errors.UnsupportedVersionException;
+import org.apache.kafka.common.protocol.ApiMessage;
+import org.apache.kafka.common.protocol.Message;
+import org.apache.kafka.common.protocol.MessageSizeAccumulator;
+import org.apache.kafka.common.protocol.MessageUtil;
+import org.apache.kafka.common.protocol.ObjectSerializationCache;
+import org.apache.kafka.common.protocol.Readable;
+import org.apache.kafka.common.protocol.Writable;
+import org.apache.kafka.common.protocol.types.ArrayOf;
+import org.apache.kafka.common.protocol.types.CompactArrayOf;
+import org.apache.kafka.common.protocol.types.Field;
+import org.apache.kafka.common.protocol.types.RawTaggedField;
+import org.apache.kafka.common.protocol.types.RawTaggedFieldWriter;
+import org.apache.kafka.common.protocol.types.Schema;
+import org.apache.kafka.common.protocol.types.Type;
+import org.apache.kafka.common.utils.ByteUtils;
+
+import static org.apache.kafka.common.protocol.types.Field.TaggedFieldsSection;
+
+
+public class CreateDelegationTokenRequestData implements ApiMessage {
+    List&lt;CreatableRenewers&gt; renewers;
+    long maxLifetimeMs;
+    private List&lt;RawTaggedField&gt; _unknownTaggedFields;
+    
+<span class="fc" id="L50">    public static final Schema SCHEMA_0 =</span>
+        new Schema(
+            new Field(&quot;renewers&quot;, new ArrayOf(CreatableRenewers.SCHEMA_0), &quot;A list of those who are allowed to renew this token before it expires.&quot;),
+            new Field(&quot;max_lifetime_ms&quot;, Type.INT64, &quot;The maximum lifetime of the token in milliseconds, or -1 to use the server side default.&quot;)
+        );
+    
+<span class="fc" id="L56">    public static final Schema SCHEMA_1 = SCHEMA_0;</span>
+    
+<span class="fc" id="L58">    public static final Schema SCHEMA_2 =</span>
+        new Schema(
+            new Field(&quot;renewers&quot;, new CompactArrayOf(CreatableRenewers.SCHEMA_2), &quot;A list of those who are allowed to renew this token before it expires.&quot;),
+            new Field(&quot;max_lifetime_ms&quot;, Type.INT64, &quot;The maximum lifetime of the token in milliseconds, or -1 to use the server side default.&quot;),
+<span class="fc" id="L62">            TaggedFieldsSection.of(</span>
+            )
+        );
+    
+<span class="fc" id="L66">    public static final Schema[] SCHEMAS = new Schema[] {</span>
+        SCHEMA_0,
+        SCHEMA_1,
+        SCHEMA_2
+    };
+    
+    public static final short LOWEST_SUPPORTED_VERSION = 0;
+    public static final short HIGHEST_SUPPORTED_VERSION = 2;
+    
+<span class="fc" id="L75">    public CreateDelegationTokenRequestData(Readable _readable, short _version) {</span>
+<span class="fc" id="L76">        read(_readable, _version);</span>
+<span class="fc" id="L77">    }</span>
+    
+<span class="fc" id="L79">    public CreateDelegationTokenRequestData() {</span>
+<span class="fc" id="L80">        this.renewers = new ArrayList&lt;CreatableRenewers&gt;(0);</span>
+<span class="fc" id="L81">        this.maxLifetimeMs = 0L;</span>
+<span class="fc" id="L82">    }</span>
+    
+    @Override
+    public short apiKey() {
+<span class="nc" id="L86">        return 38;</span>
+    }
+    
+    @Override
+    public short lowestSupportedVersion() {
+<span class="nc" id="L91">        return 0;</span>
+    }
+    
+    @Override
+    public short highestSupportedVersion() {
+<span class="fc" id="L96">        return 2;</span>
+    }
+    
+    @Override
+    public void read(Readable _readable, short _version) {
+        {
+<span class="pc bpc" id="L102" title="1 of 2 branches missed.">            if (_version &gt;= 2) {</span>
+                int arrayLength;
+<span class="fc" id="L104">                arrayLength = _readable.readUnsignedVarint() - 1;</span>
+<span class="pc bpc" id="L105" title="1 of 2 branches missed.">                if (arrayLength &lt; 0) {</span>
+<span class="nc" id="L106">                    throw new RuntimeException(&quot;non-nullable field renewers was serialized as null&quot;);</span>
+                } else {
+<span class="fc" id="L108">                    ArrayList&lt;CreatableRenewers&gt; newCollection = new ArrayList&lt;&gt;(arrayLength);</span>
+<span class="fc bfc" id="L109" title="All 2 branches covered.">                    for (int i = 0; i &lt; arrayLength; i++) {</span>
+<span class="fc" id="L110">                        newCollection.add(new CreatableRenewers(_readable, _version));</span>
+                    }
+<span class="fc" id="L112">                    this.renewers = newCollection;</span>
+                }
+<span class="fc" id="L114">            } else {</span>
+                int arrayLength;
+<span class="nc" id="L116">                arrayLength = _readable.readInt();</span>
+<span class="nc bnc" id="L117" title="All 2 branches missed.">                if (arrayLength &lt; 0) {</span>
+<span class="nc" id="L118">                    throw new RuntimeException(&quot;non-nullable field renewers was serialized as null&quot;);</span>
+                } else {
+<span class="nc" id="L120">                    ArrayList&lt;CreatableRenewers&gt; newCollection = new ArrayList&lt;&gt;(arrayLength);</span>
+<span class="nc bnc" id="L121" title="All 2 branches missed.">                    for (int i = 0; i &lt; arrayLength; i++) {</span>
+<span class="nc" id="L122">                        newCollection.add(new CreatableRenewers(_readable, _version));</span>
+                    }
+<span class="nc" id="L124">                    this.renewers = newCollection;</span>
+                }
+            }
+        }
+<span class="fc" id="L128">        this.maxLifetimeMs = _readable.readLong();</span>
+<span class="fc" id="L129">        this._unknownTaggedFields = null;</span>
+<span class="pc bpc" id="L130" title="1 of 2 branches missed.">        if (_version &gt;= 2) {</span>
+<span class="fc" id="L131">            int _numTaggedFields = _readable.readUnsignedVarint();</span>
+<span class="pc bpc" id="L132" title="1 of 2 branches missed.">            for (int _i = 0; _i &lt; _numTaggedFields; _i++) {</span>
+<span class="nc" id="L133">                int _tag = _readable.readUnsignedVarint();</span>
+<span class="nc" id="L134">                int _size = _readable.readUnsignedVarint();</span>
+<span class="nc" id="L135">                switch (_tag) {</span>
+                    default:
+<span class="nc" id="L137">                        this._unknownTaggedFields = _readable.readUnknownTaggedField(this._unknownTaggedFields, _tag, _size);</span>
+                        break;
+                }
+            }
+        }
+<span class="fc" id="L142">    }</span>
+    
+    @Override
+    public void write(Writable _writable, ObjectSerializationCache _cache, short _version) {
+<span class="fc" id="L146">        doWrite(_writable, _cache, _version);</span>
+<span class="fc" id="L147">    }</span>
+    
+    public void doWrite(Writable _writable, ObjectSerializationCache _cache, short _version) {
+<span class="fc" id="L150">        int _numTaggedFields = 0;</span>
+<span class="pc bpc" id="L151" title="1 of 2 branches missed.">        if (_version &gt;= 2) {</span>
+<span class="fc" id="L152">            _writable.writeUnsignedVarint(renewers.size() + 1);</span>
+<span class="fc bfc" id="L153" title="All 2 branches covered.">            for (CreatableRenewers renewersElement : renewers) {</span>
+<span class="fc" id="L154">                renewersElement.write(_writable, _cache, _version);</span>
+<span class="fc" id="L155">            }</span>
+        } else {
+<span class="nc" id="L157">            _writable.writeInt(renewers.size());</span>
+<span class="nc bnc" id="L158" title="All 2 branches missed.">            for (CreatableRenewers renewersElement : renewers) {</span>
+<span class="nc" id="L159">                renewersElement.write(_writable, _cache, _version);</span>
+<span class="nc" id="L160">            }</span>
+        }
+<span class="fc" id="L162">        _writable.writeLong(maxLifetimeMs);</span>
+<span class="fc" id="L163">        RawTaggedFieldWriter _rawWriter = RawTaggedFieldWriter.forFields(_unknownTaggedFields);</span>
+<span class="fc" id="L164">        _numTaggedFields += _rawWriter.numFields();</span>
+<span class="pc bpc" id="L165" title="1 of 2 branches missed.">        if (_version &gt;= 2) {</span>
+<span class="fc" id="L166">            _writable.writeUnsignedVarint(_numTaggedFields);</span>
+<span class="fc" id="L167">            _rawWriter.writeRawTags(_writable, Integer.MAX_VALUE);</span>
+        } else {
+<span class="nc bnc" id="L169" title="All 2 branches missed.">            if (_numTaggedFields &gt; 0) {</span>
+<span class="nc" id="L170">                throw new UnsupportedVersionException(&quot;Tagged fields were set, but version &quot; + _version + &quot; of this message does not support them.&quot;);</span>
+            }
+        }
+<span class="fc" id="L173">    }</span>
+    
+    @Override
+    public void addSize(MessageSizeAccumulator _size, ObjectSerializationCache _cache, short _version) {
+<span class="fc" id="L177">        int _numTaggedFields = 0;</span>
+        {
+<span class="pc bpc" id="L179" title="1 of 2 branches missed.">            if (_version &gt;= 2) {</span>
+<span class="fc" id="L180">                _size.addBytes(ByteUtils.sizeOfUnsignedVarint(renewers.size() + 1));</span>
+            } else {
+<span class="nc" id="L182">                _size.addBytes(4);</span>
+            }
+<span class="fc bfc" id="L184" title="All 2 branches covered.">            for (CreatableRenewers renewersElement : renewers) {</span>
+<span class="fc" id="L185">                renewersElement.addSize(_size, _cache, _version);</span>
+<span class="fc" id="L186">            }</span>
+        }
+<span class="fc" id="L188">        _size.addBytes(8);</span>
+<span class="pc bpc" id="L189" title="1 of 2 branches missed.">        if (_unknownTaggedFields != null) {</span>
+<span class="nc" id="L190">            _numTaggedFields += _unknownTaggedFields.size();</span>
+<span class="nc bnc" id="L191" title="All 2 branches missed.">            for (RawTaggedField _field : _unknownTaggedFields) {</span>
+<span class="nc" id="L192">                _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_field.tag()));</span>
+<span class="nc" id="L193">                _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_field.size()));</span>
+<span class="nc" id="L194">                _size.addBytes(_field.size());</span>
+<span class="nc" id="L195">            }</span>
+        }
+<span class="pc bpc" id="L197" title="1 of 2 branches missed.">        if (_version &gt;= 2) {</span>
+<span class="fc" id="L198">            _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_numTaggedFields));</span>
+        } else {
+<span class="nc bnc" id="L200" title="All 2 branches missed.">            if (_numTaggedFields &gt; 0) {</span>
+<span class="nc" id="L201">                throw new UnsupportedVersionException(&quot;Tagged fields were set, but version &quot; + _version + &quot; of this message does not support them.&quot;);</span>
+            }
+        }
+<span class="fc" id="L204">    }</span>
+    
+    @Override
+    public boolean equals(Object obj) {
+<span class="nc bnc" id="L208" title="All 2 branches missed.">        if (!(obj instanceof CreateDelegationTokenRequestData)) return false;</span>
+<span class="nc" id="L209">        CreateDelegationTokenRequestData other = (CreateDelegationTokenRequestData) obj;</span>
+<span class="nc bnc" id="L210" title="All 2 branches missed.">        if (this.renewers == null) {</span>
+<span class="nc bnc" id="L211" title="All 2 branches missed.">            if (other.renewers != null) return false;</span>
+        } else {
+<span class="nc bnc" id="L213" title="All 2 branches missed.">            if (!this.renewers.equals(other.renewers)) return false;</span>
+        }
+<span class="nc bnc" id="L215" title="All 2 branches missed.">        if (maxLifetimeMs != other.maxLifetimeMs) return false;</span>
+<span class="nc" id="L216">        return MessageUtil.compareRawTaggedFields(_unknownTaggedFields, other._unknownTaggedFields);</span>
+    }
+    
+    @Override
+    public int hashCode() {
+<span class="nc" id="L221">        int hashCode = 0;</span>
+<span class="nc bnc" id="L222" title="All 2 branches missed.">        hashCode = 31 * hashCode + (renewers == null ? 0 : renewers.hashCode());</span>
+<span class="nc" id="L223">        hashCode = 31 * hashCode + ((int) (maxLifetimeMs &gt;&gt; 32) ^ (int) maxLifetimeMs);</span>
+<span class="nc" id="L224">        return hashCode;</span>
+    }
+    
+    @Override
+    public CreateDelegationTokenRequestData duplicate() {
+<span class="nc" id="L229">        CreateDelegationTokenRequestData _duplicate = new CreateDelegationTokenRequestData();</span>
+<span class="nc" id="L230">        ArrayList&lt;CreatableRenewers&gt; newRenewers = new ArrayList&lt;CreatableRenewers&gt;(renewers.size());</span>
+<span class="nc bnc" id="L231" title="All 2 branches missed.">        for (CreatableRenewers _element : renewers) {</span>
+<span class="nc" id="L232">            newRenewers.add(_element.duplicate());</span>
+<span class="nc" id="L233">        }</span>
+<span class="nc" id="L234">        _duplicate.renewers = newRenewers;</span>
+<span class="nc" id="L235">        _duplicate.maxLifetimeMs = maxLifetimeMs;</span>
+<span class="nc" id="L236">        return _duplicate;</span>
+    }
+    
+    @Override
+    public String toString() {
+<span class="fc" id="L241">        return &quot;CreateDelegationTokenRequestData(&quot;</span>
+<span class="fc" id="L242">            + &quot;renewers=&quot; + MessageUtil.deepToString(renewers.iterator())</span>
+            + &quot;, maxLifetimeMs=&quot; + maxLifetimeMs
+            + &quot;)&quot;;
+    }
+    
+    public List&lt;CreatableRenewers&gt; renewers() {
+<span class="nc" id="L248">        return this.renewers;</span>
+    }
+    
+    public long maxLifetimeMs() {
+<span class="nc" id="L252">        return this.maxLifetimeMs;</span>
+    }
+    
+    @Override
+    public List&lt;RawTaggedField&gt; unknownTaggedFields() {
+<span class="nc bnc" id="L257" title="All 2 branches missed.">        if (_unknownTaggedFields == null) {</span>
+<span class="nc" id="L258">            _unknownTaggedFields = new ArrayList&lt;&gt;(0);</span>
+        }
+<span class="nc" id="L260">        return _unknownTaggedFields;</span>
+    }
+    
+    public CreateDelegationTokenRequestData setRenewers(List&lt;CreatableRenewers&gt; v) {
+<span class="fc" id="L264">        this.renewers = v;</span>
+<span class="fc" id="L265">        return this;</span>
+    }
+    
+    public CreateDelegationTokenRequestData setMaxLifetimeMs(long v) {
+<span class="fc" id="L269">        this.maxLifetimeMs = v;</span>
+<span class="fc" id="L270">        return this;</span>
+    }
+    
+    public static class CreatableRenewers implements Message {
+        String principalType;
+        String principalName;
+        private List&lt;RawTaggedField&gt; _unknownTaggedFields;
+        
+<span class="fc" id="L278">        public static final Schema SCHEMA_0 =</span>
+            new Schema(
+                new Field(&quot;principal_type&quot;, Type.STRING, &quot;The type of the Kafka principal.&quot;),
+                new Field(&quot;principal_name&quot;, Type.STRING, &quot;The name of the Kafka principal.&quot;)
+            );
+        
+<span class="fc" id="L284">        public static final Schema SCHEMA_1 = SCHEMA_0;</span>
+        
+<span class="fc" id="L286">        public static final Schema SCHEMA_2 =</span>
+            new Schema(
+                new Field(&quot;principal_type&quot;, Type.COMPACT_STRING, &quot;The type of the Kafka principal.&quot;),
+                new Field(&quot;principal_name&quot;, Type.COMPACT_STRING, &quot;The name of the Kafka principal.&quot;),
+<span class="fc" id="L290">                TaggedFieldsSection.of(</span>
+                )
+            );
+        
+<span class="fc" id="L294">        public static final Schema[] SCHEMAS = new Schema[] {</span>
+            SCHEMA_0,
+            SCHEMA_1,
+            SCHEMA_2
+        };
+        
+        public static final short LOWEST_SUPPORTED_VERSION = 0;
+        public static final short HIGHEST_SUPPORTED_VERSION = 2;
+        
+<span class="fc" id="L303">        public CreatableRenewers(Readable _readable, short _version) {</span>
+<span class="fc" id="L304">            read(_readable, _version);</span>
+<span class="fc" id="L305">        }</span>
+        
+<span class="fc" id="L307">        public CreatableRenewers() {</span>
+<span class="fc" id="L308">            this.principalType = &quot;&quot;;</span>
+<span class="fc" id="L309">            this.principalName = &quot;&quot;;</span>
+<span class="fc" id="L310">        }</span>
+        
+        
+        @Override
+        public short lowestSupportedVersion() {
+<span class="nc" id="L315">            return 0;</span>
+        }
+        
+        @Override
+        public short highestSupportedVersion() {
+<span class="nc" id="L320">            return 2;</span>
+        }
+        
+        @Override
+        public void read(Readable _readable, short _version) {
+<span class="pc bpc" id="L325" title="1 of 2 branches missed.">            if (_version &gt; 2) {</span>
+<span class="nc" id="L326">                throw new UnsupportedVersionException(&quot;Can't read version &quot; + _version + &quot; of CreatableRenewers&quot;);</span>
+            }
+            {
+                int length;
+<span class="pc bpc" id="L330" title="1 of 2 branches missed.">                if (_version &gt;= 2) {</span>
+<span class="fc" id="L331">                    length = _readable.readUnsignedVarint() - 1;</span>
+                } else {
+<span class="nc" id="L333">                    length = _readable.readShort();</span>
+                }
+<span class="pc bpc" id="L335" title="1 of 2 branches missed.">                if (length &lt; 0) {</span>
+<span class="nc" id="L336">                    throw new RuntimeException(&quot;non-nullable field principalType was serialized as null&quot;);</span>
+<span class="pc bpc" id="L337" title="1 of 2 branches missed.">                } else if (length &gt; 0x7fff) {</span>
+<span class="nc" id="L338">                    throw new RuntimeException(&quot;string field principalType had invalid length &quot; + length);</span>
+                } else {
+<span class="fc" id="L340">                    this.principalType = _readable.readString(length);</span>
+                }
+            }
+            {
+                int length;
+<span class="pc bpc" id="L345" title="1 of 2 branches missed.">                if (_version &gt;= 2) {</span>
+<span class="fc" id="L346">                    length = _readable.readUnsignedVarint() - 1;</span>
+                } else {
+<span class="nc" id="L348">                    length = _readable.readShort();</span>
+                }
+<span class="pc bpc" id="L350" title="1 of 2 branches missed.">                if (length &lt; 0) {</span>
+<span class="nc" id="L351">                    throw new RuntimeException(&quot;non-nullable field principalName was serialized as null&quot;);</span>
+<span class="pc bpc" id="L352" title="1 of 2 branches missed.">                } else if (length &gt; 0x7fff) {</span>
+<span class="nc" id="L353">                    throw new RuntimeException(&quot;string field principalName had invalid length &quot; + length);</span>
+                } else {
+<span class="fc" id="L355">                    this.principalName = _readable.readString(length);</span>
+                }
+            }
+<span class="fc" id="L358">            this._unknownTaggedFields = null;</span>
+<span class="pc bpc" id="L359" title="1 of 2 branches missed.">            if (_version &gt;= 2) {</span>
+<span class="fc" id="L360">                int _numTaggedFields = _readable.readUnsignedVarint();</span>
+<span class="pc bpc" id="L361" title="1 of 2 branches missed.">                for (int _i = 0; _i &lt; _numTaggedFields; _i++) {</span>
+<span class="nc" id="L362">                    int _tag = _readable.readUnsignedVarint();</span>
+<span class="nc" id="L363">                    int _size = _readable.readUnsignedVarint();</span>
+<span class="nc" id="L364">                    switch (_tag) {</span>
+                        default:
+<span class="nc" id="L366">                            this._unknownTaggedFields = _readable.readUnknownTaggedField(this._unknownTaggedFields, _tag, _size);</span>
+                            break;
+                    }
+                }
+            }
+<span class="fc" id="L371">        }</span>
+        
+        @Override
+        public void write(Writable _writable, ObjectSerializationCache _cache, short _version) {
+<span class="fc" id="L375">            doWrite(_writable, _cache, _version);</span>
+<span class="fc" id="L376">        }</span>
+        
+        public void doWrite(Writable _writable, ObjectSerializationCache _cache, short _version) {
+<span class="fc" id="L379">            int _numTaggedFields = 0;</span>
+            {
+<span class="fc" id="L381">                byte[] _stringBytes = _cache.getSerializedValue(principalType);</span>
+<span class="pc bpc" id="L382" title="1 of 2 branches missed.">                if (_version &gt;= 2) {</span>
+<span class="fc" id="L383">                    _writable.writeUnsignedVarint(_stringBytes.length + 1);</span>
+                } else {
+<span class="nc" id="L385">                    _writable.writeShort((short) _stringBytes.length);</span>
+                }
+<span class="fc" id="L387">                _writable.writeByteArray(_stringBytes);</span>
+            }
+            {
+<span class="fc" id="L390">                byte[] _stringBytes = _cache.getSerializedValue(principalName);</span>
+<span class="pc bpc" id="L391" title="1 of 2 branches missed.">                if (_version &gt;= 2) {</span>
+<span class="fc" id="L392">                    _writable.writeUnsignedVarint(_stringBytes.length + 1);</span>
+                } else {
+<span class="nc" id="L394">                    _writable.writeShort((short) _stringBytes.length);</span>
+                }
+<span class="fc" id="L396">                _writable.writeByteArray(_stringBytes);</span>
+            }
+<span class="fc" id="L398">            RawTaggedFieldWriter _rawWriter = RawTaggedFieldWriter.forFields(_unknownTaggedFields);</span>
+<span class="fc" id="L399">            _numTaggedFields += _rawWriter.numFields();</span>
+<span class="pc bpc" id="L400" title="1 of 2 branches missed.">            if (_version &gt;= 2) {</span>
+<span class="fc" id="L401">                _writable.writeUnsignedVarint(_numTaggedFields);</span>
+<span class="fc" id="L402">                _rawWriter.writeRawTags(_writable, Integer.MAX_VALUE);</span>
+            } else {
+<span class="nc bnc" id="L404" title="All 2 branches missed.">                if (_numTaggedFields &gt; 0) {</span>
+<span class="nc" id="L405">                    throw new UnsupportedVersionException(&quot;Tagged fields were set, but version &quot; + _version + &quot; of this message does not support them.&quot;);</span>
+                }
+            }
+<span class="fc" id="L408">        }</span>
+        
+        @Override
+        public void addSize(MessageSizeAccumulator _size, ObjectSerializationCache _cache, short _version) {
+<span class="fc" id="L412">            int _numTaggedFields = 0;</span>
+<span class="pc bpc" id="L413" title="1 of 2 branches missed.">            if (_version &gt; 2) {</span>
+<span class="nc" id="L414">                throw new UnsupportedVersionException(&quot;Can't size version &quot; + _version + &quot; of CreatableRenewers&quot;);</span>
+            }
+            {
+<span class="fc" id="L417">                byte[] _stringBytes = principalType.getBytes(StandardCharsets.UTF_8);</span>
+<span class="pc bpc" id="L418" title="1 of 2 branches missed.">                if (_stringBytes.length &gt; 0x7fff) {</span>
+<span class="nc" id="L419">                    throw new RuntimeException(&quot;'principalType' field is too long to be serialized&quot;);</span>
+                }
+<span class="fc" id="L421">                _cache.cacheSerializedValue(principalType, _stringBytes);</span>
+<span class="pc bpc" id="L422" title="1 of 2 branches missed.">                if (_version &gt;= 2) {</span>
+<span class="fc" id="L423">                    _size.addBytes(_stringBytes.length + ByteUtils.sizeOfUnsignedVarint(_stringBytes.length + 1));</span>
+                } else {
+<span class="nc" id="L425">                    _size.addBytes(_stringBytes.length + 2);</span>
+                }
+            }
+            {
+<span class="fc" id="L429">                byte[] _stringBytes = principalName.getBytes(StandardCharsets.UTF_8);</span>
+<span class="pc bpc" id="L430" title="1 of 2 branches missed.">                if (_stringBytes.length &gt; 0x7fff) {</span>
+<span class="nc" id="L431">                    throw new RuntimeException(&quot;'principalName' field is too long to be serialized&quot;);</span>
+                }
+<span class="fc" id="L433">                _cache.cacheSerializedValue(principalName, _stringBytes);</span>
+<span class="pc bpc" id="L434" title="1 of 2 branches missed.">                if (_version &gt;= 2) {</span>
+<span class="fc" id="L435">                    _size.addBytes(_stringBytes.length + ByteUtils.sizeOfUnsignedVarint(_stringBytes.length + 1));</span>
+                } else {
+<span class="nc" id="L437">                    _size.addBytes(_stringBytes.length + 2);</span>
+                }
+            }
+<span class="pc bpc" id="L440" title="1 of 2 branches missed.">            if (_unknownTaggedFields != null) {</span>
+<span class="nc" id="L441">                _numTaggedFields += _unknownTaggedFields.size();</span>
+<span class="nc bnc" id="L442" title="All 2 branches missed.">                for (RawTaggedField _field : _unknownTaggedFields) {</span>
+<span class="nc" id="L443">                    _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_field.tag()));</span>
+<span class="nc" id="L444">                    _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_field.size()));</span>
+<span class="nc" id="L445">                    _size.addBytes(_field.size());</span>
+<span class="nc" id="L446">                }</span>
+            }
+<span class="pc bpc" id="L448" title="1 of 2 branches missed.">            if (_version &gt;= 2) {</span>
+<span class="fc" id="L449">                _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_numTaggedFields));</span>
+            } else {
+<span class="nc bnc" id="L451" title="All 2 branches missed.">                if (_numTaggedFields &gt; 0) {</span>
+<span class="nc" id="L452">                    throw new UnsupportedVersionException(&quot;Tagged fields were set, but version &quot; + _version + &quot; of this message does not support them.&quot;);</span>
+                }
+            }
+<span class="fc" id="L455">        }</span>
+        
+        @Override
+        public boolean equals(Object obj) {
+<span class="nc bnc" id="L459" title="All 2 branches missed.">            if (!(obj instanceof CreatableRenewers)) return false;</span>
+<span class="nc" id="L460">            CreatableRenewers other = (CreatableRenewers) obj;</span>
+<span class="nc bnc" id="L461" title="All 2 branches missed.">            if (this.principalType == null) {</span>
+<span class="nc bnc" id="L462" title="All 2 branches missed.">                if (other.principalType != null) return false;</span>
+            } else {
+<span class="nc bnc" id="L464" title="All 2 branches missed.">                if (!this.principalType.equals(other.principalType)) return false;</span>
+            }
+<span class="nc bnc" id="L466" title="All 2 branches missed.">            if (this.principalName == null) {</span>
+<span class="nc bnc" id="L467" title="All 2 branches missed.">                if (other.principalName != null) return false;</span>
+            } else {
+<span class="nc bnc" id="L469" title="All 2 branches missed.">                if (!this.principalName.equals(other.principalName)) return false;</span>
+            }
+<span class="nc" id="L471">            return MessageUtil.compareRawTaggedFields(_unknownTaggedFields, other._unknownTaggedFields);</span>
+        }
+        
+        @Override
+        public int hashCode() {
+<span class="nc" id="L476">            int hashCode = 0;</span>
+<span class="nc bnc" id="L477" title="All 2 branches missed.">            hashCode = 31 * hashCode + (principalType == null ? 0 : principalType.hashCode());</span>
+<span class="nc bnc" id="L478" title="All 2 branches missed.">            hashCode = 31 * hashCode + (principalName == null ? 0 : principalName.hashCode());</span>
+<span class="nc" id="L479">            return hashCode;</span>
+        }
+        
+        @Override
+        public CreatableRenewers duplicate() {
+<span class="nc" id="L484">            CreatableRenewers _duplicate = new CreatableRenewers();</span>
+<span class="nc" id="L485">            _duplicate.principalType = principalType;</span>
+<span class="nc" id="L486">            _duplicate.principalName = principalName;</span>
+<span class="nc" id="L487">            return _duplicate;</span>
+        }
+        
+        @Override
+        public String toString() {
+<span class="fc" id="L492">            return &quot;CreatableRenewers(&quot;</span>
+<span class="pc bpc" id="L493" title="1 of 2 branches missed.">                + &quot;principalType=&quot; + ((principalType == null) ? &quot;null&quot; : &quot;'&quot; + principalType.toString() + &quot;'&quot;)</span>
+<span class="pc bpc" id="L494" title="1 of 2 branches missed.">                + &quot;, principalName=&quot; + ((principalName == null) ? &quot;null&quot; : &quot;'&quot; + principalName.toString() + &quot;'&quot;)</span>
+                + &quot;)&quot;;
+        }
+        
+        public String principalType() {
+<span class="nc" id="L499">            return this.principalType;</span>
+        }
+        
+        public String principalName() {
+<span class="nc" id="L503">            return this.principalName;</span>
+        }
+        
+        @Override
+        public List&lt;RawTaggedField&gt; unknownTaggedFields() {
+<span class="nc bnc" id="L508" title="All 2 branches missed.">            if (_unknownTaggedFields == null) {</span>
+<span class="nc" id="L509">                _unknownTaggedFields = new ArrayList&lt;&gt;(0);</span>
+            }
+<span class="nc" id="L511">            return _unknownTaggedFields;</span>
+        }
+        
+        public CreatableRenewers setPrincipalType(String v) {
+<span class="fc" id="L515">            this.principalType = v;</span>
+<span class="fc" id="L516">            return this;</span>
+        }
+        
+        public CreatableRenewers setPrincipalName(String v) {
+<span class="fc" id="L520">            this.principalName = v;</span>
+<span class="fc" id="L521">            return this;</span>
+        }
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

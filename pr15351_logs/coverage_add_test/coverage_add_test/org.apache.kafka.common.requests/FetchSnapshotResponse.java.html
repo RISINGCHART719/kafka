@@ -1,0 +1,130 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>FetchSnapshotResponse.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common.requests</a> &gt; <span class="el_source">FetchSnapshotResponse.java</span></div><h1>FetchSnapshotResponse.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.common.requests;
+
+import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.message.FetchSnapshotResponseData;
+import org.apache.kafka.common.protocol.ApiKeys;
+import org.apache.kafka.common.protocol.ByteBufferAccessor;
+import org.apache.kafka.common.protocol.Errors;
+
+import java.nio.ByteBuffer;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.Optional;
+import java.util.function.UnaryOperator;
+
+final public class FetchSnapshotResponse extends AbstractResponse {
+    private final FetchSnapshotResponseData data;
+
+    public FetchSnapshotResponse(FetchSnapshotResponseData data) {
+<span class="nc" id="L36">        super(ApiKeys.FETCH_SNAPSHOT);</span>
+<span class="nc" id="L37">        this.data = data;</span>
+<span class="nc" id="L38">    }</span>
+
+    @Override
+    public Map&lt;Errors, Integer&gt; errorCounts() {
+<span class="nc" id="L42">        Map&lt;Errors, Integer&gt; errors = new HashMap&lt;&gt;();</span>
+
+<span class="nc" id="L44">        Errors topLevelError = Errors.forCode(data.errorCode());</span>
+<span class="nc bnc" id="L45" title="All 2 branches missed.">        if (topLevelError != Errors.NONE) {</span>
+<span class="nc" id="L46">            errors.put(topLevelError, 1);</span>
+        }
+
+<span class="nc bnc" id="L49" title="All 2 branches missed.">        for (FetchSnapshotResponseData.TopicSnapshot topicResponse : data.topics()) {</span>
+<span class="nc bnc" id="L50" title="All 2 branches missed.">            for (FetchSnapshotResponseData.PartitionSnapshot partitionResponse : topicResponse.partitions()) {</span>
+<span class="nc" id="L51">                errors.compute(Errors.forCode(partitionResponse.errorCode()),</span>
+<span class="nc bnc" id="L52" title="All 2 branches missed.">                    (error, count) -&gt; count == null ? 1 : count + 1);</span>
+<span class="nc" id="L53">            }</span>
+<span class="nc" id="L54">        }</span>
+
+<span class="nc" id="L56">        return errors;</span>
+    }
+
+    @Override
+    public int throttleTimeMs() {
+<span class="nc" id="L61">        return data.throttleTimeMs();</span>
+    }
+
+    @Override
+    public FetchSnapshotResponseData data() {
+<span class="nc" id="L66">        return data;</span>
+    }
+
+    /**
+     * Creates a FetchSnapshotResponseData with a top level error.
+     *
+     * @param error the top level error
+     * @return the created fetch snapshot response data
+     */
+    public static FetchSnapshotResponseData withTopLevelError(Errors error) {
+<span class="nc" id="L76">        return new FetchSnapshotResponseData().setErrorCode(error.code());</span>
+    }
+
+    /**
+     * Creates a FetchSnapshotResponseData with a single PartitionSnapshot for the topic partition.
+     *
+     * The partition index will already by populated when calling operator.
+     *
+     * @param topicPartition the topic partition to include
+     * @param operator unary operator responsible for populating all of the appropriate fields
+     * @return the created fetch snapshot response data
+     */
+    public static FetchSnapshotResponseData singleton(
+        TopicPartition topicPartition,
+        UnaryOperator&lt;FetchSnapshotResponseData.PartitionSnapshot&gt; operator
+    ) {
+<span class="nc" id="L92">        FetchSnapshotResponseData.PartitionSnapshot partitionSnapshot = operator.apply(</span>
+<span class="nc" id="L93">            new FetchSnapshotResponseData.PartitionSnapshot().setIndex(topicPartition.partition())</span>
+        );
+
+<span class="nc" id="L96">        return new FetchSnapshotResponseData()</span>
+<span class="nc" id="L97">            .setTopics(</span>
+<span class="nc" id="L98">                Collections.singletonList(</span>
+                    new FetchSnapshotResponseData.TopicSnapshot()
+<span class="nc" id="L100">                        .setName(topicPartition.topic())</span>
+<span class="nc" id="L101">                        .setPartitions(Collections.singletonList(partitionSnapshot))</span>
+                )
+            );
+    }
+
+    /**
+     * Finds the PartitionSnapshot for a given topic partition.
+     *
+     * @param data the fetch snapshot response data
+     * @param topicPartition the topic partition to find
+     * @return the response partition snapshot if found, otherwise an empty Optional
+     */
+    public static Optional&lt;FetchSnapshotResponseData.PartitionSnapshot&gt; forTopicPartition(
+        FetchSnapshotResponseData data,
+        TopicPartition topicPartition
+    ) {
+<span class="nc" id="L117">        return data</span>
+<span class="nc" id="L118">            .topics()</span>
+<span class="nc" id="L119">            .stream()</span>
+<span class="nc" id="L120">            .filter(topic -&gt; topic.name().equals(topicPartition.topic()))</span>
+<span class="nc" id="L121">            .flatMap(topic -&gt; topic.partitions().stream())</span>
+<span class="nc bnc" id="L122" title="All 2 branches missed.">            .filter(parition -&gt; parition.index() == topicPartition.partition())</span>
+<span class="nc" id="L123">            .findAny();</span>
+    }
+
+    public static FetchSnapshotResponse parse(ByteBuffer buffer, short version) {
+<span class="nc" id="L127">        return new FetchSnapshotResponse(new FetchSnapshotResponseData(new ByteBufferAccessor(buffer), version));</span>
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

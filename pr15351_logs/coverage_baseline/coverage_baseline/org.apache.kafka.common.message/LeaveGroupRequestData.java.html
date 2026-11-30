@@ -1,0 +1,654 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>LeaveGroupRequestData.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common.message</a> &gt; <span class="el_source">LeaveGroupRequestData.java</span></div><h1>LeaveGroupRequestData.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+// THIS CODE IS AUTOMATICALLY GENERATED.  DO NOT EDIT.
+
+package org.apache.kafka.common.message;
+
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+import org.apache.kafka.common.errors.UnsupportedVersionException;
+import org.apache.kafka.common.protocol.ApiMessage;
+import org.apache.kafka.common.protocol.Message;
+import org.apache.kafka.common.protocol.MessageSizeAccumulator;
+import org.apache.kafka.common.protocol.MessageUtil;
+import org.apache.kafka.common.protocol.ObjectSerializationCache;
+import org.apache.kafka.common.protocol.Readable;
+import org.apache.kafka.common.protocol.Writable;
+import org.apache.kafka.common.protocol.types.ArrayOf;
+import org.apache.kafka.common.protocol.types.CompactArrayOf;
+import org.apache.kafka.common.protocol.types.Field;
+import org.apache.kafka.common.protocol.types.RawTaggedField;
+import org.apache.kafka.common.protocol.types.RawTaggedFieldWriter;
+import org.apache.kafka.common.protocol.types.Schema;
+import org.apache.kafka.common.protocol.types.Type;
+import org.apache.kafka.common.utils.ByteUtils;
+
+import static org.apache.kafka.common.protocol.types.Field.TaggedFieldsSection;
+
+
+public class LeaveGroupRequestData implements ApiMessage {
+    String groupId;
+    String memberId;
+    List&lt;MemberIdentity&gt; members;
+    private List&lt;RawTaggedField&gt; _unknownTaggedFields;
+    
+<span class="fc" id="L51">    public static final Schema SCHEMA_0 =</span>
+        new Schema(
+            new Field(&quot;group_id&quot;, Type.STRING, &quot;The ID of the group to leave.&quot;),
+            new Field(&quot;member_id&quot;, Type.STRING, &quot;The member ID to remove from the group.&quot;)
+        );
+    
+<span class="fc" id="L57">    public static final Schema SCHEMA_1 = SCHEMA_0;</span>
+    
+<span class="fc" id="L59">    public static final Schema SCHEMA_2 = SCHEMA_1;</span>
+    
+<span class="fc" id="L61">    public static final Schema SCHEMA_3 =</span>
+        new Schema(
+            new Field(&quot;group_id&quot;, Type.STRING, &quot;The ID of the group to leave.&quot;),
+            new Field(&quot;members&quot;, new ArrayOf(MemberIdentity.SCHEMA_3), &quot;List of leaving member identities.&quot;)
+        );
+    
+<span class="fc" id="L67">    public static final Schema SCHEMA_4 =</span>
+        new Schema(
+            new Field(&quot;group_id&quot;, Type.COMPACT_STRING, &quot;The ID of the group to leave.&quot;),
+            new Field(&quot;members&quot;, new CompactArrayOf(MemberIdentity.SCHEMA_4), &quot;List of leaving member identities.&quot;),
+<span class="fc" id="L71">            TaggedFieldsSection.of(</span>
+            )
+        );
+    
+<span class="fc" id="L75">    public static final Schema[] SCHEMAS = new Schema[] {</span>
+        SCHEMA_0,
+        SCHEMA_1,
+        SCHEMA_2,
+        SCHEMA_3,
+        SCHEMA_4
+    };
+    
+    public static final short LOWEST_SUPPORTED_VERSION = 0;
+    public static final short HIGHEST_SUPPORTED_VERSION = 4;
+    
+<span class="fc" id="L86">    public LeaveGroupRequestData(Readable _readable, short _version) {</span>
+<span class="fc" id="L87">        read(_readable, _version);</span>
+<span class="fc" id="L88">    }</span>
+    
+<span class="fc" id="L90">    public LeaveGroupRequestData() {</span>
+<span class="fc" id="L91">        this.groupId = &quot;&quot;;</span>
+<span class="fc" id="L92">        this.memberId = &quot;&quot;;</span>
+<span class="fc" id="L93">        this.members = new ArrayList&lt;MemberIdentity&gt;(0);</span>
+<span class="fc" id="L94">    }</span>
+    
+    @Override
+    public short apiKey() {
+<span class="nc" id="L98">        return 13;</span>
+    }
+    
+    @Override
+    public short lowestSupportedVersion() {
+<span class="nc" id="L103">        return 0;</span>
+    }
+    
+    @Override
+    public short highestSupportedVersion() {
+<span class="fc" id="L108">        return 4;</span>
+    }
+    
+    @Override
+    public void read(Readable _readable, short _version) {
+        {
+            int length;
+<span class="pc bpc" id="L115" title="1 of 2 branches missed.">            if (_version &gt;= 4) {</span>
+<span class="fc" id="L116">                length = _readable.readUnsignedVarint() - 1;</span>
+            } else {
+<span class="nc" id="L118">                length = _readable.readShort();</span>
+            }
+<span class="pc bpc" id="L120" title="1 of 2 branches missed.">            if (length &lt; 0) {</span>
+<span class="nc" id="L121">                throw new RuntimeException(&quot;non-nullable field groupId was serialized as null&quot;);</span>
+<span class="pc bpc" id="L122" title="1 of 2 branches missed.">            } else if (length &gt; 0x7fff) {</span>
+<span class="nc" id="L123">                throw new RuntimeException(&quot;string field groupId had invalid length &quot; + length);</span>
+            } else {
+<span class="fc" id="L125">                this.groupId = _readable.readString(length);</span>
+            }
+        }
+<span class="pc bpc" id="L128" title="1 of 2 branches missed.">        if (_version &lt;= 2) {</span>
+            int length;
+<span class="nc" id="L130">            length = _readable.readShort();</span>
+<span class="nc bnc" id="L131" title="All 2 branches missed.">            if (length &lt; 0) {</span>
+<span class="nc" id="L132">                throw new RuntimeException(&quot;non-nullable field memberId was serialized as null&quot;);</span>
+<span class="nc bnc" id="L133" title="All 2 branches missed.">            } else if (length &gt; 0x7fff) {</span>
+<span class="nc" id="L134">                throw new RuntimeException(&quot;string field memberId had invalid length &quot; + length);</span>
+            } else {
+<span class="nc" id="L136">                this.memberId = _readable.readString(length);</span>
+            }
+<span class="nc" id="L138">        } else {</span>
+<span class="fc" id="L139">            this.memberId = &quot;&quot;;</span>
+        }
+<span class="pc bpc" id="L141" title="1 of 2 branches missed.">        if (_version &gt;= 3) {</span>
+<span class="pc bpc" id="L142" title="1 of 2 branches missed.">            if (_version &gt;= 4) {</span>
+                int arrayLength;
+<span class="fc" id="L144">                arrayLength = _readable.readUnsignedVarint() - 1;</span>
+<span class="pc bpc" id="L145" title="1 of 2 branches missed.">                if (arrayLength &lt; 0) {</span>
+<span class="nc" id="L146">                    throw new RuntimeException(&quot;non-nullable field members was serialized as null&quot;);</span>
+                } else {
+<span class="fc" id="L148">                    ArrayList&lt;MemberIdentity&gt; newCollection = new ArrayList&lt;&gt;(arrayLength);</span>
+<span class="fc bfc" id="L149" title="All 2 branches covered.">                    for (int i = 0; i &lt; arrayLength; i++) {</span>
+<span class="fc" id="L150">                        newCollection.add(new MemberIdentity(_readable, _version));</span>
+                    }
+<span class="fc" id="L152">                    this.members = newCollection;</span>
+                }
+<span class="fc" id="L154">            } else {</span>
+                int arrayLength;
+<span class="nc" id="L156">                arrayLength = _readable.readInt();</span>
+<span class="nc bnc" id="L157" title="All 2 branches missed.">                if (arrayLength &lt; 0) {</span>
+<span class="nc" id="L158">                    throw new RuntimeException(&quot;non-nullable field members was serialized as null&quot;);</span>
+                } else {
+<span class="nc" id="L160">                    ArrayList&lt;MemberIdentity&gt; newCollection = new ArrayList&lt;&gt;(arrayLength);</span>
+<span class="nc bnc" id="L161" title="All 2 branches missed.">                    for (int i = 0; i &lt; arrayLength; i++) {</span>
+<span class="nc" id="L162">                        newCollection.add(new MemberIdentity(_readable, _version));</span>
+                    }
+<span class="nc" id="L164">                    this.members = newCollection;</span>
+                }
+<span class="nc" id="L166">            }</span>
+        } else {
+<span class="nc" id="L168">            this.members = new ArrayList&lt;MemberIdentity&gt;(0);</span>
+        }
+<span class="fc" id="L170">        this._unknownTaggedFields = null;</span>
+<span class="pc bpc" id="L171" title="1 of 2 branches missed.">        if (_version &gt;= 4) {</span>
+<span class="fc" id="L172">            int _numTaggedFields = _readable.readUnsignedVarint();</span>
+<span class="pc bpc" id="L173" title="1 of 2 branches missed.">            for (int _i = 0; _i &lt; _numTaggedFields; _i++) {</span>
+<span class="nc" id="L174">                int _tag = _readable.readUnsignedVarint();</span>
+<span class="nc" id="L175">                int _size = _readable.readUnsignedVarint();</span>
+<span class="nc" id="L176">                switch (_tag) {</span>
+                    default:
+<span class="nc" id="L178">                        this._unknownTaggedFields = _readable.readUnknownTaggedField(this._unknownTaggedFields, _tag, _size);</span>
+                        break;
+                }
+            }
+        }
+<span class="fc" id="L183">    }</span>
+    
+    @Override
+    public void write(Writable _writable, ObjectSerializationCache _cache, short _version) {
+<span class="fc" id="L187">        doWrite(_writable, _cache, _version);</span>
+<span class="fc" id="L188">    }</span>
+    
+    public void doWrite(Writable _writable, ObjectSerializationCache _cache, short _version) {
+<span class="fc" id="L191">        int _numTaggedFields = 0;</span>
+        {
+<span class="fc" id="L193">            byte[] _stringBytes = _cache.getSerializedValue(groupId);</span>
+<span class="pc bpc" id="L194" title="1 of 2 branches missed.">            if (_version &gt;= 4) {</span>
+<span class="fc" id="L195">                _writable.writeUnsignedVarint(_stringBytes.length + 1);</span>
+            } else {
+<span class="nc" id="L197">                _writable.writeShort((short) _stringBytes.length);</span>
+            }
+<span class="fc" id="L199">            _writable.writeByteArray(_stringBytes);</span>
+        }
+<span class="pc bpc" id="L201" title="1 of 2 branches missed.">        if (_version &lt;= 2) {</span>
+            {
+<span class="nc" id="L203">                byte[] _stringBytes = _cache.getSerializedValue(memberId);</span>
+<span class="nc" id="L204">                _writable.writeShort((short) _stringBytes.length);</span>
+<span class="nc" id="L205">                _writable.writeByteArray(_stringBytes);</span>
+<span class="nc" id="L206">            }</span>
+        } else {
+<span class="pc bpc" id="L208" title="1 of 2 branches missed.">            if (!this.memberId.equals(&quot;&quot;)) {</span>
+<span class="nc" id="L209">                throw new UnsupportedVersionException(&quot;Attempted to write a non-default memberId at version &quot; + _version);</span>
+            }
+        }
+<span class="pc bpc" id="L212" title="1 of 2 branches missed.">        if (_version &gt;= 3) {</span>
+<span class="pc bpc" id="L213" title="1 of 2 branches missed.">            if (_version &gt;= 4) {</span>
+<span class="fc" id="L214">                _writable.writeUnsignedVarint(members.size() + 1);</span>
+<span class="fc bfc" id="L215" title="All 2 branches covered.">                for (MemberIdentity membersElement : members) {</span>
+<span class="fc" id="L216">                    membersElement.write(_writable, _cache, _version);</span>
+<span class="fc" id="L217">                }</span>
+            } else {
+<span class="nc" id="L219">                _writable.writeInt(members.size());</span>
+<span class="nc bnc" id="L220" title="All 2 branches missed.">                for (MemberIdentity membersElement : members) {</span>
+<span class="nc" id="L221">                    membersElement.write(_writable, _cache, _version);</span>
+<span class="nc" id="L222">                }</span>
+            }
+        } else {
+<span class="nc bnc" id="L225" title="All 2 branches missed.">            if (!this.members.isEmpty()) {</span>
+<span class="nc" id="L226">                throw new UnsupportedVersionException(&quot;Attempted to write a non-default members at version &quot; + _version);</span>
+            }
+        }
+<span class="fc" id="L229">        RawTaggedFieldWriter _rawWriter = RawTaggedFieldWriter.forFields(_unknownTaggedFields);</span>
+<span class="fc" id="L230">        _numTaggedFields += _rawWriter.numFields();</span>
+<span class="pc bpc" id="L231" title="1 of 2 branches missed.">        if (_version &gt;= 4) {</span>
+<span class="fc" id="L232">            _writable.writeUnsignedVarint(_numTaggedFields);</span>
+<span class="fc" id="L233">            _rawWriter.writeRawTags(_writable, Integer.MAX_VALUE);</span>
+        } else {
+<span class="nc bnc" id="L235" title="All 2 branches missed.">            if (_numTaggedFields &gt; 0) {</span>
+<span class="nc" id="L236">                throw new UnsupportedVersionException(&quot;Tagged fields were set, but version &quot; + _version + &quot; of this message does not support them.&quot;);</span>
+            }
+        }
+<span class="fc" id="L239">    }</span>
+    
+    @Override
+    public void addSize(MessageSizeAccumulator _size, ObjectSerializationCache _cache, short _version) {
+<span class="fc" id="L243">        int _numTaggedFields = 0;</span>
+        {
+<span class="fc" id="L245">            byte[] _stringBytes = groupId.getBytes(StandardCharsets.UTF_8);</span>
+<span class="pc bpc" id="L246" title="1 of 2 branches missed.">            if (_stringBytes.length &gt; 0x7fff) {</span>
+<span class="nc" id="L247">                throw new RuntimeException(&quot;'groupId' field is too long to be serialized&quot;);</span>
+            }
+<span class="fc" id="L249">            _cache.cacheSerializedValue(groupId, _stringBytes);</span>
+<span class="pc bpc" id="L250" title="1 of 2 branches missed.">            if (_version &gt;= 4) {</span>
+<span class="fc" id="L251">                _size.addBytes(_stringBytes.length + ByteUtils.sizeOfUnsignedVarint(_stringBytes.length + 1));</span>
+            } else {
+<span class="nc" id="L253">                _size.addBytes(_stringBytes.length + 2);</span>
+            }
+        }
+<span class="pc bpc" id="L256" title="1 of 2 branches missed.">        if (_version &lt;= 2) {</span>
+            {
+<span class="nc" id="L258">                byte[] _stringBytes = memberId.getBytes(StandardCharsets.UTF_8);</span>
+<span class="nc bnc" id="L259" title="All 2 branches missed.">                if (_stringBytes.length &gt; 0x7fff) {</span>
+<span class="nc" id="L260">                    throw new RuntimeException(&quot;'memberId' field is too long to be serialized&quot;);</span>
+                }
+<span class="nc" id="L262">                _cache.cacheSerializedValue(memberId, _stringBytes);</span>
+<span class="nc" id="L263">                _size.addBytes(_stringBytes.length + 2);</span>
+            }
+        }
+<span class="pc bpc" id="L266" title="1 of 2 branches missed.">        if (_version &gt;= 3) {</span>
+            {
+<span class="pc bpc" id="L268" title="1 of 2 branches missed.">                if (_version &gt;= 4) {</span>
+<span class="fc" id="L269">                    _size.addBytes(ByteUtils.sizeOfUnsignedVarint(members.size() + 1));</span>
+                } else {
+<span class="nc" id="L271">                    _size.addBytes(4);</span>
+                }
+<span class="fc bfc" id="L273" title="All 2 branches covered.">                for (MemberIdentity membersElement : members) {</span>
+<span class="fc" id="L274">                    membersElement.addSize(_size, _cache, _version);</span>
+<span class="fc" id="L275">                }</span>
+            }
+        }
+<span class="pc bpc" id="L278" title="1 of 2 branches missed.">        if (_unknownTaggedFields != null) {</span>
+<span class="nc" id="L279">            _numTaggedFields += _unknownTaggedFields.size();</span>
+<span class="nc bnc" id="L280" title="All 2 branches missed.">            for (RawTaggedField _field : _unknownTaggedFields) {</span>
+<span class="nc" id="L281">                _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_field.tag()));</span>
+<span class="nc" id="L282">                _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_field.size()));</span>
+<span class="nc" id="L283">                _size.addBytes(_field.size());</span>
+<span class="nc" id="L284">            }</span>
+        }
+<span class="pc bpc" id="L286" title="1 of 2 branches missed.">        if (_version &gt;= 4) {</span>
+<span class="fc" id="L287">            _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_numTaggedFields));</span>
+        } else {
+<span class="nc bnc" id="L289" title="All 2 branches missed.">            if (_numTaggedFields &gt; 0) {</span>
+<span class="nc" id="L290">                throw new UnsupportedVersionException(&quot;Tagged fields were set, but version &quot; + _version + &quot; of this message does not support them.&quot;);</span>
+            }
+        }
+<span class="fc" id="L293">    }</span>
+    
+    @Override
+    public boolean equals(Object obj) {
+<span class="pc bpc" id="L297" title="1 of 2 branches missed.">        if (!(obj instanceof LeaveGroupRequestData)) return false;</span>
+<span class="fc" id="L298">        LeaveGroupRequestData other = (LeaveGroupRequestData) obj;</span>
+<span class="pc bpc" id="L299" title="1 of 2 branches missed.">        if (this.groupId == null) {</span>
+<span class="nc bnc" id="L300" title="All 2 branches missed.">            if (other.groupId != null) return false;</span>
+        } else {
+<span class="pc bpc" id="L302" title="1 of 2 branches missed.">            if (!this.groupId.equals(other.groupId)) return false;</span>
+        }
+<span class="pc bpc" id="L304" title="1 of 2 branches missed.">        if (this.memberId == null) {</span>
+<span class="nc bnc" id="L305" title="All 2 branches missed.">            if (other.memberId != null) return false;</span>
+        } else {
+<span class="pc bpc" id="L307" title="1 of 2 branches missed.">            if (!this.memberId.equals(other.memberId)) return false;</span>
+        }
+<span class="pc bpc" id="L309" title="1 of 2 branches missed.">        if (this.members == null) {</span>
+<span class="nc bnc" id="L310" title="All 2 branches missed.">            if (other.members != null) return false;</span>
+        } else {
+<span class="pc bpc" id="L312" title="1 of 2 branches missed.">            if (!this.members.equals(other.members)) return false;</span>
+        }
+<span class="fc" id="L314">        return MessageUtil.compareRawTaggedFields(_unknownTaggedFields, other._unknownTaggedFields);</span>
+    }
+    
+    @Override
+    public int hashCode() {
+<span class="nc" id="L319">        int hashCode = 0;</span>
+<span class="nc bnc" id="L320" title="All 2 branches missed.">        hashCode = 31 * hashCode + (groupId == null ? 0 : groupId.hashCode());</span>
+<span class="nc bnc" id="L321" title="All 2 branches missed.">        hashCode = 31 * hashCode + (memberId == null ? 0 : memberId.hashCode());</span>
+<span class="nc bnc" id="L322" title="All 2 branches missed.">        hashCode = 31 * hashCode + (members == null ? 0 : members.hashCode());</span>
+<span class="nc" id="L323">        return hashCode;</span>
+    }
+    
+    @Override
+    public LeaveGroupRequestData duplicate() {
+<span class="nc" id="L328">        LeaveGroupRequestData _duplicate = new LeaveGroupRequestData();</span>
+<span class="nc" id="L329">        _duplicate.groupId = groupId;</span>
+<span class="nc" id="L330">        _duplicate.memberId = memberId;</span>
+<span class="nc" id="L331">        ArrayList&lt;MemberIdentity&gt; newMembers = new ArrayList&lt;MemberIdentity&gt;(members.size());</span>
+<span class="nc bnc" id="L332" title="All 2 branches missed.">        for (MemberIdentity _element : members) {</span>
+<span class="nc" id="L333">            newMembers.add(_element.duplicate());</span>
+<span class="nc" id="L334">        }</span>
+<span class="nc" id="L335">        _duplicate.members = newMembers;</span>
+<span class="nc" id="L336">        return _duplicate;</span>
+    }
+    
+    @Override
+    public String toString() {
+<span class="fc" id="L341">        return &quot;LeaveGroupRequestData(&quot;</span>
+<span class="pc bpc" id="L342" title="1 of 2 branches missed.">            + &quot;groupId=&quot; + ((groupId == null) ? &quot;null&quot; : &quot;'&quot; + groupId.toString() + &quot;'&quot;)</span>
+<span class="pc bpc" id="L343" title="1 of 2 branches missed.">            + &quot;, memberId=&quot; + ((memberId == null) ? &quot;null&quot; : &quot;'&quot; + memberId.toString() + &quot;'&quot;)</span>
+<span class="fc" id="L344">            + &quot;, members=&quot; + MessageUtil.deepToString(members.iterator())</span>
+            + &quot;)&quot;;
+    }
+    
+    public String groupId() {
+<span class="fc" id="L349">        return this.groupId;</span>
+    }
+    
+    public String memberId() {
+<span class="fc" id="L353">        return this.memberId;</span>
+    }
+    
+    public List&lt;MemberIdentity&gt; members() {
+<span class="fc" id="L357">        return this.members;</span>
+    }
+    
+    @Override
+    public List&lt;RawTaggedField&gt; unknownTaggedFields() {
+<span class="nc bnc" id="L362" title="All 2 branches missed.">        if (_unknownTaggedFields == null) {</span>
+<span class="nc" id="L363">            _unknownTaggedFields = new ArrayList&lt;&gt;(0);</span>
+        }
+<span class="nc" id="L365">        return _unknownTaggedFields;</span>
+    }
+    
+    public LeaveGroupRequestData setGroupId(String v) {
+<span class="fc" id="L369">        this.groupId = v;</span>
+<span class="fc" id="L370">        return this;</span>
+    }
+    
+    public LeaveGroupRequestData setMemberId(String v) {
+<span class="fc" id="L374">        this.memberId = v;</span>
+<span class="fc" id="L375">        return this;</span>
+    }
+    
+    public LeaveGroupRequestData setMembers(List&lt;MemberIdentity&gt; v) {
+<span class="fc" id="L379">        this.members = v;</span>
+<span class="fc" id="L380">        return this;</span>
+    }
+    
+    public static class MemberIdentity implements Message {
+        String memberId;
+        String groupInstanceId;
+        private List&lt;RawTaggedField&gt; _unknownTaggedFields;
+        
+<span class="fc" id="L388">        public static final Schema SCHEMA_3 =</span>
+            new Schema(
+                new Field(&quot;member_id&quot;, Type.STRING, &quot;The member ID to remove from the group.&quot;),
+                new Field(&quot;group_instance_id&quot;, Type.NULLABLE_STRING, &quot;The group instance ID to remove from the group.&quot;)
+            );
+        
+<span class="fc" id="L394">        public static final Schema SCHEMA_4 =</span>
+            new Schema(
+                new Field(&quot;member_id&quot;, Type.COMPACT_STRING, &quot;The member ID to remove from the group.&quot;),
+                new Field(&quot;group_instance_id&quot;, Type.COMPACT_NULLABLE_STRING, &quot;The group instance ID to remove from the group.&quot;),
+<span class="fc" id="L398">                TaggedFieldsSection.of(</span>
+                )
+            );
+        
+<span class="fc" id="L402">        public static final Schema[] SCHEMAS = new Schema[] {</span>
+            null,
+            null,
+            null,
+            SCHEMA_3,
+            SCHEMA_4
+        };
+        
+        public static final short LOWEST_SUPPORTED_VERSION = 3;
+        public static final short HIGHEST_SUPPORTED_VERSION = 4;
+        
+<span class="fc" id="L413">        public MemberIdentity(Readable _readable, short _version) {</span>
+<span class="fc" id="L414">            read(_readable, _version);</span>
+<span class="fc" id="L415">        }</span>
+        
+<span class="fc" id="L417">        public MemberIdentity() {</span>
+<span class="fc" id="L418">            this.memberId = &quot;&quot;;</span>
+<span class="fc" id="L419">            this.groupInstanceId = null;</span>
+<span class="fc" id="L420">        }</span>
+        
+        
+        @Override
+        public short lowestSupportedVersion() {
+<span class="nc" id="L425">            return 0;</span>
+        }
+        
+        @Override
+        public short highestSupportedVersion() {
+<span class="nc" id="L430">            return 4;</span>
+        }
+        
+        @Override
+        public void read(Readable _readable, short _version) {
+<span class="pc bpc" id="L435" title="1 of 2 branches missed.">            if (_version &gt; 4) {</span>
+<span class="nc" id="L436">                throw new UnsupportedVersionException(&quot;Can't read version &quot; + _version + &quot; of MemberIdentity&quot;);</span>
+            }
+            {
+                int length;
+<span class="pc bpc" id="L440" title="1 of 2 branches missed.">                if (_version &gt;= 4) {</span>
+<span class="fc" id="L441">                    length = _readable.readUnsignedVarint() - 1;</span>
+                } else {
+<span class="nc" id="L443">                    length = _readable.readShort();</span>
+                }
+<span class="pc bpc" id="L445" title="1 of 2 branches missed.">                if (length &lt; 0) {</span>
+<span class="nc" id="L446">                    throw new RuntimeException(&quot;non-nullable field memberId was serialized as null&quot;);</span>
+<span class="pc bpc" id="L447" title="1 of 2 branches missed.">                } else if (length &gt; 0x7fff) {</span>
+<span class="nc" id="L448">                    throw new RuntimeException(&quot;string field memberId had invalid length &quot; + length);</span>
+                } else {
+<span class="fc" id="L450">                    this.memberId = _readable.readString(length);</span>
+                }
+            }
+            {
+                int length;
+<span class="pc bpc" id="L455" title="1 of 2 branches missed.">                if (_version &gt;= 4) {</span>
+<span class="fc" id="L456">                    length = _readable.readUnsignedVarint() - 1;</span>
+                } else {
+<span class="nc" id="L458">                    length = _readable.readShort();</span>
+                }
+<span class="pc bpc" id="L460" title="1 of 2 branches missed.">                if (length &lt; 0) {</span>
+<span class="fc" id="L461">                    this.groupInstanceId = null;</span>
+<span class="nc bnc" id="L462" title="All 2 branches missed.">                } else if (length &gt; 0x7fff) {</span>
+<span class="nc" id="L463">                    throw new RuntimeException(&quot;string field groupInstanceId had invalid length &quot; + length);</span>
+                } else {
+<span class="nc" id="L465">                    this.groupInstanceId = _readable.readString(length);</span>
+                }
+            }
+<span class="fc" id="L468">            this._unknownTaggedFields = null;</span>
+<span class="pc bpc" id="L469" title="1 of 2 branches missed.">            if (_version &gt;= 4) {</span>
+<span class="fc" id="L470">                int _numTaggedFields = _readable.readUnsignedVarint();</span>
+<span class="pc bpc" id="L471" title="1 of 2 branches missed.">                for (int _i = 0; _i &lt; _numTaggedFields; _i++) {</span>
+<span class="nc" id="L472">                    int _tag = _readable.readUnsignedVarint();</span>
+<span class="nc" id="L473">                    int _size = _readable.readUnsignedVarint();</span>
+<span class="nc" id="L474">                    switch (_tag) {</span>
+                        default:
+<span class="nc" id="L476">                            this._unknownTaggedFields = _readable.readUnknownTaggedField(this._unknownTaggedFields, _tag, _size);</span>
+                            break;
+                    }
+                }
+            }
+<span class="fc" id="L481">        }</span>
+        
+        @Override
+        public void write(Writable _writable, ObjectSerializationCache _cache, short _version) {
+<span class="fc" id="L485">            doWrite(_writable, _cache, _version);</span>
+<span class="fc" id="L486">        }</span>
+        
+        public void doWrite(Writable _writable, ObjectSerializationCache _cache, short _version) {
+<span class="pc bpc" id="L489" title="1 of 2 branches missed.">            if (_version &lt; 3) {</span>
+<span class="nc" id="L490">                throw new UnsupportedVersionException(&quot;Can't write version &quot; + _version + &quot; of MemberIdentity&quot;);</span>
+            }
+<span class="fc" id="L492">            int _numTaggedFields = 0;</span>
+            {
+<span class="fc" id="L494">                byte[] _stringBytes = _cache.getSerializedValue(memberId);</span>
+<span class="pc bpc" id="L495" title="1 of 2 branches missed.">                if (_version &gt;= 4) {</span>
+<span class="fc" id="L496">                    _writable.writeUnsignedVarint(_stringBytes.length + 1);</span>
+                } else {
+<span class="nc" id="L498">                    _writable.writeShort((short) _stringBytes.length);</span>
+                }
+<span class="fc" id="L500">                _writable.writeByteArray(_stringBytes);</span>
+            }
+<span class="pc bpc" id="L502" title="1 of 2 branches missed.">            if (groupInstanceId == null) {</span>
+<span class="pc bpc" id="L503" title="1 of 2 branches missed.">                if (_version &gt;= 4) {</span>
+<span class="fc" id="L504">                    _writable.writeUnsignedVarint(0);</span>
+                } else {
+<span class="nc" id="L506">                    _writable.writeShort((short) -1);</span>
+                }
+            } else {
+<span class="nc" id="L509">                byte[] _stringBytes = _cache.getSerializedValue(groupInstanceId);</span>
+<span class="nc bnc" id="L510" title="All 2 branches missed.">                if (_version &gt;= 4) {</span>
+<span class="nc" id="L511">                    _writable.writeUnsignedVarint(_stringBytes.length + 1);</span>
+                } else {
+<span class="nc" id="L513">                    _writable.writeShort((short) _stringBytes.length);</span>
+                }
+<span class="nc" id="L515">                _writable.writeByteArray(_stringBytes);</span>
+            }
+<span class="fc" id="L517">            RawTaggedFieldWriter _rawWriter = RawTaggedFieldWriter.forFields(_unknownTaggedFields);</span>
+<span class="fc" id="L518">            _numTaggedFields += _rawWriter.numFields();</span>
+<span class="pc bpc" id="L519" title="1 of 2 branches missed.">            if (_version &gt;= 4) {</span>
+<span class="fc" id="L520">                _writable.writeUnsignedVarint(_numTaggedFields);</span>
+<span class="fc" id="L521">                _rawWriter.writeRawTags(_writable, Integer.MAX_VALUE);</span>
+            } else {
+<span class="nc bnc" id="L523" title="All 2 branches missed.">                if (_numTaggedFields &gt; 0) {</span>
+<span class="nc" id="L524">                    throw new UnsupportedVersionException(&quot;Tagged fields were set, but version &quot; + _version + &quot; of this message does not support them.&quot;);</span>
+                }
+            }
+<span class="fc" id="L527">        }</span>
+        
+        @Override
+        public void addSize(MessageSizeAccumulator _size, ObjectSerializationCache _cache, short _version) {
+<span class="fc" id="L531">            int _numTaggedFields = 0;</span>
+<span class="pc bpc" id="L532" title="1 of 2 branches missed.">            if (_version &gt; 4) {</span>
+<span class="nc" id="L533">                throw new UnsupportedVersionException(&quot;Can't size version &quot; + _version + &quot; of MemberIdentity&quot;);</span>
+            }
+            {
+<span class="fc" id="L536">                byte[] _stringBytes = memberId.getBytes(StandardCharsets.UTF_8);</span>
+<span class="pc bpc" id="L537" title="1 of 2 branches missed.">                if (_stringBytes.length &gt; 0x7fff) {</span>
+<span class="nc" id="L538">                    throw new RuntimeException(&quot;'memberId' field is too long to be serialized&quot;);</span>
+                }
+<span class="fc" id="L540">                _cache.cacheSerializedValue(memberId, _stringBytes);</span>
+<span class="pc bpc" id="L541" title="1 of 2 branches missed.">                if (_version &gt;= 4) {</span>
+<span class="fc" id="L542">                    _size.addBytes(_stringBytes.length + ByteUtils.sizeOfUnsignedVarint(_stringBytes.length + 1));</span>
+                } else {
+<span class="nc" id="L544">                    _size.addBytes(_stringBytes.length + 2);</span>
+                }
+            }
+<span class="pc bpc" id="L547" title="1 of 2 branches missed.">            if (groupInstanceId == null) {</span>
+<span class="pc bpc" id="L548" title="1 of 2 branches missed.">                if (_version &gt;= 4) {</span>
+<span class="fc" id="L549">                    _size.addBytes(1);</span>
+                } else {
+<span class="nc" id="L551">                    _size.addBytes(2);</span>
+                }
+            } else {
+<span class="nc" id="L554">                byte[] _stringBytes = groupInstanceId.getBytes(StandardCharsets.UTF_8);</span>
+<span class="nc bnc" id="L555" title="All 2 branches missed.">                if (_stringBytes.length &gt; 0x7fff) {</span>
+<span class="nc" id="L556">                    throw new RuntimeException(&quot;'groupInstanceId' field is too long to be serialized&quot;);</span>
+                }
+<span class="nc" id="L558">                _cache.cacheSerializedValue(groupInstanceId, _stringBytes);</span>
+<span class="nc bnc" id="L559" title="All 2 branches missed.">                if (_version &gt;= 4) {</span>
+<span class="nc" id="L560">                    _size.addBytes(_stringBytes.length + ByteUtils.sizeOfUnsignedVarint(_stringBytes.length + 1));</span>
+                } else {
+<span class="nc" id="L562">                    _size.addBytes(_stringBytes.length + 2);</span>
+                }
+            }
+<span class="pc bpc" id="L565" title="1 of 2 branches missed.">            if (_unknownTaggedFields != null) {</span>
+<span class="nc" id="L566">                _numTaggedFields += _unknownTaggedFields.size();</span>
+<span class="nc bnc" id="L567" title="All 2 branches missed.">                for (RawTaggedField _field : _unknownTaggedFields) {</span>
+<span class="nc" id="L568">                    _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_field.tag()));</span>
+<span class="nc" id="L569">                    _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_field.size()));</span>
+<span class="nc" id="L570">                    _size.addBytes(_field.size());</span>
+<span class="nc" id="L571">                }</span>
+            }
+<span class="pc bpc" id="L573" title="1 of 2 branches missed.">            if (_version &gt;= 4) {</span>
+<span class="fc" id="L574">                _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_numTaggedFields));</span>
+            } else {
+<span class="nc bnc" id="L576" title="All 2 branches missed.">                if (_numTaggedFields &gt; 0) {</span>
+<span class="nc" id="L577">                    throw new UnsupportedVersionException(&quot;Tagged fields were set, but version &quot; + _version + &quot; of this message does not support them.&quot;);</span>
+                }
+            }
+<span class="fc" id="L580">        }</span>
+        
+        @Override
+        public boolean equals(Object obj) {
+<span class="pc bpc" id="L584" title="1 of 2 branches missed.">            if (!(obj instanceof MemberIdentity)) return false;</span>
+<span class="fc" id="L585">            MemberIdentity other = (MemberIdentity) obj;</span>
+<span class="pc bpc" id="L586" title="1 of 2 branches missed.">            if (this.memberId == null) {</span>
+<span class="nc bnc" id="L587" title="All 2 branches missed.">                if (other.memberId != null) return false;</span>
+            } else {
+<span class="pc bpc" id="L589" title="1 of 2 branches missed.">                if (!this.memberId.equals(other.memberId)) return false;</span>
+            }
+<span class="fc bfc" id="L591" title="All 2 branches covered.">            if (this.groupInstanceId == null) {</span>
+<span class="pc bpc" id="L592" title="1 of 2 branches missed.">                if (other.groupInstanceId != null) return false;</span>
+            } else {
+<span class="pc bpc" id="L594" title="1 of 2 branches missed.">                if (!this.groupInstanceId.equals(other.groupInstanceId)) return false;</span>
+            }
+<span class="fc" id="L596">            return MessageUtil.compareRawTaggedFields(_unknownTaggedFields, other._unknownTaggedFields);</span>
+        }
+        
+        @Override
+        public int hashCode() {
+<span class="fc" id="L601">            int hashCode = 0;</span>
+<span class="pc bpc" id="L602" title="1 of 2 branches missed.">            hashCode = 31 * hashCode + (memberId == null ? 0 : memberId.hashCode());</span>
+<span class="pc bpc" id="L603" title="1 of 2 branches missed.">            hashCode = 31 * hashCode + (groupInstanceId == null ? 0 : groupInstanceId.hashCode());</span>
+<span class="fc" id="L604">            return hashCode;</span>
+        }
+        
+        @Override
+        public MemberIdentity duplicate() {
+<span class="nc" id="L609">            MemberIdentity _duplicate = new MemberIdentity();</span>
+<span class="nc" id="L610">            _duplicate.memberId = memberId;</span>
+<span class="nc bnc" id="L611" title="All 2 branches missed.">            if (groupInstanceId == null) {</span>
+<span class="nc" id="L612">                _duplicate.groupInstanceId = null;</span>
+            } else {
+<span class="nc" id="L614">                _duplicate.groupInstanceId = groupInstanceId;</span>
+            }
+<span class="nc" id="L616">            return _duplicate;</span>
+        }
+        
+        @Override
+        public String toString() {
+<span class="fc" id="L621">            return &quot;MemberIdentity(&quot;</span>
+<span class="pc bpc" id="L622" title="1 of 2 branches missed.">                + &quot;memberId=&quot; + ((memberId == null) ? &quot;null&quot; : &quot;'&quot; + memberId.toString() + &quot;'&quot;)</span>
+<span class="fc bfc" id="L623" title="All 2 branches covered.">                + &quot;, groupInstanceId=&quot; + ((groupInstanceId == null) ? &quot;null&quot; : &quot;'&quot; + groupInstanceId.toString() + &quot;'&quot;)</span>
+                + &quot;)&quot;;
+        }
+        
+        public String memberId() {
+<span class="fc" id="L628">            return this.memberId;</span>
+        }
+        
+        public String groupInstanceId() {
+<span class="nc" id="L632">            return this.groupInstanceId;</span>
+        }
+        
+        @Override
+        public List&lt;RawTaggedField&gt; unknownTaggedFields() {
+<span class="nc bnc" id="L637" title="All 2 branches missed.">            if (_unknownTaggedFields == null) {</span>
+<span class="nc" id="L638">                _unknownTaggedFields = new ArrayList&lt;&gt;(0);</span>
+            }
+<span class="nc" id="L640">            return _unknownTaggedFields;</span>
+        }
+        
+        public MemberIdentity setMemberId(String v) {
+<span class="fc" id="L644">            this.memberId = v;</span>
+<span class="fc" id="L645">            return this;</span>
+        }
+        
+        public MemberIdentity setGroupInstanceId(String v) {
+<span class="fc" id="L649">            this.groupInstanceId = v;</span>
+<span class="fc" id="L650">            return this;</span>
+        }
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

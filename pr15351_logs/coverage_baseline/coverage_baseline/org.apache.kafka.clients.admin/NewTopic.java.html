@@ -1,0 +1,177 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>NewTopic.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.clients.admin</a> &gt; <span class="el_source">NewTopic.java</span></div><h1>NewTopic.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.kafka.clients.admin;
+
+import java.util.Optional;
+import org.apache.kafka.common.message.CreateTopicsRequestData.CreatableReplicaAssignment;
+import org.apache.kafka.common.message.CreateTopicsRequestData.CreatableTopic;
+import org.apache.kafka.common.message.CreateTopicsRequestData.CreateableTopicConfig;
+import org.apache.kafka.common.requests.CreateTopicsRequest;
+
+import java.util.Collection;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Map.Entry;
+
+/**
+ * A new topic to be created via {@link Admin#createTopics(Collection)}.
+ */
+public class NewTopic {
+
+    private final String name;
+    private final Optional&lt;Integer&gt; numPartitions;
+    private final Optional&lt;Short&gt; replicationFactor;
+    private final Map&lt;Integer, List&lt;Integer&gt;&gt; replicasAssignments;
+<span class="fc" id="L42">    private Map&lt;String, String&gt; configs = null;</span>
+
+    /**
+     * A new topic with the specified replication factor and number of partitions.
+     */
+    public NewTopic(String name, int numPartitions, short replicationFactor) {
+<span class="fc" id="L48">        this(name, Optional.of(numPartitions), Optional.of(replicationFactor));</span>
+<span class="fc" id="L49">    }</span>
+
+    /**
+     * A new topic that optionally defaults {@code numPartitions} and {@code replicationFactor} to
+     * the broker configurations for {@code num.partitions} and {@code default.replication.factor}
+     * respectively.
+     */
+<span class="fc" id="L56">    public NewTopic(String name, Optional&lt;Integer&gt; numPartitions, Optional&lt;Short&gt; replicationFactor) {</span>
+<span class="fc" id="L57">        this.name = name;</span>
+<span class="fc" id="L58">        this.numPartitions = numPartitions;</span>
+<span class="fc" id="L59">        this.replicationFactor = replicationFactor;</span>
+<span class="fc" id="L60">        this.replicasAssignments = null;</span>
+<span class="fc" id="L61">    }</span>
+
+    /**
+     * A new topic with the specified replica assignment configuration.
+     *
+     * @param name the topic name.
+     * @param replicasAssignments a map from partition id to replica ids (i.e. broker ids). Although not enforced, it is
+     *                            generally a good idea for all partitions to have the same number of replicas.
+     */
+<span class="fc" id="L70">    public NewTopic(String name, Map&lt;Integer, List&lt;Integer&gt;&gt; replicasAssignments) {</span>
+<span class="fc" id="L71">        this.name = name;</span>
+<span class="fc" id="L72">        this.numPartitions = Optional.empty();</span>
+<span class="fc" id="L73">        this.replicationFactor = Optional.empty();</span>
+<span class="fc" id="L74">        this.replicasAssignments = Collections.unmodifiableMap(replicasAssignments);</span>
+<span class="fc" id="L75">    }</span>
+
+    /**
+     * The name of the topic to be created.
+     */
+    public String name() {
+<span class="fc" id="L81">        return name;</span>
+    }
+
+    /**
+     * The number of partitions for the new topic or -1 if a replica assignment has been specified.
+     */
+    public int numPartitions() {
+<span class="nc" id="L88">        return numPartitions.orElse(CreateTopicsRequest.NO_NUM_PARTITIONS);</span>
+    }
+
+    /**
+     * The replication factor for the new topic or -1 if a replica assignment has been specified.
+     */
+    public short replicationFactor() {
+<span class="nc" id="L95">        return replicationFactor.orElse(CreateTopicsRequest.NO_REPLICATION_FACTOR);</span>
+    }
+
+    /**
+     * A map from partition id to replica ids (i.e. broker ids) or null if the number of partitions and replication
+     * factor have been specified instead.
+     */
+    public Map&lt;Integer, List&lt;Integer&gt;&gt; replicasAssignments() {
+<span class="nc" id="L103">        return replicasAssignments;</span>
+    }
+
+    /**
+     * Set the configuration to use on the new topic.
+     *
+     * @param configs               The configuration map.
+     * @return                      This NewTopic object.
+     */
+    public NewTopic configs(Map&lt;String, String&gt; configs) {
+<span class="nc" id="L113">        this.configs = configs;</span>
+<span class="nc" id="L114">        return this;</span>
+    }
+
+    /**
+     * The configuration for the new topic or null if no configs ever specified.
+     */
+    public Map&lt;String, String&gt; configs() {
+<span class="nc" id="L121">        return configs;</span>
+    }
+
+    CreatableTopic convertToCreatableTopic() {
+<span class="fc" id="L125">        CreatableTopic creatableTopic = new CreatableTopic().</span>
+<span class="fc" id="L126">            setName(name).</span>
+<span class="fc" id="L127">            setNumPartitions(numPartitions.orElse(CreateTopicsRequest.NO_NUM_PARTITIONS)).</span>
+<span class="fc" id="L128">            setReplicationFactor(replicationFactor.orElse(CreateTopicsRequest.NO_REPLICATION_FACTOR));</span>
+<span class="fc bfc" id="L129" title="All 2 branches covered.">        if (replicasAssignments != null) {</span>
+<span class="fc bfc" id="L130" title="All 2 branches covered.">            for (Entry&lt;Integer, List&lt;Integer&gt;&gt; entry : replicasAssignments.entrySet()) {</span>
+<span class="fc" id="L131">                creatableTopic.assignments().add(</span>
+                    new CreatableReplicaAssignment().
+<span class="fc" id="L133">                        setPartitionIndex(entry.getKey()).</span>
+<span class="fc" id="L134">                        setBrokerIds(entry.getValue()));</span>
+<span class="fc" id="L135">            }</span>
+        }
+<span class="pc bpc" id="L137" title="1 of 2 branches missed.">        if (configs != null) {</span>
+<span class="nc bnc" id="L138" title="All 2 branches missed.">            for (Entry&lt;String, String&gt; entry : configs.entrySet()) {</span>
+<span class="nc" id="L139">                creatableTopic.configs().add(</span>
+                    new CreateableTopicConfig().
+<span class="nc" id="L141">                        setName(entry.getKey()).</span>
+<span class="nc" id="L142">                        setValue(entry.getValue()));</span>
+<span class="nc" id="L143">            }</span>
+        }
+<span class="fc" id="L145">        return creatableTopic;</span>
+    }
+
+    @Override
+    public String toString() {
+<span class="nc" id="L150">        StringBuilder bld = new StringBuilder();</span>
+<span class="nc" id="L151">        bld.append(&quot;(name=&quot;).append(name).</span>
+<span class="nc" id="L152">                append(&quot;, numPartitions=&quot;).append(numPartitions.map(String::valueOf).orElse(&quot;default&quot;)).</span>
+<span class="nc" id="L153">                append(&quot;, replicationFactor=&quot;).append(replicationFactor.map(String::valueOf).orElse(&quot;default&quot;)).</span>
+<span class="nc" id="L154">                append(&quot;, replicasAssignments=&quot;).append(replicasAssignments).</span>
+<span class="nc" id="L155">                append(&quot;, configs=&quot;).append(configs).</span>
+<span class="nc" id="L156">                append(&quot;)&quot;);</span>
+<span class="nc" id="L157">        return bld.toString();</span>
+    }
+
+    @Override
+    public boolean equals(final Object o) {
+<span class="nc bnc" id="L162" title="All 2 branches missed.">        if (this == o) return true;</span>
+<span class="nc bnc" id="L163" title="All 4 branches missed.">        if (o == null || getClass() != o.getClass()) return false;</span>
+<span class="nc" id="L164">        final NewTopic that = (NewTopic) o;</span>
+<span class="nc bnc" id="L165" title="All 2 branches missed.">        return Objects.equals(name, that.name) &amp;&amp;</span>
+<span class="nc bnc" id="L166" title="All 2 branches missed.">            Objects.equals(numPartitions, that.numPartitions) &amp;&amp;</span>
+<span class="nc bnc" id="L167" title="All 2 branches missed.">            Objects.equals(replicationFactor, that.replicationFactor) &amp;&amp;</span>
+<span class="nc bnc" id="L168" title="All 2 branches missed.">            Objects.equals(replicasAssignments, that.replicasAssignments) &amp;&amp;</span>
+<span class="nc bnc" id="L169" title="All 2 branches missed.">            Objects.equals(configs, that.configs);</span>
+    }
+
+    @Override
+    public int hashCode() {
+<span class="nc" id="L174">        return Objects.hash(name, numPartitions, replicationFactor, replicasAssignments, configs);</span>
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

@@ -1,0 +1,170 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>ClientUtils.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.clients</a> &gt; <span class="el_source">ClientUtils.java</span></div><h1>ClientUtils.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.clients;
+
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import org.apache.kafka.common.config.AbstractConfig;
+import org.apache.kafka.common.config.ConfigException;
+import org.apache.kafka.common.config.SaslConfigs;
+import org.apache.kafka.common.network.ChannelBuilder;
+import org.apache.kafka.common.network.ChannelBuilders;
+import org.apache.kafka.common.security.JaasContext;
+import org.apache.kafka.common.security.auth.SecurityProtocol;
+import org.apache.kafka.common.utils.LogContext;
+import org.apache.kafka.common.utils.Time;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.UnknownHostException;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.stream.Collectors;
+
+import static org.apache.kafka.common.utils.Utils.getHost;
+import static org.apache.kafka.common.utils.Utils.getPort;
+
+public final class ClientUtils {
+<span class="fc" id="L44">    private static final Logger log = LoggerFactory.getLogger(ClientUtils.class);</span>
+    private static final long DUPLICATE_WINDOW_MS = 1000; // 1 second
+<span class="fc" id="L46">    private static final Map&lt;String, Long&gt; ERROR_DEDUPLICATION_CACHE = new ConcurrentHashMap&lt;&gt;();</span>
+
+    private ClientUtils() {
+    }
+
+    public static List&lt;InetSocketAddress&gt; parseAndValidateAddresses(List&lt;String&gt; urls, String clientDnsLookupConfig) {
+<span class="fc" id="L52">        return parseAndValidateAddresses(urls, ClientDnsLookup.forConfig(clientDnsLookupConfig));</span>
+    }
+
+    /**
+     * Kafka does not use this function directly. However,
+     * some third-party applications still rely on this API to parse and validate addresses.
+     */
+    public static List&lt;InetSocketAddress&gt; parseAndValidateAddresses(List&lt;String&gt; urls) {
+<span class="fc" id="L60">        return parseAndValidateAddresses(urls, ClientDnsLookup.USE_ALL_DNS_IPS);</span>
+    }
+
+    public static List&lt;InetSocketAddress&gt; parseAndValidateAddresses(List&lt;String&gt; urls, ClientDnsLookup clientDnsLookup) {
+<span class="fc" id="L64">        List&lt;InetSocketAddress&gt; addresses = new ArrayList&lt;&gt;();</span>
+<span class="fc bfc" id="L65" title="All 2 branches covered.">        for (String url : urls) {</span>
+<span class="pc bpc" id="L66" title="2 of 4 branches missed.">            if (url != null &amp;&amp; !url.isEmpty()) {</span>
+                try {
+<span class="fc" id="L68">                    String host = getHost(url);</span>
+<span class="fc" id="L69">                    Integer port = getPort(url);</span>
+<span class="pc bpc" id="L70" title="1 of 4 branches missed.">                    if (host == null || port == null)</span>
+<span class="fc" id="L71">                        throw new ConfigException(&quot;Invalid url in &quot; + CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG + &quot;: &quot; + url);</span>
+
+<span class="fc bfc" id="L73" title="All 2 branches covered.">                    if (clientDnsLookup == ClientDnsLookup.RESOLVE_CANONICAL_BOOTSTRAP_SERVERS_ONLY) {</span>
+<span class="fc" id="L74">                        InetAddress[] inetAddresses = InetAddress.getAllByName(host);</span>
+<span class="fc bfc" id="L75" title="All 2 branches covered.">                        for (InetAddress inetAddress : inetAddresses) {</span>
+<span class="fc" id="L76">                            String resolvedCanonicalName = inetAddress.getCanonicalHostName();</span>
+<span class="fc" id="L77">                            InetSocketAddress address = new InetSocketAddress(resolvedCanonicalName, port);</span>
+<span class="pc bpc" id="L78" title="1 of 2 branches missed.">                            if (address.isUnresolved()) {</span>
+<span class="nc" id="L79">                                String message = String.format(&quot;Couldn't resolve server %s from %s as DNS resolution of the canonical hostname %s failed for %s&quot;,</span>
+                                    url, CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, resolvedCanonicalName, host);
+<span class="nc" id="L81">                                dedupeAndHandleMessage(message, false);</span>
+<span class="nc" id="L82">                            } else {</span>
+<span class="fc" id="L83">                                addresses.add(address);</span>
+                            }
+                        }
+<span class="fc" id="L86">                    } else {</span>
+<span class="fc" id="L87">                        InetSocketAddress address = new InetSocketAddress(host, port);</span>
+<span class="fc bfc" id="L88" title="All 2 branches covered.">                        if (address.isUnresolved()) {</span>
+<span class="fc" id="L89">                            String message = String.format(&quot;Couldn't resolve server %s from %s as DNS resolution failed for %s&quot;, url, CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, host);</span>
+<span class="fc" id="L90">                            dedupeAndHandleMessage(message, false);</span>
+<span class="fc" id="L91">                        } else {</span>
+<span class="fc" id="L92">                            addresses.add(address);</span>
+                        }
+                    }
+
+<span class="nc" id="L96">                } catch (IllegalArgumentException e) {</span>
+<span class="nc" id="L97">                    throw new ConfigException(&quot;Invalid port in &quot; + CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG + &quot;: &quot; + url);</span>
+<span class="nc" id="L98">                } catch (UnknownHostException e) {</span>
+<span class="nc" id="L99">                    throw new ConfigException(&quot;Unknown host in &quot; + CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG + &quot;: &quot; + url);</span>
+<span class="fc" id="L100">                }</span>
+            }
+<span class="fc" id="L102">        }</span>
+<span class="fc bfc" id="L103" title="All 2 branches covered.">        if (addresses.isEmpty())</span>
+<span class="fc" id="L104">            dedupeAndHandleMessage(&quot;No resolvable bootstrap server in provided urls: &quot; + String.join(&quot;,&quot;, urls), true);</span>
+<span class="fc" id="L105">        return addresses;</span>
+    }
+
+    public static void dedupeAndHandleMessage(String message, Boolean isError) {
+<span class="fc" id="L109">        long currentTime = System.currentTimeMillis();</span>
+<span class="fc bfc" id="L110" title="All 2 branches covered.">        if (!isDuplicateError(message, currentTime)) {</span>
+<span class="fc" id="L111">            ERROR_DEDUPLICATION_CACHE.put(message, currentTime);</span>
+<span class="fc bfc" id="L112" title="All 2 branches covered.">            if (isError) {</span>
+<span class="fc" id="L113">                throw new ConfigException(message);</span>
+            } else {
+<span class="fc" id="L115">                log.warn(message);</span>
+            }
+        }
+<span class="fc" id="L118">    }</span>
+
+    private static boolean isDuplicateError(String message, long currentTime) {
+<span class="fc" id="L121">        Long previousTime = ERROR_DEDUPLICATION_CACHE.get(message);</span>
+<span class="pc bpc" id="L122" title="1 of 4 branches missed.">        return previousTime != null &amp;&amp; (currentTime - previousTime) &lt; DUPLICATE_WINDOW_MS;</span>
+    }
+
+    /**
+     * Create a new channel builder from the provided configuration.
+     *
+     * @param config client configs
+     * @param time the time implementation
+     * @param logContext the logging context
+     *
+     * @return configured ChannelBuilder based on the configs.
+     */
+    public static ChannelBuilder createChannelBuilder(AbstractConfig config, Time time, LogContext logContext) {
+<span class="fc" id="L135">        SecurityProtocol securityProtocol = SecurityProtocol.forName(config.getString(CommonClientConfigs.SECURITY_PROTOCOL_CONFIG));</span>
+<span class="fc" id="L136">        String clientSaslMechanism = config.getString(SaslConfigs.SASL_MECHANISM);</span>
+<span class="fc" id="L137">        return ChannelBuilders.clientChannelBuilder(securityProtocol, JaasContext.Type.CLIENT, config, null,</span>
+                clientSaslMechanism, time, true, logContext);
+    }
+
+    static List&lt;InetAddress&gt; resolve(String host, HostResolver hostResolver) throws UnknownHostException {
+<span class="fc" id="L142">        InetAddress[] addresses = hostResolver.resolve(host);</span>
+<span class="fc" id="L143">        List&lt;InetAddress&gt; result = filterPreferredAddresses(addresses);</span>
+<span class="pc bpc" id="L144" title="1 of 2 branches missed.">        if (log.isDebugEnabled())</span>
+<span class="nc" id="L145">            log.debug(&quot;Resolved host {} as {}&quot;, host, result.stream().map(i -&gt; i.getHostAddress()).collect(Collectors.joining(&quot;,&quot;)));</span>
+<span class="fc" id="L146">        return result;</span>
+    }
+
+    /**
+     * Return a list containing the first address in `allAddresses` and subsequent addresses
+     * that are a subtype of the first address.
+     *
+     * The outcome is that all returned addresses are either IPv4 or IPv6 (InetAddress has two
+     * subclasses: Inet4Address and Inet6Address).
+     */
+    static List&lt;InetAddress&gt; filterPreferredAddresses(InetAddress[] allAddresses) {
+<span class="fc" id="L157">        List&lt;InetAddress&gt; preferredAddresses = new ArrayList&lt;&gt;();</span>
+<span class="fc" id="L158">        Class&lt;? extends InetAddress&gt; clazz = null;</span>
+<span class="fc bfc" id="L159" title="All 2 branches covered.">        for (InetAddress address : allAddresses) {</span>
+<span class="fc bfc" id="L160" title="All 2 branches covered.">            if (clazz == null) {</span>
+<span class="fc" id="L161">                clazz = address.getClass();</span>
+            }
+<span class="fc bfc" id="L163" title="All 2 branches covered.">            if (clazz.isInstance(address)) {</span>
+<span class="fc" id="L164">                preferredAddresses.add(address);</span>
+            }
+        }
+<span class="fc" id="L167">        return preferredAddresses;</span>
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

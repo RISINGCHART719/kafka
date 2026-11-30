@@ -1,0 +1,273 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>UpdateMetadataRequest.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common.requests</a> &gt; <span class="el_source">UpdateMetadataRequest.java</span></div><h1>UpdateMetadataRequest.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.common.requests;
+
+import org.apache.kafka.common.Uuid;
+import java.util.concurrent.locks.Lock;
+import java.util.concurrent.locks.ReentrantLock;
+import org.apache.kafka.common.errors.UnsupportedVersionException;
+import org.apache.kafka.common.message.UpdateMetadataRequestData;
+import org.apache.kafka.common.message.UpdateMetadataRequestData.UpdateMetadataBroker;
+import org.apache.kafka.common.message.UpdateMetadataRequestData.UpdateMetadataEndpoint;
+import org.apache.kafka.common.message.UpdateMetadataRequestData.UpdateMetadataPartitionState;
+import org.apache.kafka.common.message.UpdateMetadataRequestData.UpdateMetadataTopicState;
+import org.apache.kafka.common.message.UpdateMetadataResponseData;
+import org.apache.kafka.common.network.ListenerName;
+import org.apache.kafka.common.protocol.ApiKeys;
+import org.apache.kafka.common.protocol.ByteBufferAccessor;
+import org.apache.kafka.common.protocol.Errors;
+import org.apache.kafka.common.security.auth.SecurityProtocol;
+import org.apache.kafka.common.utils.FlattenedIterator;
+import org.apache.kafka.common.utils.Utils;
+
+import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+import static java.util.Collections.singletonList;
+
+public class UpdateMetadataRequest extends AbstractControlRequest {
+
+    public static class Builder extends AbstractControlRequest.Builder&lt;UpdateMetadataRequest&gt; {
+        private final List&lt;UpdateMetadataPartitionState&gt; partitionStates;
+        private final List&lt;UpdateMetadataBroker&gt; liveBrokers;
+        private final Map&lt;String, Uuid&gt; topicIds;
+<span class="fc" id="L52">        private Lock buildLock = new ReentrantLock();</span>
+
+        // LIKAFKA-18349 - Cache the UpdateMetadataRequest Objects to reduce memory usage
+<span class="fc" id="L55">        private final Map&lt;Short, UpdateMetadataRequest&gt; requestCache = new HashMap&lt;&gt;();</span>
+        public Builder(short version, int controllerId, int controllerEpoch, long brokerEpoch, long maxBrokerEpoch,
+                       List&lt;UpdateMetadataPartitionState&gt; partitionStates, List&lt;UpdateMetadataBroker&gt; liveBrokers,
+                       Map&lt;String, Uuid&gt; topicIds) {
+<span class="fc" id="L59">            super(ApiKeys.UPDATE_METADATA, version, controllerId, controllerEpoch, brokerEpoch, maxBrokerEpoch);</span>
+<span class="fc" id="L60">            this.partitionStates = partitionStates;</span>
+<span class="fc" id="L61">            this.liveBrokers = liveBrokers;</span>
+<span class="fc" id="L62">            this.topicIds = topicIds;</span>
+<span class="fc" id="L63">        }</span>
+
+        @Override
+        public UpdateMetadataRequest build(short version) {
+            // the following inner blocks are not indented in order to make hotfix cherry-picking easier
+<span class="fc" id="L68">            buildLock.lock();</span>
+            try {
+<span class="fc" id="L70">            UpdateMetadataRequest updateMetadataRequest = requestCache.get(version);</span>
+<span class="pc bpc" id="L71" title="1 of 2 branches missed.">            if (updateMetadataRequest == null) {</span>
+<span class="fc bfc" id="L72" title="All 2 branches covered.">            if (version &lt; 3) {</span>
+<span class="fc bfc" id="L73" title="All 2 branches covered.">                for (UpdateMetadataBroker broker : liveBrokers) {</span>
+<span class="fc bfc" id="L74" title="All 2 branches covered.">                    if (version == 0) {</span>
+<span class="pc bpc" id="L75" title="1 of 2 branches missed.">                        if (broker.endpoints().size() != 1)</span>
+<span class="nc" id="L76">                            throw new UnsupportedVersionException(&quot;UpdateMetadataRequest v0 requires a single endpoint&quot;);</span>
+<span class="pc bpc" id="L77" title="1 of 2 branches missed.">                        if (broker.endpoints().get(0).securityProtocol() != SecurityProtocol.PLAINTEXT.id)</span>
+<span class="nc" id="L78">                            throw new UnsupportedVersionException(&quot;UpdateMetadataRequest v0 only handles PLAINTEXT endpoints&quot;);</span>
+                        // Don't null out `endpoints` since it's ignored by the generated code if version &gt;= 1
+<span class="fc" id="L80">                        UpdateMetadataEndpoint endpoint = broker.endpoints().get(0);</span>
+<span class="fc" id="L81">                        broker.setV0Host(endpoint.host());</span>
+<span class="fc" id="L82">                        broker.setV0Port(endpoint.port());</span>
+<span class="fc" id="L83">                    } else {</span>
+<span class="pc bpc" id="L84" title="1 of 4 branches missed.">                        if (broker.endpoints().stream().anyMatch(endpoint -&gt; !endpoint.listener().isEmpty() &amp;&amp;</span>
+<span class="pc bpc" id="L85" title="1 of 2 branches missed.">                                !endpoint.listener().equals(listenerNameFromSecurityProtocol(endpoint)))) {</span>
+<span class="nc" id="L86">                            throw new UnsupportedVersionException(&quot;UpdateMetadataRequest v0-v3 does not support custom &quot; +</span>
+<span class="nc" id="L87">                                &quot;listeners, request version: &quot; + version + &quot;, endpoints: &quot; + broker.endpoints());</span>
+                        }
+                    }
+<span class="fc" id="L90">                }</span>
+            }
+
+<span class="fc" id="L93">            UpdateMetadataRequestData data = new UpdateMetadataRequestData()</span>
+<span class="fc" id="L94">                    .setControllerId(controllerId)</span>
+<span class="fc" id="L95">                    .setControllerEpoch(controllerEpoch)</span>
+<span class="fc" id="L96">                    .setBrokerEpoch(brokerEpoch)</span>
+<span class="fc" id="L97">                    .setMaxBrokerEpoch(maxBrokerEpoch)</span>
+<span class="fc" id="L98">                    .setLiveBrokers(liveBrokers);</span>
+
+<span class="fc bfc" id="L100" title="All 2 branches covered.">            if (version &gt;= 5) {</span>
+<span class="fc" id="L101">                Map&lt;String, UpdateMetadataTopicState&gt; topicStatesMap = groupByTopic(topicIds, partitionStates);</span>
+<span class="fc" id="L102">                data.setTopicStates(new ArrayList&lt;&gt;(topicStatesMap.values()));</span>
+<span class="fc" id="L103">            } else {</span>
+<span class="fc" id="L104">                data.setUngroupedPartitionStates(partitionStates);</span>
+            }
+
+<span class="fc" id="L107">            updateMetadataRequest = new UpdateMetadataRequest(data, version);</span>
+<span class="fc" id="L108">            requestCache.put(version, updateMetadataRequest);</span>
+            }
+<span class="fc" id="L110">            return updateMetadataRequest;</span>
+            } finally {
+<span class="fc" id="L112">                buildLock.unlock();</span>
+            }
+        }
+
+        private static Map&lt;String, UpdateMetadataTopicState&gt; groupByTopic(Map&lt;String, Uuid&gt; topicIds, List&lt;UpdateMetadataPartitionState&gt; partitionStates) {
+<span class="fc" id="L117">            Map&lt;String, UpdateMetadataTopicState&gt; topicStates = new HashMap&lt;&gt;();</span>
+<span class="fc bfc" id="L118" title="All 2 branches covered.">            for (UpdateMetadataPartitionState partition : partitionStates) {</span>
+                // We don't null out the topic name in UpdateMetadataPartitionState since it's ignored by the generated
+                // code if version &gt;= 5
+<span class="fc" id="L121">                UpdateMetadataTopicState topicState = topicStates.computeIfAbsent(partition.topicName(),</span>
+<span class="fc" id="L122">                    t -&gt; new UpdateMetadataTopicState()</span>
+<span class="fc" id="L123">                            .setTopicName(partition.topicName())</span>
+<span class="fc" id="L124">                            .setTopicId(topicIds.getOrDefault(partition.topicName(), Uuid.ZERO_UUID))</span>
+
+                );
+<span class="fc" id="L127">                topicState.partitionStates().add(partition);</span>
+<span class="fc" id="L128">            }</span>
+<span class="fc" id="L129">            return topicStates;</span>
+        }
+
+        @Override
+        public String toString() {
+<span class="nc" id="L134">            StringBuilder bld = new StringBuilder();</span>
+            // HOTFIX: LIKAFKA-24478
+            // large cluster with large metadata can create really large string
+            // potentially causing OOM
+<span class="nc" id="L138">            bld.append(&quot;(type: UpdateMetadataRequest=&quot;).</span>
+<span class="nc" id="L139">                append(&quot;, controllerId=&quot;).append(controllerId).</span>
+<span class="nc" id="L140">                append(&quot;, controllerEpoch=&quot;).append(controllerEpoch).</span>
+<span class="nc" id="L141">                append(&quot;, brokerEpoch=&quot;).append(brokerEpoch).</span>
+<span class="nc" id="L142">                append(&quot;, maxBrokerEpoch=&quot;).append(maxBrokerEpoch).</span>
+<span class="nc" id="L143">                append(&quot;, liveBrokers=&quot;).append(Utils.join(liveBrokers, &quot;, &quot;)).</span>
+<span class="nc" id="L144">                append(&quot;)&quot;);</span>
+
+            // bld.append(&quot;(type: UpdateMetadataRequest=&quot;).
+            //   append(&quot;, controllerId=&quot;).append(controllerId).
+            //   append(&quot;, controllerEpoch=&quot;).append(controllerEpoch).
+            //   append(&quot;, brokerEpoch=&quot;).append(brokerEpoch).
+            //   append(&quot;, partitionStates=&quot;).append(partitionStates).
+            //   append(&quot;, liveBrokers=&quot;).append(Utils.join(liveBrokers, &quot;, &quot;)).
+            //   append(&quot;)&quot;);
+<span class="nc" id="L153">            return bld.toString();</span>
+        }
+
+        public List&lt;UpdateMetadataPartitionState&gt; partitionStates() {
+<span class="nc" id="L157">            return partitionStates;</span>
+        }
+
+        public List&lt;UpdateMetadataBroker&gt; liveBrokers() {
+<span class="nc" id="L161">            return liveBrokers;</span>
+        }
+
+        public Map&lt;String, Uuid&gt; topicIds() {
+<span class="nc" id="L165">            return topicIds;</span>
+        }
+    }
+
+    private final UpdateMetadataRequestData data;
+
+    UpdateMetadataRequest(UpdateMetadataRequestData data, short version) {
+<span class="fc" id="L172">        super(ApiKeys.UPDATE_METADATA, version);</span>
+<span class="fc" id="L173">        this.data = data;</span>
+        // Do this from the constructor to make it thread-safe (even though it's only needed when some methods are called)
+<span class="fc" id="L175">        normalize();</span>
+<span class="fc" id="L176">    }</span>
+
+    private void normalize() {
+        // Version 0 only supported a single host and port and the protocol was always plaintext
+        // Version 1 added support for multiple endpoints, each with its own security protocol
+        // Version 2 added support for rack
+        // Version 3 added support for listener name, which we can infer from the security protocol for older versions
+<span class="fc bfc" id="L183" title="All 2 branches covered.">        if (version() &lt; 3) {</span>
+<span class="fc bfc" id="L184" title="All 2 branches covered.">            for (UpdateMetadataBroker liveBroker : data.liveBrokers()) {</span>
+                // Set endpoints so that callers can rely on it always being present
+<span class="fc bfc" id="L186" title="All 4 branches covered.">                if (version() == 0 &amp;&amp; liveBroker.endpoints().isEmpty()) {</span>
+<span class="fc" id="L187">                    SecurityProtocol securityProtocol = SecurityProtocol.PLAINTEXT;</span>
+<span class="fc" id="L188">                    liveBroker.setEndpoints(singletonList(new UpdateMetadataEndpoint()</span>
+<span class="fc" id="L189">                        .setHost(liveBroker.v0Host())</span>
+<span class="fc" id="L190">                        .setPort(liveBroker.v0Port())</span>
+<span class="fc" id="L191">                        .setSecurityProtocol(securityProtocol.id)</span>
+<span class="fc" id="L192">                        .setListener(ListenerName.forSecurityProtocol(securityProtocol).value())));</span>
+<span class="fc" id="L193">                } else {</span>
+<span class="fc bfc" id="L194" title="All 2 branches covered.">                    for (UpdateMetadataEndpoint endpoint : liveBroker.endpoints()) {</span>
+                        // Set listener so that callers can rely on it always being present
+<span class="fc bfc" id="L196" title="All 2 branches covered.">                        if (endpoint.listener().isEmpty())</span>
+<span class="fc" id="L197">                            endpoint.setListener(listenerNameFromSecurityProtocol(endpoint));</span>
+<span class="fc" id="L198">                    }</span>
+                }
+<span class="fc" id="L200">            }</span>
+        }
+
+<span class="fc bfc" id="L203" title="All 2 branches covered.">        if (version() &gt;= 5) {</span>
+<span class="fc bfc" id="L204" title="All 2 branches covered.">            for (UpdateMetadataTopicState topicState : data.topicStates()) {</span>
+<span class="fc bfc" id="L205" title="All 2 branches covered.">                for (UpdateMetadataPartitionState partitionState : topicState.partitionStates()) {</span>
+                    // Set the topic name so that we can always present the ungrouped view to callers
+<span class="fc" id="L207">                    partitionState.setTopicName(topicState.topicName());</span>
+<span class="fc" id="L208">                }</span>
+<span class="fc" id="L209">            }</span>
+        }
+<span class="fc" id="L211">    }</span>
+
+    private static String listenerNameFromSecurityProtocol(UpdateMetadataEndpoint endpoint) {
+<span class="fc" id="L214">        SecurityProtocol securityProtocol = SecurityProtocol.forId(endpoint.securityProtocol());</span>
+<span class="fc" id="L215">        return ListenerName.forSecurityProtocol(securityProtocol).value();</span>
+    }
+
+    @Override
+    public int controllerId() {
+<span class="fc" id="L220">        return data.controllerId();</span>
+    }
+
+    @Override
+    public int controllerEpoch() {
+<span class="fc" id="L225">        return data.controllerEpoch();</span>
+    }
+
+    @Override
+    public long brokerEpoch() {
+<span class="fc" id="L230">        return data.brokerEpoch();</span>
+    }
+
+    @Override
+    public long maxBrokerEpoch() {
+<span class="fc" id="L235">        return data.maxBrokerEpoch();</span>
+    }
+
+    @Override
+    public UpdateMetadataResponse getErrorResponse(int throttleTimeMs, Throwable e) {
+<span class="fc" id="L240">        UpdateMetadataResponseData data = new UpdateMetadataResponseData()</span>
+<span class="fc" id="L241">                .setErrorCode(Errors.forException(e).code());</span>
+<span class="fc" id="L242">        return new UpdateMetadataResponse(data);</span>
+    }
+
+    public Iterable&lt;UpdateMetadataPartitionState&gt; partitionStates() {
+<span class="fc bfc" id="L246" title="All 2 branches covered.">        if (version() &gt;= 5) {</span>
+<span class="fc" id="L247">            return () -&gt; new FlattenedIterator&lt;&gt;(data.topicStates().iterator(),</span>
+<span class="fc" id="L248">                topicState -&gt; topicState.partitionStates().iterator());</span>
+        }
+<span class="fc" id="L250">        return data.ungroupedPartitionStates();</span>
+    }
+
+    public List&lt;UpdateMetadataTopicState&gt; topicStates() {
+<span class="nc bnc" id="L254" title="All 2 branches missed.">        if (version() &gt;= 5) {</span>
+<span class="nc" id="L255">            return data.topicStates();</span>
+        }
+<span class="nc" id="L257">        return Collections.emptyList();</span>
+    }
+
+    public List&lt;UpdateMetadataBroker&gt; liveBrokers() {
+<span class="fc" id="L261">        return data.liveBrokers();</span>
+    }
+
+    @Override
+    public UpdateMetadataRequestData data() {
+<span class="fc" id="L266">        return data;</span>
+    }
+
+    public static UpdateMetadataRequest parse(ByteBuffer buffer, short version) {
+<span class="fc" id="L270">        return new UpdateMetadataRequest(new UpdateMetadataRequestData(new ByteBufferAccessor(buffer), version), version);</span>
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>
