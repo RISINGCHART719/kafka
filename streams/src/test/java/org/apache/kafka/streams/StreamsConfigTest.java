@@ -1124,6 +1124,39 @@ public class StreamsConfigTest {
         assertThrows(ConfigException.class, () -> new StreamsConfig(props));
     }
 
+    @Test
+    public void shouldSetDefaultLogSummaryIntervalMs() {
+        assertEquals(
+            2 * 60 * 1000L,
+            streamsConfig.getLong(StreamsConfig.LOG_SUMMARY_INTERVAL_MS_CONFIG).longValue()
+        );
+    }
+
+    @Test
+    public void shouldAllowSettingLogSummaryIntervalMs() {
+        final long logSummaryIntervalMs = 60 * 1000L;
+        props.put(StreamsConfig.LOG_SUMMARY_INTERVAL_MS_CONFIG, logSummaryIntervalMs);
+
+        final StreamsConfig config = new StreamsConfig(props);
+
+        assertEquals(
+            logSummaryIntervalMs,
+            config.getLong(StreamsConfig.LOG_SUMMARY_INTERVAL_MS_CONFIG).longValue()
+        );
+    }
+
+    @Test
+    public void shouldAllowDisablingLogSummaryWithZeroInterval() {
+        props.put(StreamsConfig.LOG_SUMMARY_INTERVAL_MS_CONFIG, 0L);
+
+        final StreamsConfig config = new StreamsConfig(props);
+
+        assertEquals(
+            0L,
+            config.getLong(StreamsConfig.LOG_SUMMARY_INTERVAL_MS_CONFIG).longValue()
+        );
+    }
+
     static class MisconfiguredSerde implements Serde<Object> {
         @Override
         public void configure(final Map<String, ?>  configs, final boolean isKey) {
