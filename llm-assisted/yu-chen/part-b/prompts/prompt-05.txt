@@ -1,0 +1,485 @@
+Generate one JUnit Jupiter regression test for Apache Kafka
+UtilsTest.java targeting PR #13917.
+
+Environment:
+- Java 11
+- JUnit Jupiter 5.8.2
+- SLF4J 1.7.32
+- Log4j 1.2.17
+- Log4j is now available on the test compilation classpath.
+
+Objective:
+Verify that Utils.atomicMoveWithFallback emits a WARN
+event when an atomic file move fails.
+
+The previous candidate failed compilation.
+Correct all errors described in the compiler feedback.
+
+Required testing approach:
+1. Create a dedicated temporary directory.
+2. Resolve a source path inside it without creating the file.
+3. Resolve a target path inside the same directory.
+4. The missing source causes both move attempts to fail.
+5. Use assertThrows(IOException.class, ...) to verify failure.
+6. Capture actual WARN events emitted by the Utils logger.
+7. Assert that a captured event has Level.WARN and contains
+   the message "Failed atomic move of".
+8. The warning assertion must fail before PR integration.
+
+Logging implementation requirements:
+- Obtain the logger using Logger.getLogger(Utils.class).
+- Use a local List<LoggingEvent> to store events.
+- Extend AppenderSkeleton and implement the protected
+  append(LoggingEvent event) method.
+- Store each received event in the list.
+- Implement close() and requiresLayout().
+- Use LoggingEvent.getLevel() and getRenderedMessage().
+- Save and restore the original logger level.
+- Remove the appender and clean up test-owned resources
+  in finally blocks.
+
+Restrictions:
+- Do not use AppenderSkeleton.getEvents().
+- Do not override doAppend().
+- Do not use Files.setReadOnly().
+- Do not use FileChannel.
+- Do not use Mockito or static mocking.
+- Do not call Utils.setLogger().
+- Do not modify production code or dependencies.
+- Do not use wildcard imports.
+
+Return one complete Java test class named
+LLMAttempt05Test, in package
+org.apache.kafka.common.utils.
+
+Include all required explicit imports.
+Return only one Java code block.
+
+=== integrated-change.diff ===
+diff --git a/clients/src/main/java/org/apache/kafka/common/utils/Utils.java b/clients/src/main/java/org/apache/kafka/common/utils/Utils.java
+index b427880d6f..1976f4a13f 100755
+--- a/clients/src/main/java/org/apache/kafka/common/utils/Utils.java
++++ b/clients/src/main/java/org/apache/kafka/common/utils/Utils.java
+@@ -929,9 +929,9 @@ public final class Utils {
+             Files.move(source, target, StandardCopyOption.ATOMIC_MOVE);
+         } catch (IOException outer) {
+             try {
++                log.warn("Failed atomic move of {} to {} retrying with a non-atomic move", source, target, outer);
+                 Files.move(source, target, StandardCopyOption.REPLACE_EXISTING);
+-                log.debug("Non-atomic move of {} to {} succeeded after atomic move failed due to {}", source, target,
+-                        outer.getMessage());
++                log.debug("Non-atomic move of {} to {} succeeded after atomic move failed", source, target);
+             } catch (IOException inner) {
+                 inner.addSuppressed(outer);
+                 throw inner;
+
+=== target-method.java ===
+            return cl;
+    }
+
+    /**
+     * Attempts to move source to target atomically and falls back to a non-atomic move if it fails.
+     * This function also flushes the parent directory to guarantee crash consistency.
+     *
+     * @throws IOException if both atomic and non-atomic moves fail
+     */
+    public static void atomicMoveWithFallback(Path source, Path target) throws IOException {
+        atomicMoveWithFallback(source, target, true);
+    }
+
+    /**
+     * Attempts to move source to target atomically and falls back to a non-atomic move if it fails.
+     * This function allows callers to decide whether to flush the parent directory. This is needed
+     * when a sequence of atomicMoveWithFallback is called for the same directory and we don't want
+     * to repeatedly flush the same parent directory.
+     *
+     * @throws IOException if both atomic and non-atomic moves fail
+     */
+    public static void atomicMoveWithFallback(Path source, Path target, boolean needFlushParentDir) throws IOException {
+        try {
+            Files.move(source, target, StandardCopyOption.ATOMIC_MOVE);
+        } catch (IOException outer) {
+            try {
+                log.warn("Failed atomic move of {} to {} retrying with a non-atomic move", source, target, outer);
+                Files.move(source, target, StandardCopyOption.REPLACE_EXISTING);
+                log.debug("Non-atomic move of {} to {} succeeded after atomic move failed", source, target);
+            } catch (IOException inner) {
+                inner.addSuppressed(outer);
+                throw inner;
+            }
+        } finally {
+            if (needFlushParentDir) {
+                flushDir(target.toAbsolutePath().normalize().getParent());
+            }
+        }
+    }
+
+    /**
+     * Flushes dirty directories to guarantee crash consistency.
+     *
+     * Note: We don't fsync directories on Windows OS because otherwise it'll throw AccessDeniedException (KAFKA-13391)
+     *
+     * @throws IOException if flushing the directory fails.
+     */
+    public static void flushDir(Path path) throws IOException {
+        if (path != null && !OperatingSystem.IS_WINDOWS) {
+            try (FileChannel dir = FileChannel.open(path, StandardOpenOption.READ)) {
+                dir.force(true);
+            }
+        }
+    }
+
+    /**
+     * Closes all the provided closeables.
+     * @throws IOException if any of the close methods throws an IOException.
+     *         The first IOException is thrown with subsequent exceptions
+     *         added as suppressed exceptions.
+
+=== log4j-api-signatures.txt ===
+Compiled from "AppenderSkeleton.java"
+public abstract class org.apache.log4j.AppenderSkeleton implements org.apache.log4j.Appender,org.apache.log4j.spi.OptionHandler {
+  protected org.apache.log4j.Layout layout;
+  protected java.lang.String name;
+  protected org.apache.log4j.Priority threshold;
+  protected org.apache.log4j.spi.ErrorHandler errorHandler;
+  protected org.apache.log4j.spi.Filter headFilter;
+  protected org.apache.log4j.spi.Filter tailFilter;
+  protected boolean closed;
+  public org.apache.log4j.AppenderSkeleton();
+  protected org.apache.log4j.AppenderSkeleton(boolean);
+  public void activateOptions();
+  public void addFilter(org.apache.log4j.spi.Filter);
+  protected abstract void append(org.apache.log4j.spi.LoggingEvent);
+  public void clearFilters();
+  public void finalize();
+  public org.apache.log4j.spi.ErrorHandler getErrorHandler();
+  public org.apache.log4j.spi.Filter getFilter();
+  public final org.apache.log4j.spi.Filter getFirstFilter();
+  public org.apache.log4j.Layout getLayout();
+  public final java.lang.String getName();
+  public org.apache.log4j.Priority getThreshold();
+  public boolean isAsSevereAsThreshold(org.apache.log4j.Priority);
+  public synchronized void doAppend(org.apache.log4j.spi.LoggingEvent);
+  public synchronized void setErrorHandler(org.apache.log4j.spi.ErrorHandler);
+  public void setLayout(org.apache.log4j.Layout);
+  public void setName(java.lang.String);
+  public void setThreshold(org.apache.log4j.Priority);
+}
+Compiled from "LoggingEvent.java"
+public class org.apache.log4j.spi.LoggingEvent implements java.io.Serializable {
+  public final transient java.lang.String fqnOfCategoryClass;
+  public final java.lang.String categoryName;
+  public transient org.apache.log4j.Priority level;
+  public final long timeStamp;
+  static final long serialVersionUID;
+  static final java.lang.Integer[] PARAM_ARRAY;
+  static final java.lang.String TO_LEVEL;
+  static final java.lang.Class[] TO_LEVEL_PARAMS;
+  static final java.util.Hashtable methodCache;
+  static java.lang.Class class$org$apache$log4j$Level;
+  public org.apache.log4j.spi.LoggingEvent(java.lang.String, org.apache.log4j.Category, org.apache.log4j.Priority, java.lang.Object, java.lang.Throwable);
+  public org.apache.log4j.spi.LoggingEvent(java.lang.String, org.apache.log4j.Category, long, org.apache.log4j.Priority, java.lang.Object, java.lang.Throwable);
+  public org.apache.log4j.spi.LoggingEvent(java.lang.String, org.apache.log4j.Category, long, org.apache.log4j.Level, java.lang.Object, java.lang.String, org.apache.log4j.spi.ThrowableInformation, java.lang.String, org.apache.log4j.spi.LocationInfo, java.util.Map);
+  public org.apache.log4j.spi.LocationInfo getLocationInformation();
+  public org.apache.log4j.Level getLevel();
+  public java.lang.String getLoggerName();
+  public org.apache.log4j.Category getLogger();
+  public java.lang.Object getMessage();
+  public java.lang.String getNDC();
+  public java.lang.Object getMDC(java.lang.String);
+  public void getMDCCopy();
+  public java.lang.String getRenderedMessage();
+  public static long getStartTime();
+  public java.lang.String getThreadName();
+  public org.apache.log4j.spi.ThrowableInformation getThrowableInformation();
+  public java.lang.String[] getThrowableStrRep();
+  public final void setProperty(java.lang.String, java.lang.String);
+  public final java.lang.String getProperty(java.lang.String);
+  public final boolean locationInformationExists();
+  public final long getTimeStamp();
+  public java.util.Set getPropertyKeySet();
+  public java.util.Map getProperties();
+  public java.lang.String getFQNOfLoggerClass();
+  public java.lang.Object removeProperty(java.lang.String);
+  static java.lang.Class class$(java.lang.String);
+  static {};
+}
+Compiled from "Logger.java"
+public class org.apache.log4j.Logger extends org.apache.log4j.Category {
+  static java.lang.Class class$org$apache$log4j$Logger;
+  protected org.apache.log4j.Logger(java.lang.String);
+  public static org.apache.log4j.Logger getLogger(java.lang.String);
+  public static org.apache.log4j.Logger getLogger(java.lang.Class);
+  public static org.apache.log4j.Logger getRootLogger();
+  public static org.apache.log4j.Logger getLogger(java.lang.String, org.apache.log4j.spi.LoggerFactory);
+  public void trace(java.lang.Object);
+  public void trace(java.lang.Object, java.lang.Throwable);
+  public boolean isTraceEnabled();
+  static java.lang.Class class$(java.lang.String);
+  static {};
+}
+Compiled from "Category.java"
+public class org.apache.log4j.Category implements org.apache.log4j.spi.AppenderAttachable {
+  protected java.lang.String name;
+  protected volatile org.apache.log4j.Level level;
+  protected volatile org.apache.log4j.Category parent;
+  protected java.util.ResourceBundle resourceBundle;
+  protected org.apache.log4j.spi.LoggerRepository repository;
+  org.apache.log4j.helpers.AppenderAttachableImpl aai;
+  protected boolean additive;
+  static java.lang.Class class$org$apache$log4j$Category;
+  protected org.apache.log4j.Category(java.lang.String);
+  public synchronized void addAppender(org.apache.log4j.Appender);
+  public void assertLog(boolean, java.lang.String);
+  public void callAppenders(org.apache.log4j.spi.LoggingEvent);
+  synchronized void closeNestedAppenders();
+  public void debug(java.lang.Object);
+  public void debug(java.lang.Object, java.lang.Throwable);
+  public void error(java.lang.Object);
+  public void error(java.lang.Object, java.lang.Throwable);
+  public static org.apache.log4j.Logger exists(java.lang.String);
+  public void fatal(java.lang.Object);
+  public void fatal(java.lang.Object, java.lang.Throwable);
+  protected void forcedLog(java.lang.String, org.apache.log4j.Priority, java.lang.Object, java.lang.Throwable);
+  public boolean getAdditivity();
+  public synchronized java.util.Enumeration getAllAppenders();
+  public synchronized org.apache.log4j.Appender getAppender(java.lang.String);
+  public org.apache.log4j.Level getEffectiveLevel();
+  public org.apache.log4j.Priority getChainedPriority();
+  public static java.util.Enumeration getCurrentCategories();
+  public static org.apache.log4j.spi.LoggerRepository getDefaultHierarchy();
+  public org.apache.log4j.spi.LoggerRepository getHierarchy();
+  public org.apache.log4j.spi.LoggerRepository getLoggerRepository();
+  public static org.apache.log4j.Category getInstance(java.lang.String);
+  public static org.apache.log4j.Category getInstance(java.lang.Class);
+  public final java.lang.String getName();
+  public final org.apache.log4j.Category getParent();
+  public final org.apache.log4j.Level getLevel();
+  public final org.apache.log4j.Level getPriority();
+  public static final org.apache.log4j.Category getRoot();
+  public java.util.ResourceBundle getResourceBundle();
+  protected java.lang.String getResourceBundleString(java.lang.String);
+  public void info(java.lang.Object);
+  public void info(java.lang.Object, java.lang.Throwable);
+  public boolean isAttached(org.apache.log4j.Appender);
+  public boolean isDebugEnabled();
+  public boolean isEnabledFor(org.apache.log4j.Priority);
+  public boolean isInfoEnabled();
+  public void l7dlog(org.apache.log4j.Priority, java.lang.String, java.lang.Throwable);
+  public void l7dlog(org.apache.log4j.Priority, java.lang.String, java.lang.Object[], java.lang.Throwable);
+  public void log(org.apache.log4j.Priority, java.lang.Object, java.lang.Throwable);
+  public void log(org.apache.log4j.Priority, java.lang.Object);
+  public void log(java.lang.String, org.apache.log4j.Priority, java.lang.Object, java.lang.Throwable);
+  public synchronized void removeAllAppenders();
+  public synchronized void removeAppender(org.apache.log4j.Appender);
+  public synchronized void removeAppender(java.lang.String);
+  public void setAdditivity(boolean);
+  final void setHierarchy(org.apache.log4j.spi.LoggerRepository);
+  public void setLevel(org.apache.log4j.Level);
+  public void setPriority(org.apache.log4j.Priority);
+  public void setResourceBundle(java.util.ResourceBundle);
+  public static void shutdown();
+  public void warn(java.lang.Object);
+  public void warn(java.lang.Object, java.lang.Throwable);
+  static java.lang.Class class$(java.lang.String);
+  static {};
+}
+Compiled from "Appender.java"
+public interface org.apache.log4j.Appender {
+  public abstract void addFilter(org.apache.log4j.spi.Filter);
+  public abstract org.apache.log4j.spi.Filter getFilter();
+  public abstract void clearFilters();
+  public abstract void close();
+  public abstract void doAppend(org.apache.log4j.spi.LoggingEvent);
+  public abstract java.lang.String getName();
+  public abstract void setErrorHandler(org.apache.log4j.spi.ErrorHandler);
+  public abstract org.apache.log4j.spi.ErrorHandler getErrorHandler();
+  public abstract void setLayout(org.apache.log4j.Layout);
+  public abstract org.apache.log4j.Layout getLayout();
+  public abstract void setName(java.lang.String);
+  public abstract boolean requiresLayout();
+}
+
+=== existing-test-examples.java ===
+=== Existing file operation test ===
+    @Test
+    public void testFileAsStringSimpleFile() throws IOException {
+        File tempFile = TestUtils.tempFile();
+        try {
+            String testContent = "Test Content";
+            Files.write(tempFile.toPath(), testContent.getBytes());
+            assertEquals(testContent, Utils.readFileAsString(tempFile.getPath()));
+        } finally {
+            Files.deleteIfExists(tempFile.toPath());
+        }
+    }
+
+
+=== Existing exception handling test ===
+    @Test
+    public void testCloseAll() {
+        TestCloseable[] closeablesWithoutException = TestCloseable.createCloseables(false, false, false);
+        try {
+            Utils.closeAll(closeablesWithoutException);
+            TestCloseable.checkClosed(closeablesWithoutException);
+        } catch (IOException e) {
+            fail("Unexpected exception: " + e);
+        }
+
+        TestCloseable[] closeablesWithException = TestCloseable.createCloseables(true, true, true);
+        try {
+            Utils.closeAll(closeablesWithException);
+            fail("Expected exception not thrown");
+        } catch (IOException e) {
+            TestCloseable.checkClosed(closeablesWithException);
+            TestCloseable.checkException(e, closeablesWithException);
+        }
+
+        TestCloseable[] singleExceptionCloseables = TestCloseable.createCloseables(false, true, false);
+        try {
+            Utils.closeAll(singleExceptionCloseables);
+            fail("Expected exception not thrown");
+        } catch (IOException e) {
+            TestCloseable.checkClosed(singleExceptionCloseables);
+            TestCloseable.checkException(e, singleExceptionCloseables[1]);
+        }
+
+        TestCloseable[] mixedCloseables = TestCloseable.createCloseables(false, true, false, true, true);
+        try {
+            Utils.closeAll(mixedCloseables);
+            fail("Expected exception not thrown");
+        } catch (IOException e) {
+            TestCloseable.checkClosed(mixedCloseables);
+            TestCloseable.checkException(e, mixedCloseables[1], mixedCloseables[3], mixedCloseables[4]);
+        }
+    }
+
+=== Previous candidate ===
+import org.apache.log4j.Logger;
+import org.apache.log4j.Level;
+import org.apache.log4j.AppenderSkeleton;
+import org.apache.log4j.spi.LoggingEvent;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
+import java.io.File;
+import java.io.IOException;
+import java.io.FileChannel;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Assertions;
+
+public class UtilsTest {
+
+    private static final Logger log = Logger.getLogger(Utils.class);
+
+    @Test
+    public void testAtomicMoveWithFallbackLogsWarning() throws IOException {
+        Path tempDir = Files.createTempDirectory("test");
+        Path source = tempDir.resolve("source.txt");
+        Path target = tempDir.resolve("target.txt");
+
+        // Create a mock appender to capture logging events
+        AppenderSkeleton mockAppender = new AppenderSkeleton() {
+            @Override
+            public void doAppend(LoggingEvent event) {
+                // Capture the event
+            }
+
+            @Override
+            public void close() {}
+
+            @Override
+            public boolean requiresLayout() {
+                return false;
+            }
+        };
+
+        // Add the mock appender to the logger
+        log.addAppender(mockAppender);
+
+        try {
+            // Simulate a failure in atomic move
+            Files.createFile(source);
+            Files.createFile(target);
+            Files.setReadOnly(source);
+            Files.setReadOnly(target);
+
+            // Call the method under test
+            Assertions.assertThrows(IOException.class, () -> Utils.atomicMoveWithFallback(source, target));
+
+            // Verify that a WARN level logging event was emitted
+            Assertions.assertTrue(mockAppender.getEvents().stream()
+                    .anyMatch(event -> event.getLevel() == Level.WARN && event.getMessage().toString().contains("Failed atomic move of")));
+        } finally {
+            // Remove the mock appender and restore logging configuration
+            log.removeAppender(mockAppender);
+        }
+
+        // Clean up test-owned files and directories
+        Files.deleteIfExists(source);
+        Files.deleteIfExists(target);
+        Files.deleteIfExists(tempDir);
+    }
+}
+
+=== Actual compiler feedback ===
+
+> Configure project :
+Starting build with version 3.0.1-SNAPSHOT using Gradle 7.1.1, Java 11 and Scala 2.12.15
+
+> Task :clients:processResources UP-TO-DATE
+> Task :generator:compileJava UP-TO-DATE
+> Task :generator:processResources NO-SOURCE
+> Task :generator:classes UP-TO-DATE
+> Task :clients:processMessages UP-TO-DATE
+> Task :clients:compileJava UP-TO-DATE
+> Task :clients:classes UP-TO-DATE
+> Task :clients:processTestMessages UP-TO-DATE
+
+> Task :clients:compileTestJava FAILED
+/Users/yuchen/kafka-llm-part-b-13917/clients/src/test/java/org/apache/kafka/common/utils/LLMAttempt04Test.java:14: error: cannot find symbol
+import java.io.FileChannel;
+              ^
+  symbol:   class FileChannel
+  location: package java.io
+/Users/yuchen/kafka-llm-part-b-13917/clients/src/test/java/org/apache/kafka/common/utils/LLMAttempt04Test.java:29: error: <anonymous org.apache.kafka.common.utils.LLMAttempt04Test$1> is not abstract and does not override abstract method append(LoggingEvent) in AppenderSkeleton
+        AppenderSkeleton mockAppender = new AppenderSkeleton() {
+                                                               ^
+/Users/yuchen/kafka-llm-part-b-13917/clients/src/test/java/org/apache/kafka/common/utils/LLMAttempt04Test.java:51: error: cannot find symbol
+            Files.setReadOnly(source);
+                 ^
+  symbol:   method setReadOnly(Path)
+  location: class Files
+/Users/yuchen/kafka-llm-part-b-13917/clients/src/test/java/org/apache/kafka/common/utils/LLMAttempt04Test.java:52: error: cannot find symbol
+            Files.setReadOnly(target);
+                 ^
+  symbol:   method setReadOnly(Path)
+  location: class Files
+/Users/yuchen/kafka-llm-part-b-13917/clients/src/test/java/org/apache/kafka/common/utils/LLMAttempt04Test.java:58: error: cannot find symbol
+            Assertions.assertTrue(mockAppender.getEvents().stream()
+                                              ^
+  symbol:   method getEvents()
+  location: variable mockAppender of type AppenderSkeleton
+5 errors
+
+FAILURE: Build failed with an exception.
+
+* What went wrong:
+Execution failed for task ':clients:compileTestJava'.
+> Compilation failed; see the compiler error output for details.
+
+* Try:
+Run with --stacktrace option to get the stack trace. Run with --info or --debug option to get more log output. Run with --scan to get full insights.
+
+* Get more help at https://help.gradle.org
+
+Deprecated Gradle features were used in this build, making it incompatible with Gradle 8.0.
+
+You can use '--warning-mode all' to show the individual deprecation warnings and determine if they come from your own scripts or plugins.
+
+See https://docs.gradle.org/7.1.1/userguide/command_line_interface.html#sec:command_line_warnings
+
+BUILD FAILED in 711ms
+6 actionable tasks: 1 executed, 5 up-to-date

@@ -1,0 +1,234 @@
+Generate three independent JUnit Jupiter regression test
+methods for the existing Apache Kafka UtilsTest class.
+
+Environment:
+- Java 11
+- JUnit Jupiter 5.8.2
+- SLF4J 1.7.32
+- Log4j 1.2.17
+
+The selected integrated change is PR #13917.
+
+Test objectives:
+1. Verify successful file movement and preserved content.
+2. Verify actual WARN logging after an atomic move fails.
+3. Verify exception propagation and suppressed exceptions
+   when both move attempts fail.
+
+Implementation constraints:
+- Use real temporary files and directories.
+- Use only directories created specifically for each test.
+- Capture actual Log4j logging events using an appender.
+- Verify the WARN level and relevant message.
+- Remove the appender and restore logger configuration
+  in a finally block.
+- Do not use java.util.logging.
+- Do not use Mockito or static mocking.
+- Do not use Utils.setLogger(); this method does not exist.
+- Do not replace the production logger.
+- Do not modify production code or dependencies.
+- Avoid platform-dependent failure conditions.
+- Use explicit imports.
+
+The previous two attempts failed compilation because
+of invented logger APIs, incompatible logging calls,
+and conflicting Logger imports. They also used unsafe
+temporary directory cleanup. Do not repeat these errors.
+
+The WARN regression test must pass with the integrated
+change and fail when the change is reverted.
+
+Return necessary imports, three complete test methods,
+and any required helper code in one Java code block.
+
+Do not generate a replacement UtilsTest class.
+
+=== integrated-change.diff ===
+diff --git a/clients/src/main/java/org/apache/kafka/common/utils/Utils.java b/clients/src/main/java/org/apache/kafka/common/utils/Utils.java
+index b427880d6f..1976f4a13f 100755
+--- a/clients/src/main/java/org/apache/kafka/common/utils/Utils.java
++++ b/clients/src/main/java/org/apache/kafka/common/utils/Utils.java
+@@ -929,9 +929,9 @@ public final class Utils {
+             Files.move(source, target, StandardCopyOption.ATOMIC_MOVE);
+         } catch (IOException outer) {
+             try {
++                log.warn("Failed atomic move of {} to {} retrying with a non-atomic move", source, target, outer);
+                 Files.move(source, target, StandardCopyOption.REPLACE_EXISTING);
+-                log.debug("Non-atomic move of {} to {} succeeded after atomic move failed due to {}", source, target,
+-                        outer.getMessage());
++                log.debug("Non-atomic move of {} to {} succeeded after atomic move failed", source, target);
+             } catch (IOException inner) {
+                 inner.addSuppressed(outer);
+                 throw inner;
+
+=== target-method.java ===
+            return cl;
+    }
+
+    /**
+     * Attempts to move source to target atomically and falls back to a non-atomic move if it fails.
+     * This function also flushes the parent directory to guarantee crash consistency.
+     *
+     * @throws IOException if both atomic and non-atomic moves fail
+     */
+    public static void atomicMoveWithFallback(Path source, Path target) throws IOException {
+        atomicMoveWithFallback(source, target, true);
+    }
+
+    /**
+     * Attempts to move source to target atomically and falls back to a non-atomic move if it fails.
+     * This function allows callers to decide whether to flush the parent directory. This is needed
+     * when a sequence of atomicMoveWithFallback is called for the same directory and we don't want
+     * to repeatedly flush the same parent directory.
+     *
+     * @throws IOException if both atomic and non-atomic moves fail
+     */
+    public static void atomicMoveWithFallback(Path source, Path target, boolean needFlushParentDir) throws IOException {
+        try {
+            Files.move(source, target, StandardCopyOption.ATOMIC_MOVE);
+        } catch (IOException outer) {
+            try {
+                log.warn("Failed atomic move of {} to {} retrying with a non-atomic move", source, target, outer);
+                Files.move(source, target, StandardCopyOption.REPLACE_EXISTING);
+                log.debug("Non-atomic move of {} to {} succeeded after atomic move failed", source, target);
+            } catch (IOException inner) {
+                inner.addSuppressed(outer);
+                throw inner;
+            }
+        } finally {
+            if (needFlushParentDir) {
+                flushDir(target.toAbsolutePath().normalize().getParent());
+            }
+        }
+    }
+
+    /**
+     * Flushes dirty directories to guarantee crash consistency.
+     *
+     * Note: We don't fsync directories on Windows OS because otherwise it'll throw AccessDeniedException (KAFKA-13391)
+     *
+     * @throws IOException if flushing the directory fails.
+     */
+    public static void flushDir(Path path) throws IOException {
+        if (path != null && !OperatingSystem.IS_WINDOWS) {
+            try (FileChannel dir = FileChannel.open(path, StandardOpenOption.READ)) {
+                dir.force(true);
+            }
+        }
+    }
+
+    /**
+     * Closes all the provided closeables.
+     * @throws IOException if any of the close methods throws an IOException.
+     *         The first IOException is thrown with subsequent exceptions
+     *         added as suppressed exceptions.
+
+=== existing-test-examples.java ===
+=== Existing file operation test ===
+    @Test
+    public void testFileAsStringSimpleFile() throws IOException {
+        File tempFile = TestUtils.tempFile();
+        try {
+            String testContent = "Test Content";
+            Files.write(tempFile.toPath(), testContent.getBytes());
+            assertEquals(testContent, Utils.readFileAsString(tempFile.getPath()));
+        } finally {
+            Files.deleteIfExists(tempFile.toPath());
+        }
+    }
+
+
+=== Existing exception handling test ===
+    @Test
+    public void testCloseAll() {
+        TestCloseable[] closeablesWithoutException = TestCloseable.createCloseables(false, false, false);
+        try {
+            Utils.closeAll(closeablesWithoutException);
+            TestCloseable.checkClosed(closeablesWithoutException);
+        } catch (IOException e) {
+            fail("Unexpected exception: " + e);
+        }
+
+        TestCloseable[] closeablesWithException = TestCloseable.createCloseables(true, true, true);
+        try {
+            Utils.closeAll(closeablesWithException);
+            fail("Expected exception not thrown");
+        } catch (IOException e) {
+            TestCloseable.checkClosed(closeablesWithException);
+            TestCloseable.checkException(e, closeablesWithException);
+        }
+
+        TestCloseable[] singleExceptionCloseables = TestCloseable.createCloseables(false, true, false);
+        try {
+            Utils.closeAll(singleExceptionCloseables);
+            fail("Expected exception not thrown");
+        } catch (IOException e) {
+            TestCloseable.checkClosed(singleExceptionCloseables);
+            TestCloseable.checkException(e, singleExceptionCloseables[1]);
+        }
+
+        TestCloseable[] mixedCloseables = TestCloseable.createCloseables(false, true, false, true, true);
+        try {
+            Utils.closeAll(mixedCloseables);
+            fail("Expected exception not thrown");
+        } catch (IOException e) {
+            TestCloseable.checkClosed(mixedCloseables);
+            TestCloseable.checkException(e, mixedCloseables[1], mixedCloseables[3], mixedCloseables[4]);
+        }
+    }
+
+=== testing-dependencies.txt ===
+80:  log4j: "1.2.17",
+87:  junit: "5.8.2",
+107:  mockito: "4.4.0",
+116:  slf4j: "1.7.32",
+159:  junitJupiter: "org.junit.jupiter:junit-jupiter:$versions.junit",
+160:  junitJupiterApi: "org.junit.jupiter:junit-jupiter-api:$versions.junit",
+161:  junitVintageEngine: "org.junit.vintage:junit-vintage-engine:$versions.junit",
+179:  log4j: "log4j:log4j:$versions.log4j",
+183:  mockitoCore: "org.mockito:mockito-core:$versions.mockito",
+184:  mockitoInline: "org.mockito:mockito-inline:$versions.mockito",
+185:  mockitoJunitJupiter: "org.mockito:mockito-junit-jupiter:$versions.mockito",
+188:  powermockJunit4: "org.powermock:powermock-module-junit4:$versions.powermock",
+197:  slf4jApi: "org.slf4j:slf4j-api:$versions.slf4j",
+198:  slf4jlog4j: "org.slf4j:slf4j-log4j12:$versions.slf4j",
+
+=== coverage-gaps.txt ===
+PR #13917 - Pre-LLM Coverage
+
+Test scope: Existing UtilsTest class (46 tests).
+Integrated commit: d9457524f1
+
+Class-level coverage:
+Utils instruction coverage: 56%
+Utils branch coverage: 61%
+
+Method-level coverage:
+atomicMoveWithFallback(Path, Path, boolean)
+Instruction coverage: 0%
+Branch coverage: 0%
+Missed lines: 12 of 12
+
+Uncovered behavior:
+- Line 929: Successful atomic file move.
+- Line 932: WARN logging after atomic move failure.
+- Lines 933-934: Non-atomic fallback and DEBUG logging.
+- Lines 935-937: Exception propagation and suppressed exception.
+- Lines 940-941: Conditional parent directory flushing.
+
+Primary testing objective:
+Verify that an atomic move failure produces a WARN log
+before the non-atomic fallback attempt.
+
+Secondary testing objective:
+Improve coverage of meaningful file-move and exception
+handling behavior.
+
+=== Verified production logging API ===
+=== Actual logging implementation ===
+28:import org.slf4j.Logger;
+29:import org.slf4j.LoggerFactory;
+100:    private static final Logger log = LoggerFactory.getLogger(Utils.class);
+
+=== Search for setLogger API ===
+No setLogger API found

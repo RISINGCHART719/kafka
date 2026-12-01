@@ -1,0 +1,128 @@
+Perform a minimal correction of the supplied Java test class.
+
+Make ONLY the following changes:
+
+1. Add these three required imports:
+   import java.nio.file.Files;
+   import java.util.List;
+   import java.util.ArrayList;
+
+2. Remove the unused import:
+   import java.nio.file.Paths;
+
+3. Rename LLMAttempt06Test to LLMAttempt07Test.
+
+Preserve all other necessary imports.
+Preserve the entire test method body unchanged.
+
+Before returning the result, check that all three
+required imports are present.
+
+Do not modify the filesystem scenario, assertions,
+logging-event capture, logger configuration,
+or resource cleanup.
+
+Return the complete corrected Java class in one
+Java code block, with no additional explanation.
+
+=== Previous generated Java class ===
+package org.apache.kafka.common.utils;
+
+import org.apache.log4j.Logger;
+import org.apache.log4j.Level;
+import org.apache.log4j.AppenderSkeleton;
+import org.apache.log4j.spi.LoggingEvent;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.io.IOException;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Assertions;
+
+public class LLMAttempt06Test {
+
+    private static final Logger log = Logger.getLogger(Utils.class);
+
+    @Test
+    public void testAtomicMoveWithFallbackLogsWarning() throws IOException {
+        Path tempDir = Files.createTempDirectory("test");
+        Path source = tempDir.resolve("source.txt");
+        Path target = tempDir.resolve("target.txt");
+
+        // Create a mock appender to capture logging events
+        List<LoggingEvent> events = new ArrayList<>();
+        AppenderSkeleton mockAppender = new AppenderSkeleton() {
+            @Override
+            protected void append(LoggingEvent event) {
+                events.add(event);
+            }
+
+            @Override
+            public void close() {}
+
+            @Override
+            public boolean requiresLayout() {
+                return false;
+            }
+        };
+
+        // Save and restore the original logger level
+        Level originalLevel = log.getLevel();
+        log.setLevel(Level.WARN);
+        log.addAppender(mockAppender);
+
+        try {
+            // Simulate a failure in atomic move
+            // Files.createFile(source);
+            // Files.createFile(target);
+
+            // Call the method under test
+            Assertions.assertThrows(IOException.class, () -> Utils.atomicMoveWithFallback(source, target));
+
+            // Verify that a WARN level logging event was emitted
+            Assertions.assertTrue(events.stream()
+                    .anyMatch(event -> event.getLevel() == Level.WARN && event.getMessage().toString().contains("Failed atomic move of")));
+        } finally {
+            // Remove the mock appender and restore logging configuration
+            log.removeAppender(mockAppender);
+            log.setLevel(originalLevel);
+
+            // Clean up test-owned files and directories
+            Files.deleteIfExists(source);
+            Files.deleteIfExists(target);
+            Files.deleteIfExists(tempDir);
+        }
+    }
+}
+
+=== Actual compiler diagnostics ===
+/Users/yuchen/kafka-llm-part-b-13917/clients/src/test/java/org/apache/kafka/common/utils/LLMAttempt06Test.java:19: error: cannot find symbol
+        Path tempDir = Files.createTempDirectory("test");
+                       ^
+  symbol:   variable Files
+  location: class LLMAttempt06Test
+/Users/yuchen/kafka-llm-part-b-13917/clients/src/test/java/org/apache/kafka/common/utils/LLMAttempt06Test.java:24: error: cannot find symbol
+        List<LoggingEvent> events = new ArrayList<>();
+        ^
+  symbol:   class List
+  location: class LLMAttempt06Test
+/Users/yuchen/kafka-llm-part-b-13917/clients/src/test/java/org/apache/kafka/common/utils/LLMAttempt06Test.java:24: error: cannot find symbol
+        List<LoggingEvent> events = new ArrayList<>();
+                                        ^
+  symbol:   class ArrayList
+  location: class LLMAttempt06Test
+/Users/yuchen/kafka-llm-part-b-13917/clients/src/test/java/org/apache/kafka/common/utils/LLMAttempt06Test.java:62: error: cannot find symbol
+            Files.deleteIfExists(source);
+            ^
+  symbol:   variable Files
+  location: class LLMAttempt06Test
+/Users/yuchen/kafka-llm-part-b-13917/clients/src/test/java/org/apache/kafka/common/utils/LLMAttempt06Test.java:63: error: cannot find symbol
+            Files.deleteIfExists(target);
+            ^
+  symbol:   variable Files
+  location: class LLMAttempt06Test
+/Users/yuchen/kafka-llm-part-b-13917/clients/src/test/java/org/apache/kafka/common/utils/LLMAttempt06Test.java:64: error: cannot find symbol
+            Files.deleteIfExists(tempDir);
+            ^
+  symbol:   variable Files
+  location: class LLMAttempt06Test
+6 errors

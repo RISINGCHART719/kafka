@@ -1,0 +1,341 @@
+You are generating Java regression tests for an existing
+Apache Kafka 3.0-based repository.
+
+Selected change: PR #13917.
+The production change has already been successfully integrated.
+
+Generate exactly three new regression test methods for
+org.apache.kafka.common.utils.UtilsTest.
+
+Testing objectives:
+1. Verify successful atomic file movement.
+2. Verify that an atomic move failure produces a WARN log.
+3. Verify meaningful fallback or exception-handling behavior.
+
+Requirements:
+- Use Java 11 and JUnit Jupiter 5.8.2.
+- Follow the supplied existing test conventions.
+- Use only compatible testing and logging dependencies.
+- Do not modify production code or build dependencies.
+- Do not assume static mocking is available.
+- Avoid platform-dependent or nondeterministic tests.
+- Clean up temporary files and logging resources.
+- Test observable behavior rather than merely executing code.
+- At least one test should distinguish the integrated
+  WARN logging behavior from the original implementation.
+
+Return:
+- Any required additional imports.
+- Exactly three complete Java test methods.
+- Any necessary supporting helper code.
+- A brief explanation of each test's expected behavior.
+
+Use the following repository context.
+
+=== integrated-change.diff ===
+diff --git a/clients/src/main/java/org/apache/kafka/common/utils/Utils.java b/clients/src/main/java/org/apache/kafka/common/utils/Utils.java
+index b427880d6f..1976f4a13f 100755
+--- a/clients/src/main/java/org/apache/kafka/common/utils/Utils.java
++++ b/clients/src/main/java/org/apache/kafka/common/utils/Utils.java
+@@ -929,9 +929,9 @@ public final class Utils {
+             Files.move(source, target, StandardCopyOption.ATOMIC_MOVE);
+         } catch (IOException outer) {
+             try {
++                log.warn("Failed atomic move of {} to {} retrying with a non-atomic move", source, target, outer);
+                 Files.move(source, target, StandardCopyOption.REPLACE_EXISTING);
+-                log.debug("Non-atomic move of {} to {} succeeded after atomic move failed due to {}", source, target,
+-                        outer.getMessage());
++                log.debug("Non-atomic move of {} to {} succeeded after atomic move failed", source, target);
+             } catch (IOException inner) {
+                 inner.addSuppressed(outer);
+                 throw inner;
+
+=== target-method.java ===
+            return cl;
+    }
+
+    /**
+     * Attempts to move source to target atomically and falls back to a non-atomic move if it fails.
+     * This function also flushes the parent directory to guarantee crash consistency.
+     *
+     * @throws IOException if both atomic and non-atomic moves fail
+     */
+    public static void atomicMoveWithFallback(Path source, Path target) throws IOException {
+        atomicMoveWithFallback(source, target, true);
+    }
+
+    /**
+     * Attempts to move source to target atomically and falls back to a non-atomic move if it fails.
+     * This function allows callers to decide whether to flush the parent directory. This is needed
+     * when a sequence of atomicMoveWithFallback is called for the same directory and we don't want
+     * to repeatedly flush the same parent directory.
+     *
+     * @throws IOException if both atomic and non-atomic moves fail
+     */
+    public static void atomicMoveWithFallback(Path source, Path target, boolean needFlushParentDir) throws IOException {
+        try {
+            Files.move(source, target, StandardCopyOption.ATOMIC_MOVE);
+        } catch (IOException outer) {
+            try {
+                log.warn("Failed atomic move of {} to {} retrying with a non-atomic move", source, target, outer);
+                Files.move(source, target, StandardCopyOption.REPLACE_EXISTING);
+                log.debug("Non-atomic move of {} to {} succeeded after atomic move failed", source, target);
+            } catch (IOException inner) {
+                inner.addSuppressed(outer);
+                throw inner;
+            }
+        } finally {
+            if (needFlushParentDir) {
+                flushDir(target.toAbsolutePath().normalize().getParent());
+            }
+        }
+    }
+
+    /**
+     * Flushes dirty directories to guarantee crash consistency.
+     *
+     * Note: We don't fsync directories on Windows OS because otherwise it'll throw AccessDeniedException (KAFKA-13391)
+     *
+     * @throws IOException if flushing the directory fails.
+     */
+    public static void flushDir(Path path) throws IOException {
+        if (path != null && !OperatingSystem.IS_WINDOWS) {
+            try (FileChannel dir = FileChannel.open(path, StandardOpenOption.READ)) {
+                dir.force(true);
+            }
+        }
+    }
+
+    /**
+     * Closes all the provided closeables.
+     * @throws IOException if any of the close methods throws an IOException.
+     *         The first IOException is thrown with subsequent exceptions
+     *         added as suppressed exceptions.
+
+=== test-imports-and-style.java ===
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.common.utils;
+
+import org.apache.kafka.common.config.ConfigException;
+import org.apache.kafka.test.TestUtils;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.function.Executable;
+import org.mockito.stubbing.OngoingStubbing;
+
+import java.io.Closeable;
+import java.io.DataOutputStream;
+import java.io.EOFException;
+import java.io.File;
+import java.io.IOException;
+import java.nio.BufferUnderflowException;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.StandardOpenOption;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeFormatterBuilder;
+import java.time.temporal.ChronoField;
+import java.time.temporal.ChronoUnit;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.Properties;
+import java.util.Random;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
+import java.util.stream.Stream;
+
+import static java.util.Arrays.asList;
+import static java.util.Collections.emptySet;
+import static org.apache.kafka.common.utils.Utils.diff;
+import static org.apache.kafka.common.utils.Utils.formatAddress;
+import static org.apache.kafka.common.utils.Utils.formatBytes;
+import static org.apache.kafka.common.utils.Utils.getHost;
+import static org.apache.kafka.common.utils.Utils.getPort;
+import static org.apache.kafka.common.utils.Utils.intersection;
+import static org.apache.kafka.common.utils.Utils.mkSet;
+import static org.apache.kafka.common.utils.Utils.murmur2;
+import static org.apache.kafka.common.utils.Utils.union;
+import static org.apache.kafka.common.utils.Utils.validHostPattern;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+import java.text.ParseException;
+import java.text.SimpleDateFormat;
+import java.util.Date;
+
+public class UtilsTest {
+
+    @Test
+    public void testMurmur2() {
+        Map<byte[], Integer> cases = new java.util.HashMap<>();
+        cases.put("21".getBytes(), -973932308);
+        cases.put("foobar".getBytes(), -790332482);
+        cases.put("a-little-bit-long-string".getBytes(), -985981536);
+        cases.put("a-little-bit-longer-string".getBytes(), -1486304829);
+        cases.put("lkjh234lh9fiuh90y23oiuhsafujhadof229phr9h19h89h8".getBytes(), -58897971);
+        cases.put(new byte[] {'a', 'b', 'c'}, 479470107);
+
+        for (Map.Entry<byte[], Integer> c : cases.entrySet()) {
+            assertEquals(c.getValue().intValue(), murmur2(c.getKey()));
+        }
+    }
+
+    @Test
+    public void testGetHost() {
+        assertEquals("127.0.0.1", getHost("127.0.0.1:8000"));
+        assertEquals("mydomain.com", getHost("PLAINTEXT://mydomain.com:8080"));
+        assertEquals("MyDomain.com", getHost("PLAINTEXT://MyDomain.com:8080"));
+        assertEquals("My_Domain.com", getHost("PLAINTEXT://My_Domain.com:8080"));
+        assertEquals("::1", getHost("[::1]:1234"));
+        assertEquals("2001:db8:85a3:8d3:1319:8a2e:370:7348", getHost("PLAINTEXT://[2001:db8:85a3:8d3:1319:8a2e:370:7348]:5678"));
+        assertEquals("2001:DB8:85A3:8D3:1319:8A2E:370:7348", getHost("PLAINTEXT://[2001:DB8:85A3:8D3:1319:8A2E:370:7348]:5678"));
+        assertEquals("fe80::b1da:69ca:57f7:63d8%3", getHost("PLAINTEXT://[fe80::b1da:69ca:57f7:63d8%3]:5678"));
+    }
+
+    @Test
+    public void testHostPattern() {
+        assertTrue(validHostPattern("127.0.0.1"));
+        assertTrue(validHostPattern("mydomain.com"));
+        assertTrue(validHostPattern("MyDomain.com"));
+        assertTrue(validHostPattern("My_Domain.com"));
+        assertTrue(validHostPattern("::1"));
+        assertTrue(validHostPattern("2001:db8:85a3:8d3:1319:8a2e:370"));
+    }
+
+    @Test
+
+=== existing-test-examples.java ===
+=== Existing file operation test ===
+    @Test
+    public void testFileAsStringSimpleFile() throws IOException {
+        File tempFile = TestUtils.tempFile();
+        try {
+            String testContent = "Test Content";
+            Files.write(tempFile.toPath(), testContent.getBytes());
+            assertEquals(testContent, Utils.readFileAsString(tempFile.getPath()));
+        } finally {
+            Files.deleteIfExists(tempFile.toPath());
+        }
+    }
+
+
+=== Existing exception handling test ===
+    @Test
+    public void testCloseAll() {
+        TestCloseable[] closeablesWithoutException = TestCloseable.createCloseables(false, false, false);
+        try {
+            Utils.closeAll(closeablesWithoutException);
+            TestCloseable.checkClosed(closeablesWithoutException);
+        } catch (IOException e) {
+            fail("Unexpected exception: " + e);
+        }
+
+        TestCloseable[] closeablesWithException = TestCloseable.createCloseables(true, true, true);
+        try {
+            Utils.closeAll(closeablesWithException);
+            fail("Expected exception not thrown");
+        } catch (IOException e) {
+            TestCloseable.checkClosed(closeablesWithException);
+            TestCloseable.checkException(e, closeablesWithException);
+        }
+
+        TestCloseable[] singleExceptionCloseables = TestCloseable.createCloseables(false, true, false);
+        try {
+            Utils.closeAll(singleExceptionCloseables);
+            fail("Expected exception not thrown");
+        } catch (IOException e) {
+            TestCloseable.checkClosed(singleExceptionCloseables);
+            TestCloseable.checkException(e, singleExceptionCloseables[1]);
+        }
+
+        TestCloseable[] mixedCloseables = TestCloseable.createCloseables(false, true, false, true, true);
+        try {
+            Utils.closeAll(mixedCloseables);
+            fail("Expected exception not thrown");
+        } catch (IOException e) {
+            TestCloseable.checkClosed(mixedCloseables);
+            TestCloseable.checkException(e, mixedCloseables[1], mixedCloseables[3], mixedCloseables[4]);
+        }
+    }
+
+=== testing-dependencies.txt ===
+80:  log4j: "1.2.17",
+87:  junit: "5.8.2",
+107:  mockito: "4.4.0",
+116:  slf4j: "1.7.32",
+159:  junitJupiter: "org.junit.jupiter:junit-jupiter:$versions.junit",
+160:  junitJupiterApi: "org.junit.jupiter:junit-jupiter-api:$versions.junit",
+161:  junitVintageEngine: "org.junit.vintage:junit-vintage-engine:$versions.junit",
+179:  log4j: "log4j:log4j:$versions.log4j",
+183:  mockitoCore: "org.mockito:mockito-core:$versions.mockito",
+184:  mockitoInline: "org.mockito:mockito-inline:$versions.mockito",
+185:  mockitoJunitJupiter: "org.mockito:mockito-junit-jupiter:$versions.mockito",
+188:  powermockJunit4: "org.powermock:powermock-module-junit4:$versions.powermock",
+197:  slf4jApi: "org.slf4j:slf4j-api:$versions.slf4j",
+198:  slf4jlog4j: "org.slf4j:slf4j-log4j12:$versions.slf4j",
+
+=== coverage-gaps.txt ===
+PR #13917 - Pre-LLM Coverage
+
+Test scope: Existing UtilsTest class (46 tests).
+Integrated commit: d9457524f1
+
+Class-level coverage:
+Utils instruction coverage: 56%
+Utils branch coverage: 61%
+
+Method-level coverage:
+atomicMoveWithFallback(Path, Path, boolean)
+Instruction coverage: 0%
+Branch coverage: 0%
+Missed lines: 12 of 12
+
+Uncovered behavior:
+- Line 929: Successful atomic file move.
+- Line 932: WARN logging after atomic move failure.
+- Lines 933-934: Non-atomic fallback and DEBUG logging.
+- Lines 935-937: Exception propagation and suppressed exception.
+- Lines 940-941: Conditional parent directory flushing.
+
+Primary testing objective:
+Verify that an atomic move failure produces a WARN log
+before the non-atomic fallback attempt.
+
+Secondary testing objective:
+Improve coverage of meaningful file-move and exception
+handling behavior.

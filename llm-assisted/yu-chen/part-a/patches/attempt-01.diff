@@ -1,0 +1,62 @@
+diff --git a/connect/runtime/src/test/java/org/apache/kafka/connect/runtime/isolation/SynchronizationTest.java b/connect/runtime/src/test/java/org/apache/kafka/connect/runtime/isolation/SynchronizationTest.java
+index d23ada5531..c626a1f4d4 100644
+--- a/connect/runtime/src/test/java/org/apache/kafka/connect/runtime/isolation/SynchronizationTest.java
++++ b/connect/runtime/src/test/java/org/apache/kafka/connect/runtime/isolation/SynchronizationTest.java
+@@ -84,7 +84,7 @@ public class SynchronizationTest {
+             protected DelegatingClassLoader newDelegatingClassLoader(List<String> paths) {
+                 return AccessController.doPrivileged(
+                     (PrivilegedAction<DelegatingClassLoader>) () ->
+-                        new SynchronizedDelegatingClassLoader(paths)
++                        new SynchronizedDelegatingClassLoader(paths, dclBreakpoint)
+                 );
+             }
+         };
+@@ -96,7 +96,6 @@ public class SynchronizationTest {
+             new LinkedBlockingDeque<>(),
+             threadFactoryWithNamedThreads(threadPrefix)
+         );
+-
+     }
+ 
+     @After
+@@ -172,8 +171,11 @@ public class SynchronizationTest {
+             ClassLoader.registerAsParallelCapable();
+         }
+ 
+-        public SynchronizedDelegatingClassLoader(List<String> pluginPaths) {
++        private final Breakpoint<String> dclBreakpoint;
++
++        public SynchronizedDelegatingClassLoader(List<String> pluginPaths, Breakpoint<String> dclBreakpoint) {
+             super(pluginPaths);
++            this.dclBreakpoint = dclBreakpoint;
+         }
+ 
+         @Override
+@@ -184,13 +186,12 @@ public class SynchronizationTest {
+         ) {
+             return AccessController.doPrivileged(
+                 (PrivilegedAction<PluginClassLoader>) () ->
+-                    new SynchronizedPluginClassLoader(pluginLocation, urls, parent)
++                    new SynchronizedPluginClassLoader(pluginLocation, urls, parent, pclBreakpoint)
+             );
+         }
+ 
+         @Override
+         public PluginClassLoader pluginClassLoader(String name) {
+-            dclBreakpoint.await(name);
+             dclBreakpoint.await(name);
+             return super.pluginClassLoader(name);
+         }
+@@ -201,9 +202,11 @@ public class SynchronizationTest {
+             ClassLoader.registerAsParallelCapable();
+         }
+ 
++        private final Breakpoint<String> pclBreakpoint;
+ 
+-        public SynchronizedPluginClassLoader(URL pluginLocation, URL[] urls, ClassLoader parent) {
++        public SynchronizedPluginClassLoader(URL pluginLocation, URL[] urls, ClassLoader parent, Breakpoint<String> pclBreakpoint) {
+             super(pluginLocation, urls, parent);
++            this.pclBreakpoint = pclBreakpoint;
+         }
+ 
+         @Override

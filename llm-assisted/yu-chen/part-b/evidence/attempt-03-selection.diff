@@ -1,0 +1,114 @@
+--- /Users/yuchen/kafka-llm-part-b-13917/llm-assisted/yu-chen/part-b/tests/attempt-03-generated.java	2026-12-01 03:19:27
++++ /Users/yuchen/kafka-llm-part-b-13917/llm-assisted/yu-chen/part-b/tests/attempt-03-selected.java	2026-12-01 04:29:43
+@@ -1,77 +1,49 @@
+-import org.apache.kafka.common.utils.Utils;
+-import org.junit.jupiter.api.AfterEach;
+-import org.junit.jupiter.api.BeforeEach;
++/*
++ * Licensed to the Apache Software Foundation (ASF) under one or more
++ * contributor license agreements. See the NOTICE file distributed with
++ * this work for additional information regarding copyright ownership.
++ * The ASF licenses this file to You under the Apache License, Version 2.0
++ * (the "License"); you may not use this file except in compliance with
++ * the License. You may obtain a copy of the License at
++ *
++ *    http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++package org.apache.kafka.common.utils;
++
+ import org.junit.jupiter.api.Test;
+-import org.slf4j.Logger;
+-import org.slf4j.LoggerFactory;
+-import org.slf4j.MDC;
+ 
+ import java.io.IOException;
+ import java.nio.file.Files;
+ import java.nio.file.Path;
+-import java.nio.file.Paths;
+-import java.util.concurrent.atomic.AtomicBoolean;
+ 
+-import static org.junit.jupiter.api.Assertions.*;
+-import static org.mockito.Mockito.*;
++import static org.junit.jupiter.api.Assertions.assertEquals;
++import static org.junit.jupiter.api.Assertions.assertFalse;
++import static org.junit.jupiter.api.Assertions.assertTrue;
+ 
+-public class UtilsTest {
++public class LLMAttempt03SelectedTest {
+ 
+-    private static final Logger log = LoggerFactory.getLogger(UtilsTest.class);
+-    private Path tempDir;
+-    private Path sourceFile;
+-    private Path targetFile;
+-    private AtomicBoolean logWarnCalled;
+-
+-    @BeforeEach
+-    public void setUp() throws IOException {
+-        tempDir = Files.createTempDirectory("utils-test");
+-        sourceFile = tempDir.resolve("source.txt");
+-        targetFile = tempDir.resolve("target.txt");
+-        Files.write(sourceFile, "Test Content".getBytes());
+-        logWarnCalled = new AtomicBoolean(false);
+-        MDC.put("test-id", "12345");
+-    }
+-
+-    @AfterEach
+-    public void tearDown() throws IOException {
+-        Files.deleteIfExists(sourceFile);
+-        Files.deleteIfExists(targetFile);
+-        Files.deleteIfExists(tempDir);
+-        MDC.clear();
+-    }
+-
+     @Test
+     public void testSuccessfulFileMovement() throws IOException {
+-        Utils.atomicMoveWithFallback(sourceFile, targetFile);
+-        assertTrue(Files.exists(targetFile));
+-        assertFalse(Files.exists(sourceFile));
+-        assertEquals("Test Content", new String(Files.readAllBytes(targetFile)));
+-    }
++        Path tempDir = Files.createTempDirectory("utils-test");
++        Path sourceFile = tempDir.resolve("source.txt");
++        Path targetFile = tempDir.resolve("target.txt");
+ 
+-    @Test
+-    public void testWarnLoggingAfterAtomicMoveFailure() throws IOException {
+-        try (MockedStatic<Files> mockedFiles = mockStatic(Files.class)) {
+-            mockedFiles.when(() -> Files.move(any(Path.class), any(Path.class), any(StandardCopyOption[].class)))
+-                    .thenThrow(new IOException("Atomic move failed"));
+-
++        try {
++            Files.write(sourceFile, "Test Content".getBytes());
+             Utils.atomicMoveWithFallback(sourceFile, targetFile);
+-
+-            assertTrue(logWarnCalled.get());
++            assertTrue(Files.exists(targetFile));
++            assertFalse(Files.exists(sourceFile));
++            assertEquals("Test Content", new String(Files.readAllBytes(targetFile)));
++        } finally {
++            Files.deleteIfExists(sourceFile);
++            Files.deleteIfExists(targetFile);
++            Files.deleteIfExists(tempDir);
+         }
+     }
+-
+-    @Test
+-    public void testExceptionPropagationAndSuppressedExceptions() throws IOException {
+-        try (MockedStatic<Files> mockedFiles = mockStatic(Files.class)) {
+-            mockedFiles.when(() -> Files.move(any(Path.class), any(Path.class), any(StandardCopyOption[].class)))
+-                    .thenThrow(new IOException("Atomic move failed"))
+-                    .thenThrow(new IOException("Non-atomic move failed"));
+-
+-            IOException exception = assertThrows(IOException.class, () -> Utils.atomicMoveWithFallback(sourceFile, targetFile));
+-
+-            assertTrue(exception.getMessage().contains("Non-atomic move failed"));
+-            assertTrue(exception.getSuppressed()[0].getMessage().contains("Atomic move failed"));
+-        }
+-    }
+ }

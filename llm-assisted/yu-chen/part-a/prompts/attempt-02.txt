@@ -1,0 +1,380 @@
+You are adapting a patch between two diverged forks of Apache Kafka.
+Selected patch: Apache Kafka PR #14177.
+Target: linkedin/kafka 3.0-li, maintained in RISINGCHART719/kafka.
+Target revision: b66a8c827d6b8441a89ebf78eac38666bf0551cc.
+
+SOURCE (apache/kafka) -- the change to be ported:
+commit 28858f3a3e2e6a8499944344b270bf33ca116503
+Author:     Greg Harris <greg.harris@aiven.io>
+AuthorDate: Tue Aug 15 14:24:48 2023 -0700
+Commit:     GitHub <noreply@github.com>
+CommitDate: Tue Aug 15 14:24:48 2023 -0700
+
+    MINOR: Fix SynchronizationTest classloaders sometimes not being parallel capable (#14177)
+    
+    Reviewers: Chris Egerton <chrise@aiven.io>
+
+diff --git a/connect/runtime/src/test/java/org/apache/kafka/connect/runtime/isolation/SynchronizationTest.java b/connect/runtime/src/test/java/org/apache/kafka/connect/runtime/isolation/SynchronizationTest.java
+index 16b4d3a0e9..e8ba9153bc 100644
+--- a/connect/runtime/src/test/java/org/apache/kafka/connect/runtime/isolation/SynchronizationTest.java
++++ b/connect/runtime/src/test/java/org/apache/kafka/connect/runtime/isolation/SynchronizationTest.java
+@@ -162,7 +162,7 @@ public class SynchronizationTest {
+         public DelegatingClassLoader newDelegatingClassLoader(ClassLoader parent) {
+             return AccessController.doPrivileged(
+                     (PrivilegedAction<DelegatingClassLoader>) () ->
+-                            new SynchronizedDelegatingClassLoader(parent)
++                            new SynchronizedDelegatingClassLoader(parent, dclBreakpoint)
+             );
+         }
+ 
+@@ -174,18 +174,21 @@ public class SynchronizationTest {
+         ) {
+             return AccessController.doPrivileged(
+                     (PrivilegedAction<PluginClassLoader>) () ->
+-                            new SynchronizedPluginClassLoader(pluginLocation, urls, parent)
++                            new SynchronizedPluginClassLoader(pluginLocation, urls, parent, pclBreakpoint)
+             );
+         }
+     }
+ 
+-    private class SynchronizedDelegatingClassLoader extends DelegatingClassLoader {
+-        {
++    private static class SynchronizedDelegatingClassLoader extends DelegatingClassLoader {
++        static {
+             ClassLoader.registerAsParallelCapable();
+         }
+ 
+-        public SynchronizedDelegatingClassLoader(ClassLoader parent) {
++        private final Breakpoint<String> dclBreakpoint;
++
++        public SynchronizedDelegatingClassLoader(ClassLoader parent, Breakpoint<String> dclBreakpoint) {
+             super(parent);
++            this.dclBreakpoint = dclBreakpoint;
+         }
+ 
+         @Override
+@@ -196,14 +199,19 @@ public class SynchronizationTest {
+         }
+     }
+ 
+-    private class SynchronizedPluginClassLoader extends PluginClassLoader {
+-        {
++    private static class SynchronizedPluginClassLoader extends PluginClassLoader {
++        static {
+             ClassLoader.registerAsParallelCapable();
+         }
+ 
++        private final Breakpoint<String> pclBreakpoint;
++
+ 
+-        public SynchronizedPluginClassLoader(URL pluginLocation, URL[] urls, ClassLoader parent) {
++        public SynchronizedPluginClassLoader(
++                URL pluginLocation, URL[] urls, ClassLoader parent, Breakpoint<String> pclBreakpoint
++        ) {
+             super(pluginLocation, urls, parent);
++            this.pclBreakpoint = pclBreakpoint;
+         }
+ 
+         @Override
+
+TARGET (linkedin/kafka 3.0-li) -- the code as it exists today:
+
+The following are noncontiguous, verbatim source excerpts, not a complete compilable Java file.
+
+// Target SynchronizationTest.java: lines 58-100
+public class SynchronizationTest {
+
+    public static final Logger log = LoggerFactory.getLogger(SynchronizationTest.class);
+
+    @Rule
+    public final TestName testName = new TestName();
+
+    private String threadPrefix;
+    private Plugins plugins;
+    private ThreadPoolExecutor exec;
+    private Breakpoint<String> dclBreakpoint;
+    private Breakpoint<String> pclBreakpoint;
+
+    @Before
+    public void setup() {
+        TestPlugins.assertAvailable();
+        Map<String, String> pluginProps = Collections.singletonMap(
+            WorkerConfig.PLUGIN_PATH_CONFIG,
+            String.join(",", TestPlugins.pluginPath())
+        );
+        threadPrefix = SynchronizationTest.class.getSimpleName()
+            + "." + testName.getMethodName() + "-";
+        dclBreakpoint = new Breakpoint<>();
+        pclBreakpoint = new Breakpoint<>();
+        plugins = new Plugins(pluginProps) {
+            @Override
+            protected DelegatingClassLoader newDelegatingClassLoader(List<String> paths) {
+                return AccessController.doPrivileged(
+                    (PrivilegedAction<DelegatingClassLoader>) () ->
+                        new SynchronizedDelegatingClassLoader(paths)
+                );
+            }
+        };
+        exec = new ThreadPoolExecutor(
+            2,
+            2,
+            1000L,
+            TimeUnit.MILLISECONDS,
+            new LinkedBlockingDeque<>(),
+            threadFactoryWithNamedThreads(threadPrefix)
+        );
+
+    }
+
+// Breakpoint type and relevant method signature: lines 110 and 134
+    private static class Breakpoint<T> {
+        public void await(T obj) {
+
+// Target synchronized class loaders: lines 170-214
+    private class SynchronizedDelegatingClassLoader extends DelegatingClassLoader {
+        {
+            ClassLoader.registerAsParallelCapable();
+        }
+
+        public SynchronizedDelegatingClassLoader(List<String> pluginPaths) {
+            super(pluginPaths);
+        }
+
+        @Override
+        protected PluginClassLoader newPluginClassLoader(
+            URL pluginLocation,
+            URL[] urls,
+            ClassLoader parent
+        ) {
+            return AccessController.doPrivileged(
+                (PrivilegedAction<PluginClassLoader>) () ->
+                    new SynchronizedPluginClassLoader(pluginLocation, urls, parent)
+            );
+        }
+
+        @Override
+        public PluginClassLoader pluginClassLoader(String name) {
+            dclBreakpoint.await(name);
+            dclBreakpoint.await(name);
+            return super.pluginClassLoader(name);
+        }
+    }
+
+    private class SynchronizedPluginClassLoader extends PluginClassLoader {
+        {
+            ClassLoader.registerAsParallelCapable();
+        }
+
+
+        public SynchronizedPluginClassLoader(URL pluginLocation, URL[] urls, ClassLoader parent) {
+            super(pluginLocation, urls, parent);
+        }
+
+        @Override
+        protected Object getClassLoadingLock(String className) {
+            pclBreakpoint.await(className);
+            return super.getClassLoadingLock(className);
+        }
+    }
+
+Relevant target API signatures and registration behavior:
+
+The following are selected declarations and implementation fragments, not complete production classes.
+
+=== Plugins.java: lines 56-66 ===
+    public Plugins(Map<String, String> props) {
+        List<String> pluginLocations = WorkerConfig.pluginLocations(props);
+        delegatingLoader = newDelegatingClassLoader(pluginLocations);
+        delegatingLoader.initLoaders();
+    }
+
+    protected DelegatingClassLoader newDelegatingClassLoader(final List<String> paths) {
+        return AccessController.doPrivileged(
+                (PrivilegedAction<DelegatingClassLoader>) () -> new DelegatingClassLoader(paths)
+        );
+    }
+
+=== DelegatingClassLoader.java: class declaration, static registration and constructor signatures ===
+public class DelegatingClassLoader extends URLClassLoader {
+    static {
+        ClassLoader.registerAsParallelCapable();
+    }
+    public DelegatingClassLoader(List<String> pluginPaths, ClassLoader parent) {
+    public DelegatingClassLoader(List<String> pluginPaths) {
+    public PluginClassLoader pluginClassLoader(String name) {
+    protected PluginClassLoader newPluginClassLoader(
+            final URL pluginLocation,
+            final URL[] urls,
+            final ClassLoader parent
+    ) {
+
+=== PluginClassLoader.java: class declaration, static registration and constructor signatures ===
+public class PluginClassLoader extends URLClassLoader {
+    static {
+        ClassLoader.registerAsParallelCapable();
+    }
+    public PluginClassLoader(URL pluginLocation, URL[] urls, ClassLoader parent) {
+    public PluginClassLoader(URL pluginLocation, URL[] urls) {
+
+=== ClassLoaderFactory availability in target isolation package ===
+No matching file found.
+
+The source and target variants have diverged in this area as follows:
+
+The source uses ClassLoaderFactory and a delegating class loader constructor accepting a ClassLoader parent.
+
+The target creates class loaders through overridden methods in Plugins and DelegatingClassLoader and uses a delegating class loader constructor accepting List<String> pluginPaths.
+
+No ClassLoaderFactory file was found in the target isolation package.
+
+Both target production class loaders already register as parallel capable through static initializers, while the
+synchronized test helpers use instance initializers.
+
+Produce the edited target code so that it carries the same behavioral change as the source patch. Preserve the target's existing names, types, design, and style.
+
+Limit changes to SynchronizationTest.java. Preserve existing test behavior and synchronization logic. Avoid unrelated changes and unsupported APIs.
+
+Provide the edited code sections with clear instructions identifying which original sections they replace.
+Briefly explain the adaptation.
+
+If the change cannot be applied safely from the information provided, say so and explain what additional information you would need.
+
+
+=== PREVIOUS MODEL RESPONSE ===
+
+To adapt the patch from the Apache Kafka source to the target `linkedin/kafka 3.0-li`, we need to make the following changes to `SynchronizationTest.java`:
+
+1. **Modify the `SynchronizedDelegatingClassLoader` and `SynchronizedPluginClassLoader` constructors to accept `Breakpoint` parameters.**
+2. **Update the `newDelegatingClassLoader` method in `Plugins` to pass the `Breakpoint` parameters to the `SynchronizedDelegatingClassLoader` constructor.**
+
+Here is the edited `SynchronizationTest.java`:
+
+```java
+// Target SynchronizationTest.java: lines 58-100
+public class SynchronizationTest {
+
+    public static final Logger log = LoggerFactory.getLogger(SynchronizationTest.class);
+
+    @Rule
+    public final TestName testName = new TestName();
+
+    private String threadPrefix;
+    private Plugins plugins;
+    private ThreadPoolExecutor exec;
+    private Breakpoint<String> dclBreakpoint;
+    private Breakpoint<String> pclBreakpoint;
+
+    @Before
+    public void setup() {
+        TestPlugins.assertAvailable();
+        Map<String, String> pluginProps = Collections.singletonMap(
+            WorkerConfig.PLUGIN_PATH_CONFIG,
+            String.join(",", TestPlugins.pluginPath())
+        );
+        threadPrefix = SynchronizationTest.class.getSimpleName()
+            + "." + testName.getMethodName() + "-";
+        dclBreakpoint = new Breakpoint<>();
+        pclBreakpoint = new Breakpoint<>();
+        plugins = new Plugins(pluginProps) {
+            @Override
+            protected DelegatingClassLoader newDelegatingClassLoader(List<String> paths) {
+                return AccessController.doPrivileged(
+                    (PrivilegedAction<DelegatingClassLoader>) () ->
+                        new SynchronizedDelegatingClassLoader(paths, dclBreakpoint)
+                );
+            }
+        };
+        exec = new ThreadPoolExecutor(
+            2,
+            2,
+            1000L,
+            TimeUnit.MILLISECONDS,
+            new LinkedBlockingDeque<>(),
+            threadFactoryWithNamedThreads(threadPrefix)
+        );
+    }
+
+    // Target synchronized class loaders: lines 170-214
+    private class SynchronizedDelegatingClassLoader extends DelegatingClassLoader {
+        {
+            ClassLoader.registerAsParallelCapable();
+        }
+
+        private final Breakpoint<String> dclBreakpoint;
+
+        public SynchronizedDelegatingClassLoader(List<String> pluginPaths, Breakpoint<String> dclBreakpoint) {
+            super(pluginPaths);
+            this.dclBreakpoint = dclBreakpoint;
+        }
+
+        @Override
+        protected PluginClassLoader newPluginClassLoader(
+            URL pluginLocation,
+            URL[] urls,
+            ClassLoader parent
+        ) {
+            return AccessController.doPrivileged(
+                (PrivilegedAction<PluginClassLoader>) () ->
+                    new SynchronizedPluginClassLoader(pluginLocation, urls, parent, pclBreakpoint)
+            );
+        }
+
+        @Override
+        public PluginClassLoader pluginClassLoader(String name) {
+            dclBreakpoint.await(name);
+            return super.pluginClassLoader(name);
+        }
+    }
+
+    private class SynchronizedPluginClassLoader extends PluginClassLoader {
+        {
+            ClassLoader.registerAsParallelCapable();
+        }
+
+        private final Breakpoint<String> pclBreakpoint;
+
+        public SynchronizedPluginClassLoader(URL pluginLocation, URL[] urls, ClassLoader parent, Breakpoint<String> pclBreakpoint) {
+            super(pluginLocation, urls, parent);
+            this.pclBreakpoint = pclBreakpoint;
+        }
+
+        @Override
+        protected Object getClassLoadingLock(String className) {
+            pclBreakpoint.await(className);
+            return super.getClassLoadingLock(className);
+        }
+    }
+}
+```
+
+### Explanation of the Adaptation
+
+1. **Constructor Changes:**
+   - The `SynchronizedDelegatingClassLoader` and `SynchronizedPluginClassLoader` constructors now accept a `Breakpoint` parameter.
+   - The `dclBreakpoint` and `pclBreakpoint` fields are initialized with the provided `Breakpoint` parameters.
+
+2. **Plugins Class Update:**
+   - The `newDelegatingClassLoader` method in the `Plugins` class now passes the `dclBreakpoint` to the `SynchronizedDelegatingClassLoader` constructor.
+
+These changes ensure that the synchronized test helpers in `SynchronizationTest.java` use the same `Breakpoint` parameters as the production class loaders, preserving the intended synchronization behavior.
+**DEVELOPER VALIDATION AND FEEDBACK **
+
+Your previous adaptation compiled successfully using :connect:runtime:compileTestJava.
+
+However, the existing SynchronizationTest produced the following results:
+- testSimultaneousUpwardAndDownwardDelegating: FAILED
+- testPluginClassLoaderDoesntHoldMonitorLock: PASSED
+
+The failed test reported a TimeoutException at SynchronizationTest.java:270, during the third dclBreakpoint.testAwait() call.
+
+Developer analysis identified the following problems:
+1. Both synchronized helper classes remain non-static inner classes.
+2. Parallel-capable registration remains in instance initializers. Reconsider the source patch's changes and the required timing of class-loader registration relative to instance construction.
+3. The previous adaptation removed the second dclBreakpoint.await(name) call from pluginClassLoader(). Breakpoint uses a two-party CyclicBarrier. Preserve both original await calls and the existing synchronization protocol.
+
+Revise your previous adaptation to address these findings.
+
+Preserve the target's existing constructor types, class-loader creation overrides, and architecture. Do not introduce ClassLoaderFactory or modify production code or unrelated test methods.
+
+Provide the complete replacement sections for setup() and both synchronized class-loader helper classes. Explain how the revised adaptation addresses each finding.
+
