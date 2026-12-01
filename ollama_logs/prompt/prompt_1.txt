@@ -1,0 +1,60 @@
+============================ Prompt #1:
+You are an experienced Java developer working on Apache Kafka.
+
+I am integrating Apache Kafka PR #16509 into a target repository (LinkedIn/Kafka3.0-li). The PR introduces a new configuration property called log.summary.interval.ms to control Kafka Streams processing-summary logging. A non-negative value configures the summary logging interval, while a negative value disables summary logging. The default value preserves the existing two-minute logging behavior.
+
+Git cherry-pick failed and produced conflicts in StreamsConfig.java, StreamThread.java, and config-streams.html. I will provide the conflicted files containing Git conflict markers.
+
+Please analyze the conflicts and identify the existing target code and incoming PR changes. Integrate the changes required by PR #16509, including the new configuration property in StreamsConfig.java, the configuration initialization and conditional logging behavior in StreamThread.java, and the corresponding documentation update in config-streams.html.
+
+
+============================ Ollama #1:
+To resolve the conflicts and integrate the changes from PR #16509 into your target repository, follow these steps:
+
+Identify Conflicts: Open the conflicted files (StreamsConfig.java, StreamThread.java, and config-streams.html) and locate the Git conflict markers (<<<<<<<, =======, >>>>>>>). These markers indicate the conflicting sections of code.
+
+Review Existing Code and PR Changes:
+
+StreamsConfig.java: Look for the existing configuration properties and the new log.summary.interval.ms property.
+StreamThread.java: Check how the existing logging is handled and where the new conditional logging based on the new property should be added.
+config-streams.html: Review the existing documentation and where the new property should be documented.
+Integrate Changes:
+
+StreamsConfig.java: Add the new log.summary.interval.ms property to the configuration class. Ensure it has a default value that matches the existing behavior.
+public class StreamsConfig {
+    public static final String LOG_SUMMARY_INTERVAL_MS_CONFIG = "log.summary.interval.ms";
+    public static final long DEFAULT_LOG_SUMMARY_INTERVAL_MS = 120000; // 2 minutes
+
+    // Other configurations...
+
+    public long getLogSummaryIntervalMs() {
+        return.getLong(LOG_SUMMARY_INTERVAL_MS_CONFIG, DEFAULT_LOG_SUMMARY_INTERVAL_MS);
+    }
+}
+StreamThread.java: Initialize the new property and add conditional logging based on its value.
+public class StreamThread {
+    private final long logSummaryIntervalMs;
+
+    public StreamThread(StreamsConfig config) {
+        this.logSummaryIntervalMs = config.getLogSummaryIntervalMs();
+    }
+
+    public void run() {
+        // Existing logging code...
+
+        if (logSummaryIntervalMs >= 0) {
+            // Log processing summary every logSummaryIntervalMs milliseconds
+            // ...
+        }
+    }
+}
+config-streams.html: Document the new property.
+<h3>log.summary.interval.ms</h3>
+<p>Controls the interval at which processing summaries are logged. A non-negative value configures the summary logging interval, while a negative value disables summary logging. The default value is 120000 (2 minutes).</p>
+Resolve Conflicts: Manually edit the conflicted files to integrate the changes from PR #16509. Ensure that the new code is correctly integrated and that the existing code is not altered unintentionally.
+
+Test Changes: After resolving conflicts and integrating changes, thoroughly test the modified code to ensure that the new configuration property works as expected and that the existing functionality remains intact.
+
+Commit Changes: Once testing is complete and all conflicts are resolved, commit the changes to your target repository.
+
+By following these steps, you should be able to successfully integrate the changes from PR #16509 into your target repository while resolving any conflicts that arise.

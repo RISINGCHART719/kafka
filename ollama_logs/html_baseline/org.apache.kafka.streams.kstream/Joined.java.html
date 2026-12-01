@@ -1,0 +1,207 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>Joined.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">streams</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.streams.kstream</a> &gt; <span class="el_source">Joined.java</span></div><h1>Joined.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.streams.kstream;
+
+import org.apache.kafka.common.serialization.Serde;
+
+/**
+ * The {@code Joined} class represents optional params that can be passed to
+ * {@link KStream#join(KTable, ValueJoiner, Joined) KStream#join(KTable,...)} and
+ * {@link KStream#leftJoin(KTable, ValueJoiner) KStream#leftJoin(KTable,...)} operations.
+ */
+public class Joined&lt;K, V, VO&gt; implements NamedOperation&lt;Joined&lt;K, V, VO&gt;&gt; {
+
+    protected final Serde&lt;K&gt; keySerde;
+    protected final Serde&lt;V&gt; valueSerde;
+    protected final Serde&lt;VO&gt; otherValueSerde;
+    protected final String name;
+
+    private Joined(final Serde&lt;K&gt; keySerde,
+                   final Serde&lt;V&gt; valueSerde,
+                   final Serde&lt;VO&gt; otherValueSerde,
+<span class="nc" id="L36">                   final String name) {</span>
+<span class="nc" id="L37">        this.keySerde = keySerde;</span>
+<span class="nc" id="L38">        this.valueSerde = valueSerde;</span>
+<span class="nc" id="L39">        this.otherValueSerde = otherValueSerde;</span>
+<span class="nc" id="L40">        this.name = name;</span>
+<span class="nc" id="L41">    }</span>
+
+    protected Joined(final Joined&lt;K, V, VO&gt; joined) {
+<span class="nc" id="L44">        this(joined.keySerde, joined.valueSerde, joined.otherValueSerde, joined.name);</span>
+<span class="nc" id="L45">    }</span>
+
+    /**
+     * Create an instance of {@code Joined} with key, value, and otherValue {@link Serde} instances.
+     * {@code null} values are accepted and will be replaced by the default serdes as defined in config.
+     *
+     * @param keySerde        the key serde to use. If {@code null} the default key serde from config will be used
+     * @param valueSerde      the value serde to use. If {@code null} the default value serde from config will be used
+     * @param otherValueSerde the otherValue serde to use. If {@code null} the default value serde from config will be used
+     * @param &lt;K&gt;             key type
+     * @param &lt;V&gt;             value type
+     * @param &lt;VO&gt;            other value type
+     * @return new {@code Joined} instance with the provided serdes
+     */
+    public static &lt;K, V, VO&gt; Joined&lt;K, V, VO&gt; with(final Serde&lt;K&gt; keySerde,
+                                                   final Serde&lt;V&gt; valueSerde,
+                                                   final Serde&lt;VO&gt; otherValueSerde) {
+<span class="nc" id="L62">        return new Joined&lt;&gt;(keySerde, valueSerde, otherValueSerde, null);</span>
+    }
+
+    /**
+     * Create an instance of {@code Joined} with key, value, and otherValue {@link Serde} instances.
+     * {@code null} values are accepted and will be replaced by the default serdes as defined in
+     * config.
+     *
+     * @param keySerde the key serde to use. If {@code null} the default key serde from config will be
+     * used
+     * @param valueSerde the value serde to use. If {@code null} the default value serde from config
+     * will be used
+     * @param otherValueSerde the otherValue serde to use. If {@code null} the default value serde
+     * from config will be used
+     * @param name the name used as the base for naming components of the join including any
+     * repartition topics
+     * @param &lt;K&gt; key type
+     * @param &lt;V&gt; value type
+     * @param &lt;VO&gt; other value type
+     * @return new {@code Joined} instance with the provided serdes
+     */
+    public static &lt;K, V, VO&gt; Joined&lt;K, V, VO&gt; with(final Serde&lt;K&gt; keySerde,
+                                                   final Serde&lt;V&gt; valueSerde,
+                                                   final Serde&lt;VO&gt; otherValueSerde,
+                                                   final String name) {
+<span class="nc" id="L87">        return new Joined&lt;&gt;(keySerde, valueSerde, otherValueSerde, name);</span>
+    }
+
+    /**
+     * Create an instance of {@code Joined} with  a key {@link Serde}.
+     * {@code null} values are accepted and will be replaced by the default key serde as defined in config.
+     *
+     * @param keySerde the key serde to use. If {@code null} the default key serde from config will be used
+     * @param &lt;K&gt;      key type
+     * @param &lt;V&gt;      value type
+     * @param &lt;VO&gt;     other value type
+     * @return new {@code Joined} instance configured with the keySerde
+     */
+    public static &lt;K, V, VO&gt; Joined&lt;K, V, VO&gt; keySerde(final Serde&lt;K&gt; keySerde) {
+<span class="nc" id="L101">        return new Joined&lt;&gt;(keySerde, null, null, null);</span>
+    }
+
+    /**
+     * Create an instance of {@code Joined} with a value {@link Serde}.
+     * {@code null} values are accepted and will be replaced by the default value serde as defined in config.
+     *
+     * @param valueSerde the value serde to use. If {@code null} the default value serde from config will be used
+     * @param &lt;K&gt;        key type
+     * @param &lt;V&gt;        value type
+     * @param &lt;VO&gt;       other value type
+     * @return new {@code Joined} instance configured with the valueSerde
+     */
+    public static &lt;K, V, VO&gt; Joined&lt;K, V, VO&gt; valueSerde(final Serde&lt;V&gt; valueSerde) {
+<span class="nc" id="L115">        return new Joined&lt;&gt;(null, valueSerde, null, null);</span>
+    }
+
+    /**
+     * Create an instance of {@code Joined} with an other value {@link Serde}.
+     * {@code null} values are accepted and will be replaced by the default value serde as defined in config.
+     *
+     * @param otherValueSerde the otherValue serde to use. If {@code null} the default value serde from config will be used
+     * @param &lt;K&gt;             key type
+     * @param &lt;V&gt;             value type
+     * @param &lt;VO&gt;            other value type
+     * @return new {@code Joined} instance configured with the otherValueSerde
+     */
+    public static &lt;K, V, VO&gt; Joined&lt;K, V, VO&gt; otherValueSerde(final Serde&lt;VO&gt; otherValueSerde) {
+<span class="nc" id="L129">        return new Joined&lt;&gt;(null, null, otherValueSerde, null);</span>
+    }
+
+    /**
+     * Create an instance of {@code Joined} with base name for all components of the join, this may
+     * include any repartition topics created to complete the join.
+     *
+     * @param name the name used as the base for naming components of the join including any
+     * repartition topics
+     * @param &lt;K&gt; key type
+     * @param &lt;V&gt; value type
+     * @param &lt;VO&gt; other value type
+     * @return new {@code Joined} instance configured with the name
+     *
+     */
+    public static &lt;K, V, VO&gt; Joined&lt;K, V, VO&gt; as(final String name) {
+<span class="nc" id="L145">        return new Joined&lt;&gt;(null, null, null, name);</span>
+    }
+
+
+    /**
+     * Set the key {@link Serde} to be used. Null values are accepted and will be replaced by the default
+     * key serde as defined in config
+     *
+     * @param keySerde the key serde to use. If null the default key serde from config will be used
+     * @return new {@code Joined} instance configured with the {@code name}
+     */
+    public Joined&lt;K, V, VO&gt; withKeySerde(final Serde&lt;K&gt; keySerde) {
+<span class="nc" id="L157">        return new Joined&lt;&gt;(keySerde, valueSerde, otherValueSerde, name);</span>
+    }
+
+    /**
+     * Set the value {@link Serde} to be used. Null values are accepted and will be replaced by the default
+     * value serde as defined in config
+     *
+     * @param valueSerde the value serde to use. If null the default value serde from config will be used
+     * @return new {@code Joined} instance configured with the {@code valueSerde}
+     */
+    public Joined&lt;K, V, VO&gt; withValueSerde(final Serde&lt;V&gt; valueSerde) {
+<span class="nc" id="L168">        return new Joined&lt;&gt;(keySerde, valueSerde, otherValueSerde, name);</span>
+    }
+
+    /**
+     * Set the otherValue {@link Serde} to be used. Null values are accepted and will be replaced by the default
+     * value serde as defined in config
+     *
+     * @param otherValueSerde the otherValue serde to use. If null the default value serde from config will be used
+     * @return new {@code Joined} instance configured with the {@code valueSerde}
+     */
+    public Joined&lt;K, V, VO&gt; withOtherValueSerde(final Serde&lt;VO&gt; otherValueSerde) {
+<span class="nc" id="L179">        return new Joined&lt;&gt;(keySerde, valueSerde, otherValueSerde, name);</span>
+    }
+
+    /**
+     * Set the base name used for all components of the join, this may include any repartition topics
+     * created to complete the join.
+     *
+     * @param name the name used as the base for naming components of the join including any
+     * repartition topics
+     * @return new {@code Joined} instance configured with the {@code name}
+     */
+    @Override
+    public Joined&lt;K, V, VO&gt; withName(final String name) {
+<span class="nc" id="L192">        return new Joined&lt;&gt;(keySerde, valueSerde, otherValueSerde, name);</span>
+    }
+
+    public Serde&lt;K&gt; keySerde() {
+<span class="nc" id="L196">        return keySerde;</span>
+    }
+
+    public Serde&lt;V&gt; valueSerde() {
+<span class="nc" id="L200">        return valueSerde;</span>
+    }
+
+    public Serde&lt;VO&gt; otherValueSerde() {
+<span class="nc" id="L204">        return otherValueSerde;</span>
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

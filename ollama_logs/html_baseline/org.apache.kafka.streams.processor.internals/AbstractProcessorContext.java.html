@@ -1,0 +1,250 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>AbstractProcessorContext.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">streams</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.streams.processor.internals</a> &gt; <span class="el_source">AbstractProcessorContext.java</span></div><h1>AbstractProcessorContext.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.streams.processor.internals;
+
+import org.apache.kafka.common.header.Headers;
+import org.apache.kafka.common.header.internals.RecordHeaders;
+import org.apache.kafka.common.serialization.Serde;
+import org.apache.kafka.streams.StreamsConfig;
+import org.apache.kafka.streams.processor.StateRestoreCallback;
+import org.apache.kafka.streams.processor.StateStore;
+import org.apache.kafka.streams.processor.TaskId;
+import org.apache.kafka.streams.processor.api.RecordMetadata;
+import org.apache.kafka.streams.processor.internals.Task.TaskType;
+import org.apache.kafka.streams.processor.internals.metrics.StreamsMetricsImpl;
+import org.apache.kafka.streams.state.internals.ThreadCache;
+
+import java.io.File;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+
+public abstract class AbstractProcessorContext&lt;KOut, VOut&gt; implements InternalProcessorContext&lt;KOut, VOut&gt; {
+
+    private final TaskId taskId;
+    private final String applicationId;
+    private final StreamsConfig config;
+    private final StreamsMetricsImpl metrics;
+    private final Serde&lt;?&gt; keySerde;
+    private final Serde&lt;?&gt; valueSerde;
+    private boolean initialized;
+    protected ProcessorRecordContext recordContext;
+    protected ProcessorNode&lt;?, ?, ?, ?&gt; currentNode;
+    private long cachedSystemTimeMs;
+    protected ThreadCache cache;
+
+    public AbstractProcessorContext(final TaskId taskId,
+                                    final StreamsConfig config,
+                                    final StreamsMetricsImpl metrics,
+<span class="fc" id="L54">                                    final ThreadCache cache) {</span>
+<span class="fc" id="L55">        this.taskId = taskId;</span>
+<span class="fc" id="L56">        this.applicationId = config.getString(StreamsConfig.APPLICATION_ID_CONFIG);</span>
+<span class="fc" id="L57">        this.config = config;</span>
+<span class="fc" id="L58">        this.metrics = metrics;</span>
+<span class="fc" id="L59">        valueSerde = null;</span>
+<span class="fc" id="L60">        keySerde = null;</span>
+<span class="fc" id="L61">        this.cache = cache;</span>
+<span class="fc" id="L62">    }</span>
+
+    protected abstract StateManager stateManager();
+
+    @Override
+    public void setSystemTimeMs(final long timeMs) {
+<span class="fc" id="L68">        cachedSystemTimeMs = timeMs;</span>
+<span class="fc" id="L69">    }</span>
+
+    @Override
+    public long currentSystemTimeMs() {
+<span class="fc" id="L73">        return cachedSystemTimeMs;</span>
+    }
+
+    @Override
+    public String applicationId() {
+<span class="nc" id="L78">        return applicationId;</span>
+    }
+
+    @Override
+    public TaskId taskId() {
+<span class="fc" id="L83">        return taskId;</span>
+    }
+
+    @Override
+    public Serde&lt;?&gt; keySerde() {
+<span class="pc bpc" id="L88" title="1 of 2 branches missed.">        if (keySerde == null) {</span>
+<span class="fc" id="L89">            return config.defaultKeySerde();</span>
+        }
+<span class="nc" id="L91">        return keySerde;</span>
+    }
+
+    @Override
+    public Serde&lt;?&gt; valueSerde() {
+<span class="pc bpc" id="L96" title="1 of 2 branches missed.">        if (valueSerde == null) {</span>
+<span class="fc" id="L97">            return config.defaultValueSerde();</span>
+        }
+<span class="nc" id="L99">        return valueSerde;</span>
+    }
+
+    @Override
+    public File stateDir() {
+<span class="fc" id="L104">        return stateManager().baseDir();</span>
+    }
+
+    @Override
+    public StreamsMetricsImpl metrics() {
+<span class="fc" id="L109">        return metrics;</span>
+    }
+
+    @Override
+    public void register(final StateStore store,
+                         final StateRestoreCallback stateRestoreCallback) {
+<span class="pc bpc" id="L115" title="1 of 2 branches missed.">        if (initialized) {</span>
+<span class="nc" id="L116">            throw new IllegalStateException(&quot;Can only create state stores during initialization.&quot;);</span>
+        }
+<span class="fc" id="L118">        Objects.requireNonNull(store, &quot;store must not be null&quot;);</span>
+<span class="fc" id="L119">        stateManager().registerStore(store, stateRestoreCallback);</span>
+<span class="fc" id="L120">    }</span>
+
+    @Override
+    public String topic() {
+<span class="pc bpc" id="L124" title="1 of 2 branches missed.">        if (recordContext == null) {</span>
+            // This is only exposed via the deprecated ProcessorContext,
+            // in which case, we're preserving the pre-existing behavior
+            // of returning dummy values when the record context is undefined.
+            // For topic, the dummy value is `null`.
+<span class="nc" id="L129">            return null;</span>
+        } else {
+<span class="fc" id="L131">            return recordContext.topic();</span>
+        }
+    }
+
+    @Override
+    public int partition() {
+<span class="pc bpc" id="L137" title="1 of 2 branches missed.">        if (recordContext == null) {</span>
+            // This is only exposed via the deprecated ProcessorContext,
+            // in which case, we're preserving the pre-existing behavior
+            // of returning dummy values when the record context is undefined.
+            // For partition, the dummy value is `-1`.
+<span class="nc" id="L142">            return -1;</span>
+        } else {
+<span class="fc" id="L144">            return recordContext.partition();</span>
+        }
+    }
+
+    @Override
+    public long offset() {
+<span class="pc bpc" id="L150" title="1 of 2 branches missed.">        if (recordContext == null) {</span>
+            // This is only exposed via the deprecated ProcessorContext,
+            // in which case, we're preserving the pre-existing behavior
+            // of returning dummy values when the record context is undefined.
+            // For offset, the dummy value is `-1L`.
+<span class="nc" id="L155">            return -1L;</span>
+        } else {
+<span class="fc" id="L157">            return recordContext.offset();</span>
+        }
+    }
+
+    @Override
+    public Headers headers() {
+<span class="pc bpc" id="L163" title="1 of 2 branches missed.">        if (recordContext == null) {</span>
+            // This is only exposed via the deprecated ProcessorContext,
+            // in which case, we're preserving the pre-existing behavior
+            // of returning dummy values when the record context is undefined.
+            // For headers, the dummy value is an empty headers collection.
+<span class="nc" id="L168">            return new RecordHeaders();</span>
+        } else {
+<span class="fc" id="L170">            return recordContext.headers();</span>
+        }
+    }
+
+    @Override
+    public long timestamp() {
+<span class="pc bpc" id="L176" title="1 of 2 branches missed.">        if (recordContext == null) {</span>
+            // This is only exposed via the deprecated ProcessorContext,
+            // in which case, we're preserving the pre-existing behavior
+            // of returning dummy values when the record context is undefined.
+            // For timestamp, the dummy value is `0L`.
+<span class="nc" id="L181">            return 0L;</span>
+        } else {
+<span class="fc" id="L183">            return recordContext.timestamp();</span>
+        }
+    }
+
+    @Override
+    public Map&lt;String, Object&gt; appConfigs() {
+<span class="fc" id="L189">        final Map&lt;String, Object&gt; combined = new HashMap&lt;&gt;();</span>
+<span class="fc" id="L190">        combined.putAll(config.originals());</span>
+<span class="fc" id="L191">        combined.putAll(config.values());</span>
+<span class="fc" id="L192">        return combined;</span>
+    }
+
+    @Override
+    public Map&lt;String, Object&gt; appConfigsWithPrefix(final String prefix) {
+<span class="nc" id="L197">        return config.originalsWithPrefix(prefix);</span>
+    }
+
+    @Override
+    public void setRecordContext(final ProcessorRecordContext recordContext) {
+<span class="fc" id="L202">        this.recordContext = recordContext;</span>
+<span class="fc" id="L203">    }</span>
+
+    @Override
+    public ProcessorRecordContext recordContext() {
+<span class="fc" id="L207">        return recordContext;</span>
+    }
+
+    @Override
+    public Optional&lt;RecordMetadata&gt; recordMetadata() {
+<span class="nc" id="L212">        return Optional.ofNullable(recordContext);</span>
+    }
+
+    @Override
+    public void setCurrentNode(final ProcessorNode&lt;?, ?, ?, ?&gt; currentNode) {
+<span class="fc" id="L217">        this.currentNode = currentNode;</span>
+<span class="fc" id="L218">    }</span>
+
+    @Override
+    public ProcessorNode&lt;?, ?, ?, ?&gt; currentNode() {
+<span class="fc" id="L222">        return currentNode;</span>
+    }
+
+    @Override
+    public ThreadCache cache() {
+<span class="fc" id="L227">        return cache;</span>
+    }
+
+    @Override
+    public void initialize() {
+<span class="fc" id="L232">        initialized = true;</span>
+<span class="fc" id="L233">    }</span>
+
+    @Override
+    public void uninitialize() {
+<span class="fc" id="L237">        initialized = false;</span>
+<span class="fc" id="L238">    }</span>
+
+    @Override
+    public TaskType taskType() {
+<span class="fc" id="L242">        return stateManager().taskType();</span>
+    }
+
+    @Override
+    public String changelogFor(final String storeName) {
+<span class="fc" id="L247">        return stateManager().changelogFor(storeName);</span>
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

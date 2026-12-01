@@ -1,0 +1,115 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>StatefulProcessorNode.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">streams</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.streams.kstream.internals.graph</a> &gt; <span class="el_source">StatefulProcessorNode.java</span></div><h1>StatefulProcessorNode.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.streams.kstream.internals.graph;
+
+import org.apache.kafka.streams.kstream.internals.KTableValueGetterSupplier;
+import org.apache.kafka.streams.processor.api.ProcessorSupplier;
+import org.apache.kafka.streams.processor.internals.InternalTopologyBuilder;
+import org.apache.kafka.streams.state.StoreBuilder;
+
+import java.util.Arrays;
+import java.util.Properties;
+import java.util.Set;
+import java.util.stream.Stream;
+
+public class StatefulProcessorNode&lt;K, V&gt; extends ProcessorGraphNode&lt;K, V&gt; {
+
+    private final String[] storeNames;
+    private final StoreBuilder&lt;?&gt; storeBuilder;
+
+    /**
+     * Create a node representing a stateful processor, where the named stores have already been registered.
+     */
+    public StatefulProcessorNode(final ProcessorParameters&lt;K, V, ?, ?&gt; processorParameters,
+                                 final Set&lt;StoreBuilder&lt;?&gt;&gt; preRegisteredStores,
+                                 final Set&lt;KTableValueGetterSupplier&lt;?, ?&gt;&gt; valueGetterSuppliers) {
+<span class="nc" id="L40">        super(processorParameters.processorName(), processorParameters);</span>
+<span class="nc" id="L41">        final Stream&lt;String&gt; registeredStoreNames = preRegisteredStores.stream().map(StoreBuilder::name);</span>
+<span class="nc" id="L42">        final Stream&lt;String&gt; valueGetterStoreNames = valueGetterSuppliers.stream().flatMap(s -&gt; Arrays.stream(s.storeNames()));</span>
+<span class="nc" id="L43">        storeNames = Stream.concat(registeredStoreNames, valueGetterStoreNames).toArray(String[]::new);</span>
+<span class="nc" id="L44">        storeBuilder = null;</span>
+<span class="nc" id="L45">    }</span>
+
+    /**
+     * Create a node representing a stateful processor, where the named stores have already been registered.
+     */
+    public StatefulProcessorNode(final String nodeName,
+                                 final ProcessorParameters&lt;K, V, ?, ?&gt; processorParameters,
+                                 final String[] storeNames) {
+<span class="fc" id="L53">        super(nodeName, processorParameters);</span>
+
+<span class="fc" id="L55">        this.storeNames = storeNames;</span>
+<span class="fc" id="L56">        this.storeBuilder = null;</span>
+<span class="fc" id="L57">    }</span>
+
+
+    /**
+     * Create a node representing a stateful processor,
+     * where the store needs to be built and registered as part of building this node.
+     */
+    public StatefulProcessorNode(final String nodeName,
+                                 final ProcessorParameters&lt;K, V, ?, ?&gt; processorParameters,
+                                 final StoreBuilder&lt;?&gt; materializedKTableStoreBuilder) {
+<span class="fc" id="L67">        super(nodeName, processorParameters);</span>
+
+<span class="fc" id="L69">        this.storeNames = null;</span>
+<span class="fc" id="L70">        this.storeBuilder = materializedKTableStoreBuilder;</span>
+<span class="fc" id="L71">    }</span>
+
+    @Override
+    public String toString() {
+<span class="nc" id="L75">        return &quot;StatefulProcessorNode{&quot; +</span>
+<span class="nc" id="L76">            &quot;storeNames=&quot; + Arrays.toString(storeNames) +</span>
+            &quot;, storeBuilder=&quot; + storeBuilder +
+<span class="nc" id="L78">            &quot;} &quot; + super.toString();</span>
+    }
+
+    @Override
+    public void writeToTopology(final InternalTopologyBuilder topologyBuilder, final Properties props) {
+
+<span class="fc" id="L84">        final String processorName = processorParameters().processorName();</span>
+<span class="fc" id="L85">        final ProcessorSupplier&lt;K, V, ?, ?&gt; processorSupplier = processorParameters().processorSupplier();</span>
+
+<span class="fc" id="L87">        topologyBuilder.addProcessor(processorName, processorSupplier, parentNodeNames());</span>
+
+<span class="pc bpc" id="L89" title="1 of 4 branches missed.">        if (storeNames != null &amp;&amp; storeNames.length &gt; 0) {</span>
+<span class="nc" id="L90">            topologyBuilder.connectProcessorAndStateStores(processorName, storeNames);</span>
+        }
+
+<span class="fc bfc" id="L93" title="All 2 branches covered.">        if (storeBuilder != null) {</span>
+<span class="fc" id="L94">            topologyBuilder.addStateStore(storeBuilder, processorName);</span>
+        }
+
+<span class="pc bpc" id="L97" title="1 of 2 branches missed.">        if (processorSupplier.stores() != null) {</span>
+<span class="nc bnc" id="L98" title="All 2 branches missed.">            for (final StoreBuilder&lt;?&gt; storeBuilder : processorSupplier.stores()) {</span>
+<span class="nc" id="L99">                topologyBuilder.addStateStore(storeBuilder, processorName);</span>
+<span class="nc" id="L100">            }</span>
+        }
+
+        // temporary hack until KIP-478 is fully implemented
+        @SuppressWarnings(&quot;deprecation&quot;) // Old PAPI. Needs to be migrated.
+<span class="fc" id="L105">        final org.apache.kafka.streams.processor.ProcessorSupplier&lt;K, V&gt; oldProcessorSupplier =</span>
+<span class="fc" id="L106">            processorParameters().oldProcessorSupplier();</span>
+<span class="pc bpc" id="L107" title="2 of 4 branches missed.">        if (oldProcessorSupplier != null &amp;&amp; oldProcessorSupplier.stores() != null) {</span>
+<span class="nc bnc" id="L108" title="All 2 branches missed.">            for (final StoreBuilder&lt;?&gt; storeBuilder : oldProcessorSupplier.stores()) {</span>
+<span class="nc" id="L109">                topologyBuilder.addStateStore(storeBuilder, processorName);</span>
+<span class="nc" id="L110">            }</span>
+        }
+
+<span class="fc" id="L113">    }</span>
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

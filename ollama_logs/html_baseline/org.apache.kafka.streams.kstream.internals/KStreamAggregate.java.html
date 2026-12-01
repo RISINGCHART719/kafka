@@ -1,0 +1,141 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>KStreamAggregate.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">streams</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.streams.kstream.internals</a> &gt; <span class="el_source">KStreamAggregate.java</span></div><h1>KStreamAggregate.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.streams.kstream.internals;
+
+import org.apache.kafka.common.metrics.Sensor;
+import org.apache.kafka.streams.kstream.Aggregator;
+import org.apache.kafka.streams.kstream.Initializer;
+import org.apache.kafka.streams.processor.internals.metrics.StreamsMetricsImpl;
+import org.apache.kafka.streams.state.TimestampedKeyValueStore;
+import org.apache.kafka.streams.state.ValueAndTimestamp;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import static org.apache.kafka.streams.processor.internals.metrics.TaskMetrics.droppedRecordsSensor;
+import static org.apache.kafka.streams.state.ValueAndTimestamp.getValueOrNull;
+
+@SuppressWarnings(&quot;deprecation&quot;) // Old PAPI. Needs to be migrated.
+public class KStreamAggregate&lt;K, V, T&gt; implements KStreamAggProcessorSupplier&lt;K, K, V, T&gt; {
+<span class="fc" id="L33">    private static final Logger LOG = LoggerFactory.getLogger(KStreamAggregate.class);</span>
+    private final String storeName;
+    private final Initializer&lt;T&gt; initializer;
+    private final Aggregator&lt;? super K, ? super V, T&gt; aggregator;
+
+<span class="fc" id="L38">    private boolean sendOldValues = false;</span>
+
+    KStreamAggregate(final String storeName,
+                     final Initializer&lt;T&gt; initializer,
+<span class="fc" id="L42">                     final Aggregator&lt;? super K, ? super V, T&gt; aggregator) {</span>
+<span class="fc" id="L43">        this.storeName = storeName;</span>
+<span class="fc" id="L44">        this.initializer = initializer;</span>
+<span class="fc" id="L45">        this.aggregator = aggregator;</span>
+<span class="fc" id="L46">    }</span>
+
+    @Override
+    public org.apache.kafka.streams.processor.Processor&lt;K, V&gt; get() {
+<span class="fc" id="L50">        return new KStreamAggregateProcessor();</span>
+    }
+
+    @Override
+    public void enableSendingOldValues() {
+<span class="nc" id="L55">        sendOldValues = true;</span>
+<span class="nc" id="L56">    }</span>
+
+
+<span class="fc" id="L59">    private class KStreamAggregateProcessor extends org.apache.kafka.streams.processor.AbstractProcessor&lt;K, V&gt; {</span>
+        private TimestampedKeyValueStore&lt;K, T&gt; store;
+        private Sensor droppedRecordsSensor;
+        private TimestampedTupleForwarder&lt;K, T&gt; tupleForwarder;
+
+        @Override
+        public void init(final org.apache.kafka.streams.processor.ProcessorContext context) {
+<span class="fc" id="L66">            super.init(context);</span>
+<span class="fc" id="L67">            droppedRecordsSensor = droppedRecordsSensor(</span>
+<span class="fc" id="L68">                Thread.currentThread().getName(),</span>
+<span class="fc" id="L69">                context.taskId().toString(),</span>
+<span class="fc" id="L70">                (StreamsMetricsImpl) context.metrics());</span>
+<span class="fc" id="L71">            store =  context.getStateStore(storeName);</span>
+<span class="fc" id="L72">            tupleForwarder = new TimestampedTupleForwarder&lt;&gt;(</span>
+                store,
+                context,
+                new TimestampedCacheFlushListener&lt;&gt;(context),
+<span class="fc" id="L76">                sendOldValues);</span>
+<span class="fc" id="L77">        }</span>
+
+        @Override
+        public void process(final K key, final V value) {
+            // If the key or value is null we don't need to proceed
+<span class="nc bnc" id="L82" title="All 4 branches missed.">            if (key == null || value == null) {</span>
+<span class="nc" id="L83">                LOG.warn(</span>
+                    &quot;Skipping record due to null key or value. key=[{}] value=[{}] topic=[{}] partition=[{}] offset=[{}]&quot;,
+<span class="nc" id="L85">                    key, value, context().topic(), context().partition(), context().offset()</span>
+                );
+<span class="nc" id="L87">                droppedRecordsSensor.record();</span>
+<span class="nc" id="L88">                return;</span>
+            }
+
+<span class="nc" id="L91">            final ValueAndTimestamp&lt;T&gt; oldAggAndTimestamp = store.get(key);</span>
+<span class="nc" id="L92">            T oldAgg = getValueOrNull(oldAggAndTimestamp);</span>
+
+            final T newAgg;
+            final long newTimestamp;
+
+<span class="nc bnc" id="L97" title="All 2 branches missed.">            if (oldAgg == null) {</span>
+<span class="nc" id="L98">                oldAgg = initializer.apply();</span>
+<span class="nc" id="L99">                newTimestamp = context().timestamp();</span>
+            } else {
+<span class="nc" id="L101">                oldAgg = oldAggAndTimestamp.value();</span>
+<span class="nc" id="L102">                newTimestamp = Math.max(context().timestamp(), oldAggAndTimestamp.timestamp());</span>
+            }
+
+<span class="nc" id="L105">            newAgg = aggregator.apply(key, value, oldAgg);</span>
+
+<span class="nc" id="L107">            store.put(key, ValueAndTimestamp.make(newAgg, newTimestamp));</span>
+<span class="nc bnc" id="L108" title="All 2 branches missed.">            tupleForwarder.maybeForward(key, newAgg, sendOldValues ? oldAgg : null, newTimestamp);</span>
+<span class="nc" id="L109">        }</span>
+    }
+
+    @Override
+    public KTableValueGetterSupplier&lt;K, T&gt; view() {
+<span class="nc" id="L114">        return new KTableValueGetterSupplier&lt;K, T&gt;() {</span>
+
+            public KTableValueGetter&lt;K, T&gt; get() {
+<span class="nc" id="L117">                return new KStreamAggregateValueGetter();</span>
+            }
+
+            @Override
+            public String[] storeNames() {
+<span class="nc" id="L122">                return new String[]{storeName};</span>
+            }
+        };
+    }
+
+<span class="nc" id="L127">    private class KStreamAggregateValueGetter implements KTableValueGetter&lt;K, T&gt; {</span>
+        private TimestampedKeyValueStore&lt;K, T&gt; store;
+
+        @Override
+        public void init(final org.apache.kafka.streams.processor.ProcessorContext context) {
+<span class="nc" id="L132">            store = context.getStateStore(storeName);</span>
+<span class="nc" id="L133">        }</span>
+
+        @Override
+        public ValueAndTimestamp&lt;T&gt; get(final K key) {
+<span class="nc" id="L137">            return store.get(key);</span>
+        }
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

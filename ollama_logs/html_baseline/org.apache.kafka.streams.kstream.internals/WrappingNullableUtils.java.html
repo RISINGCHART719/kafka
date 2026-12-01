@@ -1,0 +1,110 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>WrappingNullableUtils.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">streams</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.streams.kstream.internals</a> &gt; <span class="el_source">WrappingNullableUtils.java</span></div><h1>WrappingNullableUtils.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.streams.kstream.internals;
+
+import org.apache.kafka.common.serialization.Deserializer;
+import org.apache.kafka.common.serialization.Serde;
+import org.apache.kafka.common.serialization.Serializer;
+import org.apache.kafka.streams.processor.api.ProcessorContext;
+import org.apache.kafka.streams.processor.internals.SerdeGetter;
+
+/**
+ * If a component's serdes are Wrapping serdes, then they require a little extra setup
+ * to be fully initialized at run time.
+ */
+<span class="nc" id="L29">public class WrappingNullableUtils {</span>
+
+    @SuppressWarnings(&quot;unchecked&quot;)
+    private static &lt;T&gt; Deserializer&lt;T&gt; prepareDeserializer(final Deserializer&lt;T&gt; specificDeserializer, final ProcessorContext context, final boolean isKey, final String name) {
+        final Deserializer&lt;T&gt; deserializerToUse;
+
+<span class="fc bfc" id="L35" title="All 2 branches covered.">        if (specificDeserializer == null) {</span>
+<span class="fc" id="L36">            final Deserializer&lt;?&gt; contextKeyDeserializer = context.keySerde().deserializer();</span>
+<span class="fc" id="L37">            final Deserializer&lt;?&gt; contextValueDeserializer = context.valueSerde().deserializer();</span>
+<span class="fc bfc" id="L38" title="All 2 branches covered.">            deserializerToUse = (Deserializer&lt;T&gt;) (isKey ? contextKeyDeserializer : contextValueDeserializer);</span>
+<span class="fc" id="L39">        } else {</span>
+<span class="fc" id="L40">            deserializerToUse = specificDeserializer;</span>
+<span class="fc" id="L41">            initNullableDeserializer(deserializerToUse, new SerdeGetter(context));</span>
+        }
+<span class="fc" id="L43">        return deserializerToUse;</span>
+    }
+    @SuppressWarnings(&quot;unchecked&quot;)
+    private static &lt;T&gt; Serializer&lt;T&gt; prepareSerializer(final Serializer&lt;T&gt; specificSerializer, final ProcessorContext context, final boolean isKey, final String name) {
+        final Serializer&lt;T&gt; serializerToUse;
+<span class="pc bpc" id="L48" title="1 of 2 branches missed.">        if (specificSerializer == null) {</span>
+<span class="fc" id="L49">            final Serializer&lt;?&gt; contextKeySerializer = context.keySerde().serializer();</span>
+<span class="fc" id="L50">            final Serializer&lt;?&gt; contextValueSerializer = context.valueSerde().serializer();</span>
+<span class="fc bfc" id="L51" title="All 2 branches covered.">            serializerToUse = (Serializer&lt;T&gt;) (isKey ? contextKeySerializer : contextValueSerializer);</span>
+<span class="fc" id="L52">        } else {</span>
+<span class="nc" id="L53">            serializerToUse = specificSerializer;</span>
+<span class="nc" id="L54">            initNullableSerializer(serializerToUse, new SerdeGetter(context));</span>
+        }
+<span class="fc" id="L56">        return serializerToUse;</span>
+    }
+
+    @SuppressWarnings({&quot;rawtypes&quot;, &quot;unchecked&quot;})
+    private static &lt;T&gt; Serde&lt;T&gt; prepareSerde(final Serde&lt;T&gt; specificSerde, final SerdeGetter getter, final boolean isKey) {
+        final Serde&lt;T&gt; serdeToUse;
+<span class="fc bfc" id="L62" title="All 2 branches covered.">        if (specificSerde == null) {</span>
+<span class="pc bpc" id="L63" title="1 of 2 branches missed.">            serdeToUse = (Serde&lt;T&gt;) (isKey ?  getter.keySerde() : getter.valueSerde());</span>
+        } else {
+<span class="fc" id="L65">            serdeToUse = specificSerde;</span>
+        }
+<span class="fc bfc" id="L67" title="All 2 branches covered.">        if (serdeToUse instanceof WrappingNullableSerde) {</span>
+<span class="fc" id="L68">            ((WrappingNullableSerde) serdeToUse).setIfUnset(getter);</span>
+        }
+<span class="fc" id="L70">        return serdeToUse;</span>
+    }
+
+    public static &lt;K&gt; Deserializer&lt;K&gt; prepareKeyDeserializer(final Deserializer&lt;K&gt; specificDeserializer, final ProcessorContext context, final String name) {
+<span class="fc" id="L74">        return prepareDeserializer(specificDeserializer, context, true, name);</span>
+    }
+
+    public static &lt;V&gt; Deserializer&lt;V&gt; prepareValueDeserializer(final Deserializer&lt;V&gt; specificDeserializer, final ProcessorContext context, final String name) {
+<span class="fc" id="L78">        return prepareDeserializer(specificDeserializer, context, false, name);</span>
+    }
+
+    public static &lt;K&gt; Serializer&lt;K&gt; prepareKeySerializer(final Serializer&lt;K&gt; specificSerializer, final ProcessorContext context, final String name) {
+<span class="fc" id="L82">        return prepareSerializer(specificSerializer, context, true, name);</span>
+    }
+
+    public static &lt;V&gt; Serializer&lt;V&gt; prepareValueSerializer(final Serializer&lt;V&gt; specificSerializer, final ProcessorContext context, final String name) {
+<span class="fc" id="L86">        return prepareSerializer(specificSerializer, context, false, name);</span>
+    }
+
+    public static &lt;K&gt; Serde&lt;K&gt; prepareKeySerde(final Serde&lt;K&gt; specificSerde, final SerdeGetter getter) {
+<span class="fc" id="L90">        return prepareSerde(specificSerde, getter, true);</span>
+    }
+
+    public static &lt;V&gt; Serde&lt;V&gt; prepareValueSerde(final Serde&lt;V&gt; specificSerde, final SerdeGetter getter) {
+<span class="fc" id="L94">        return prepareSerde(specificSerde, getter, false);</span>
+    }
+    @SuppressWarnings({&quot;rawtypes&quot;, &quot;unchecked&quot;})
+    public static &lt;T&gt; void initNullableSerializer(final Serializer&lt;T&gt; specificSerializer, final SerdeGetter getter) {
+<span class="pc bpc" id="L98" title="1 of 2 branches missed.">        if (specificSerializer instanceof WrappingNullableSerializer) {</span>
+<span class="nc" id="L99">            ((WrappingNullableSerializer) specificSerializer).setIfUnset(getter);</span>
+        }
+<span class="fc" id="L101">    }</span>
+    @SuppressWarnings({&quot;rawtypes&quot;, &quot;unchecked&quot;})
+    public static &lt;T&gt; void initNullableDeserializer(final Deserializer&lt;T&gt; specificDeserializer, final SerdeGetter getter) {
+<span class="pc bpc" id="L104" title="1 of 2 branches missed.">        if (specificDeserializer instanceof WrappingNullableDeserializer) {</span>
+<span class="nc" id="L105">            ((WrappingNullableDeserializer) specificDeserializer).setIfUnset(getter);</span>
+        }
+<span class="fc" id="L107">    }</span>
+
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

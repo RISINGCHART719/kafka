@@ -1,0 +1,265 @@
+============================ Prompt #2:
+These are the conflict lines in StreamsConfig.java:
+<<<<<<< HEAD
+=======
+/** {@code default.client.supplier} */
+@SuppressWarnings("WeakerAccess")
+public static final String DEFAULT_CLIENT_SUPPLIER_CONFIG = "default.client.supplier";
+public static final String DEFAULT_CLIENT_SUPPLIER_DOC = "Client supplier class that implements the <code>org.apache.kafka.streams.KafkaClientSupplier</code> interface.";
+
+public static final String RACK_AWARE_ASSIGNMENT_STRATEGY_NONE = "none";
+public static final String RACK_AWARE_ASSIGNMENT_STRATEGY_MIN_TRAFFIC = "min_traffic";
+public static final String RACK_AWARE_ASSIGNMENT_STRATEGY_BALANCE_SUBTOPOLOGY = "balance_subtopology";
+
+/** {@code } rack.aware.assignment.strategy */
+@SuppressWarnings("WeakerAccess")
+public static final String RACK_AWARE_ASSIGNMENT_STRATEGY_CONFIG = "rack.aware.assignment.strategy";
+public static final String RACK_AWARE_ASSIGNMENT_STRATEGY_DOC = "The strategy we use for rack aware assignment. Rack aware assignment will take <code>client.rack</code> and <code>racks</code> of <code>TopicPartition</code> into account when assigning"
++ " tasks to minimize cross rack traffic. Valid settings are : <code>" + RACK_AWARE_ASSIGNMENT_STRATEGY_NONE + "</code> (default), which will disable rack aware assignment; <code>" + RACK_AWARE_ASSIGNMENT_STRATEGY_MIN_TRAFFIC
++ "</code>, which will compute minimum cross rack traffic assignment; <code>" + RACK_AWARE_ASSIGNMENT_STRATEGY_BALANCE_SUBTOPOLOGY + "</code>, which will compute minimum cross rack traffic and try to balance the tasks of same subtopolgies across different clients";
+
+@SuppressWarnings("WeakerAccess")
+public static final String RACK_AWARE_ASSIGNMENT_TRAFFIC_COST_CONFIG = "rack.aware.assignment.traffic_cost";
+public static final String RACK_AWARE_ASSIGNMENT_TRAFFIC_COST_DOC = "Cost associated with cross rack traffic. This config and <code>rack.aware.assignment.non_overlap_cost</code> controls whether the "
++ "optimization algorithm favors minimizing cross rack traffic or minimize the movement of tasks in existing assignment. If set a larger value <code>" + RackAwareTaskAssignor.class.getName() + "</code> will "
++ "optimize for minimizing cross rack traffic. The default value is null which means it will use default traffic cost values in different assignors.";
+
+@SuppressWarnings("WeakerAccess")
+public static final String RACK_AWARE_ASSIGNMENT_NON_OVERLAP_COST_CONFIG = "rack.aware.assignment.non_overlap_cost";
+public static final String RACK_AWARE_ASSIGNMENT_NON_OVERLAP_COST_DOC = "Cost associated with moving tasks from existing assignment. This config and <code>" + RACK_AWARE_ASSIGNMENT_TRAFFIC_COST_CONFIG + "</code> controls whether the "
++ "optimization algorithm favors minimizing cross rack traffic or minimize the movement of tasks in existing assignment. If set a larger value <code>" + RackAwareTaskAssignor.class.getName() + "</code> will "
++ "optimize to maintain the existing assignment. The default value is null which means it will use default non_overlap cost values in different assignors.";
+
+@SuppressWarnings("WeakerAccess")
+public static final String TASK_ASSIGNOR_CLASS_CONFIG = "task.assignor.class";
+private static final String TASK_ASSIGNOR_CLASS_DOC = "A task assignor class or class name implementing the <code>" +
+TaskAssignor.class.getName() + "</code> interface. Defaults to the <code>HighAvailabilityTaskAssignor</code> class.";
+
+public static final String LOG_SUMMARY_INTERVAL_MS_CONFIG = "log.summary.interval.ms";
+private static final String LOG_SUMMARY_INTERVAL_MS_DOC = "This configuration controls the output interval for summary information.\n" +
+"If greater or equal to 0, the summary log will be output according to the set time interval;\n" +
+"If less than 0, summary output is disabled.";
+>>>>>>> 7efb58f321 (KAFKA-16584 Make log processing summary configurable or debug (#16509))
+
+and these are the conflict code in StreamThread.java:
+<<<<<<< HEAD
+=======
+this.eosEnabled = eosEnabled(config);
+this.processingMode = processingMode(config);
+this.stateUpdaterEnabled = InternalConfig.getStateUpdaterEnabled(config.originals());
+this.processingThreadsEnabled = InternalConfig.getProcessingThreadsEnabled(config.originals());
+this.logSummaryIntervalMs = config.getLong(StreamsConfig.LOG_SUMMARY_INTERVAL_MS_CONFIG);
+>>>>>>> 7efb58f321 (KAFKA-16584 Make log processing summary configurable or debug (#16509))
+
+<<<<<<< HEAD
+=======
+/**
+* One iteration of a thread includes the following steps:
+*
+* 1. poll records from main consumer and add to buffer;
+* 2. check the task manager for any exceptions to be handled
+* 3. commit all tasks if necessary;
+*
+* @throws IllegalStateException If store gets registered after initialized is already finished
+* @throws StreamsException If the store's change log does not contain the partition
+* @throws TaskMigratedException If another thread wrote to the changelog topic that is currently restored
+* or if committing offsets failed (non-EOS)
+* or if the task producer got fenced (EOS)
+*/
+// Visible for testing
+void runOnceWithProcessingThreads() {
+final long startMs = time.milliseconds();
+now = startMs;
+
+final long pollLatency;
+taskManager.resumePollingForPartitionsWithAvailableSpace();
+pollLatency = pollPhase();
+
+// Shutdown hook could potentially be triggered and transit the thread state to PENDING_SHUTDOWN during #pollRequests().
+// The task manager internal states could be uninitialized if the state transition happens during #onPartitionsAssigned().
+// Should only proceed when the thread is still running after #pollRequests(), because no external state mutation
+// could affect the task manager state beyond this point within #runOnce().
+if (!isRunning()) {
+log.debug("Thread state is already {}, skipping the run once call after poll request", state);
+return;
+}
+
+long totalCommitLatency = 0L;
+if (isRunning()) {
+
+taskManager.updateLags();
+
+checkStateUpdater();
+
+taskManager.maybeThrowTaskExceptionsFromProcessingThreads();
+taskManager.signalTaskExecutors();
+
+final long beforeCommitMs = now;
+final int committed = maybeCommit();
+final long commitLatency = Math.max(now - beforeCommitMs, 0);
+totalCommitLatency += commitLatency;
+if (committed > 0) {
+totalCommittedSinceLastSummary += committed;
+commitSensor.record(commitLatency / (double) committed, now);
+
+if (log.isDebugEnabled()) {
+log.debug("Committed all active tasks {} and standby tasks {} in {}ms",
+taskManager.activeTaskIds(), taskManager.standbyTaskIds(), commitLatency);
+}
+}
+}
+
+now = time.milliseconds();
+final long runOnceLatency = now - startMs;
+pollRatioSensor.record((double) pollLatency / runOnceLatency, now);
+commitRatioSensor.record((double) totalCommitLatency / runOnceLatency, now);
+
+if (logSummaryIntervalMs > 0 && now - lastLogSummaryMs > logSummaryIntervalMs) {
+log.info("Committed {} total tasks since the last update", totalCommittedSinceLastSummary);
+
+totalCommittedSinceLastSummary = 0L;
+lastLogSummaryMs = now;
+}
+}
+
+>>>>>>> 7efb58f321 (KAFKA-16584 Make log processing summary configurable or debug (#16509))
+
+Do you still want me to edit the files with your integrate changes?
+
+
+============================ Ollama #2:
+Yes, I would like you to edit the files with the integrated changes. Here's how you can resolve the conflicts and integrate the new configuration property and its usage:
+
+StreamsConfig.java
+Remove the duplicate properties: The new properties are already defined in the PR, so you can remove the duplicate properties from the conflicting section.
+Add the new property: Ensure the new property is correctly added.
+public class StreamsConfig {
+    /** {@code default.client.supplier} */
+    @SuppressWarnings("WeakerAccess")
+    public static final String DEFAULT_CLIENT_SUPPLIER_CONFIG = "default.client.supplier";
+    public static final String DEFAULT_CLIENT_SUPPLIER_DOC = "Client supplier class that implements the <code>org.apache.kafka.streams.KafkaClientSupplier</code> interface.";
+
+    public static final String RACK_AWARE_ASSIGNMENT_STRATEGY_NONE = "none";
+    public static final String RACK_AWARE_ASSIGNMENT_STRATEGY_MIN_TRAFFIC = "min_traffic";
+    public static final String RACK_AWARE_ASSIGNMENT_STRATEGY_BALANCE_SUBTOPOLOGY = "balance_subtopology";
+
+    /** {@code rack.aware.assignment.strategy} */
+    @SuppressWarnings("WeakerAccess")
+    public static final String RACK_AWARE_ASSIGNMENT_STRATEGY_CONFIG = "rack.aware.assignment.strategy";
+    public static final String RACK_AWARE_ASSIGNMENT_STRATEGY_DOC = "The strategy we use for rack aware assignment. Rack aware assignment will take <code>client.rack</code> and <code>racks</code> of <code>TopicPartition</code> into account when assigning"
+        + " tasks to minimize cross rack traffic. Valid settings are : <code>" + RACK_AWARE_ASSIGNMENT_STRATEGY_NONE + "</code> (default), which will disable rack aware assignment; <code>" + RACK_AWARE_ASSIGNMENT_STRATEGY_MIN_TRAFFIC
+        + "</code>, which will compute minimum cross rack traffic assignment; <code>" + RACK_AWARE_ASSIGNMENT_STRATEGY_BALANCE_SUBTOPOLOGY + "</code>, which will compute minimum cross rack traffic and try to balance the tasks of same subtopolgies across different clients";
+
+    @SuppressWarnings("WeakerAccess")
+    public static final String RACK_AWARE_ASSIGNMENT_TRAFFIC_COST_CONFIG = "rack.aware.assignment.traffic_cost";
+    public static final String RACK_AWARE_ASSIGNMENT_TRAFFIC_COST_DOC = "Cost associated with cross rack traffic. This config and <code>rack.aware.assignment.non_overlap_cost</code> controls whether the "
+        + "optimization algorithm favors minimizing cross rack traffic or minimize the movement of tasks in existing assignment. If set a larger value <code>" + RackAwareTaskAssignor.class.getName() + "</code> will "
+        + "optimize for minimizing cross rack traffic. The default value is null which means it will use default traffic cost values in different assignors.";
+
+    @SuppressWarnings("WeakerAccess")
+    public static final String RACK_AWARE_ASSIGNMENT_NON_OVERLAP_COST_CONFIG = "rack.aware.assignment.non_overlap_cost";
+    public static final String RACK_AWARE_ASSIGNMENT_NON_OVERLAP_COST_DOC = "Cost associated with moving tasks from existing assignment. This config and <code>" + RACK_AWARE_ASSIGNMENT_TRAFFIC_COST_CONFIG + "</code> controls whether the "
+        + "optimization algorithm favors minimizing cross rack traffic or minimize the movement of tasks in existing assignment. If set a larger value <code>" + RackAwareTaskAssignor.class.getName() + "</code> will "
+        + "optimize to maintain the existing assignment. The default value is null which means it will use default non_overlap cost values in different assignors.";
+
+    @SuppressWarnings("WeakerAccess")
+    public static final String TASK_ASSIGNOR_CLASS_CONFIG = "task.assignor.class";
+    private static final String TASK_ASSIGNOR_CLASS_DOC = "A task assignor class or class name implementing the <code>" +
+                                                          TaskAssignor.class.getName() + "</code> interface. Defaults to the <code>HighAvailabilityTaskAssignor</code> class.";
+
+    public static final String LOG_SUMMARY_INTERVAL_MS_CONFIG = "log.summary.interval.ms";
+    private static final String LOG_SUMMARY_INTERVAL_MS_DOC = "This configuration controls the output interval for summary information.\n" +
+            "If greater or equal to 0, the summary log will be output according to the set time interval;\n" +
+            "If less than 0, summary output is disabled.";
+
+    // Existing properties...
+}
+StreamThread.java
+Initialize the new property: Ensure the new property is correctly initialized.
+Add conditional logging: Add the conditional logging based on the new property.
+public class StreamThread {
+    private final long logSummaryIntervalMs;
+    private long lastLogSummaryMs = 0L;
+
+    public StreamThread(StreamsConfig config) {
+        this.eosEnabled = eosEnabled(config);
+        this.processingMode = processingMode(config);
+        this.stateUpdaterEnabled = InternalConfig.getStateUpdaterEnabled(config.originals());
+        this.processingThreadsEnabled = InternalConfig.getProcessingThreadsEnabled(config.originals());
+        this.logSummaryIntervalMs = config.getLong(StreamsConfig.LOG_SUMMARY_INTERVAL_MS_CONFIG);
+    }
+
+    /**
+     * One iteration of a thread includes the following steps:
+     *
+     * 1. poll records from main consumer and add to buffer;
+     * 2. check the task manager for any exceptions to be handled
+     * 3. commit all tasks if necessary;
+     *
+     * @throws IllegalStateException If store gets registered after initialized is already finished
+     * @throws StreamsException      If the store's change log does not contain the partition
+     * @throws TaskMigratedException If another thread wrote to the changelog topic that is currently restored
+     *                               or if committing offsets failed (non-EOS)
+     *                               or if the task producer got fenced (EOS)
+     */
+    // Visible for testing
+    void runOnceWithProcessingThreads() {
+        final long startMs = time.milliseconds();
+        now = startMs;
+
+        final long pollLatency;
+        taskManager.resumePollingForPartitionsWithAvailableSpace();
+        pollLatency = pollPhase();
+
+        // Shutdown hook could potentially be triggered and transit the thread state to PENDING_SHUTDOWN during #pollRequests().
+        // The task manager internal states could be uninitialized if the state transition happens during #onPartitionsAssigned().
+        // Should only proceed when the thread is still running after #pollRequests(), because no external state mutation
+        // could affect the task manager state beyond this point within #runOnce().
+        if (!isRunning()) {
+            log.debug("Thread state is already {}, skipping the run once call after poll request", state);
+            return;
+        }
+
+        long totalCommitLatency = 0L;
+        if (isRunning()) {
+
+            taskManager.updateLags();
+
+            checkStateUpdater();
+
+            taskManager.maybeThrowTaskExceptionsFromProcessingThreads();
+            taskManager.signalTaskExecutors();
+
+            final long beforeCommitMs = now;
+            final int committed = maybeCommit();
+            final long commitLatency = Math.max(now - beforeCommitMs, 0);
+            totalCommitLatency += commitLatency;
+            if (committed > 0) {
+                totalCommittedSinceLastSummary += committed;
+                commitSensor.record(commitLatency / (double) committed, now);
+
+                if (log.isDebugEnabled()) {
+                    log.debug("Committed all active tasks {} and standby tasks {} in {}ms",
+                        taskManager.activeTaskIds(), taskManager.standbyTaskIds(), commitLatency);
+                }
+            }
+        }
+
+        now = time.milliseconds();
+        final long runOnceLatency = now - startMs;
+        pollRatioSensor.record((double) pollLatency / runOnceLatency, now);
+        commitRatioSensor.record((double) totalCommitLatency / runOnceLatency, now);
+
+        if (logSummaryIntervalMs > 0 && now - lastLogSummaryMs > logSummaryIntervalMs) {
+            log.info("Committed {} total tasks since the last update", totalCommittedSinceLastSummary);
+
+            totalCommittedSinceLastSummary = 0L;
+            lastLogSummaryMs = now;
+        }
+    }
+}
+config-streams.html
+Document the new property: Ensure the new property is correctly documented.
+<h3>log.summary.interval.ms</h3>
+<p>Controls the interval at which processing summaries are logged. A non-negative value configures the summary logging interval, while a negative value disables summary logging. The default value is 120000 (2 minutes).</p>
+After making these changes, you should be able to resolve the conflicts and integrate the new configuration property and its usage into your target repository.

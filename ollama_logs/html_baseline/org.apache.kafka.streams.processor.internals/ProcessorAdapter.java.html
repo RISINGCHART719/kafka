@@ -1,0 +1,82 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>ProcessorAdapter.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">streams</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.streams.processor.internals</a> &gt; <span class="el_source">ProcessorAdapter.java</span></div><h1>ProcessorAdapter.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.streams.processor.internals;
+
+
+import org.apache.kafka.streams.processor.api.Processor;
+import org.apache.kafka.streams.processor.api.ProcessorContext;
+import org.apache.kafka.streams.processor.api.Record;
+
+@SuppressWarnings(&quot;deprecation&quot;) // Old PAPI compatibility
+public final class ProcessorAdapter&lt;KIn, VIn, KOut, VOut&gt; implements Processor&lt;KIn, VIn, KOut, VOut&gt; {
+    private final org.apache.kafka.streams.processor.Processor&lt;KIn, VIn&gt; delegate;
+    private InternalProcessorContext context;
+
+    public static &lt;KIn, VIn, KOut, VOut&gt; Processor&lt;KIn, VIn, KOut, VOut&gt; adapt(final org.apache.kafka.streams.processor.Processor&lt;KIn, VIn&gt; delegate) {
+<span class="pc bpc" id="L30" title="1 of 2 branches missed.">        if (delegate == null) {</span>
+<span class="nc" id="L31">            return null;</span>
+        } else {
+<span class="fc" id="L33">            return new ProcessorAdapter&lt;&gt;(delegate);</span>
+        }
+    }
+
+    @SuppressWarnings({&quot;rawtypes&quot;, &quot;unchecked&quot;})
+    public static &lt;KIn, VIn, KOut, VOut&gt; Processor&lt;KIn, VIn, KOut, VOut&gt; adaptRaw(final org.apache.kafka.streams.processor.Processor delegate) {
+<span class="nc bnc" id="L39" title="All 2 branches missed.">        if (delegate == null) {</span>
+<span class="nc" id="L40">            return null;</span>
+        } else {
+<span class="nc" id="L42">            return new ProcessorAdapter&lt;&gt;(delegate);</span>
+        }
+    }
+
+<span class="fc" id="L46">    private ProcessorAdapter(final org.apache.kafka.streams.processor.Processor&lt;KIn, VIn&gt; delegate) {</span>
+<span class="fc" id="L47">        this.delegate = delegate;</span>
+<span class="fc" id="L48">    }</span>
+
+    @Override
+    public void init(final ProcessorContext&lt;KOut, VOut&gt; context) {
+        // It only makes sense to use this adapter internally to Streams, in which case
+        // all contexts are implementations of InternalProcessorContext.
+        // This would fail if someone were to use this adapter in a unit test where
+        // the context only implements api.ProcessorContext.
+<span class="fc" id="L56">        this.context = (InternalProcessorContext) context;</span>
+<span class="fc" id="L57">        delegate.init((org.apache.kafka.streams.processor.ProcessorContext) context);</span>
+<span class="fc" id="L58">    }</span>
+
+    @Override
+    public void process(final Record&lt;KIn, VIn&gt; record) {
+<span class="fc" id="L62">        final ProcessorRecordContext processorRecordContext = context.recordContext();</span>
+        try {
+<span class="fc" id="L64">            context.setRecordContext(new ProcessorRecordContext(</span>
+<span class="fc" id="L65">                record.timestamp(),</span>
+<span class="fc" id="L66">                context.offset(),</span>
+<span class="fc" id="L67">                context.partition(),</span>
+<span class="fc" id="L68">                context.topic(),</span>
+<span class="fc" id="L69">                record.headers()</span>
+            ));
+<span class="fc" id="L71">            delegate.process(record.key(), record.value());</span>
+        } finally {
+<span class="fc" id="L73">            context.setRecordContext(processorRecordContext);</span>
+        }
+<span class="fc" id="L75">    }</span>
+
+    @Override
+    public void close() {
+<span class="fc" id="L79">        delegate.close();</span>
+<span class="fc" id="L80">    }</span>
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

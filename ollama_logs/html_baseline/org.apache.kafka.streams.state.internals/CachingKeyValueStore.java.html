@@ -1,0 +1,369 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>CachingKeyValueStore.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">streams</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.streams.state.internals</a> &gt; <span class="el_source">CachingKeyValueStore.java</span></div><h1>CachingKeyValueStore.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.streams.state.internals;
+
+import org.apache.kafka.common.serialization.Serializer;
+import org.apache.kafka.common.utils.Bytes;
+import org.apache.kafka.streams.KeyValue;
+import org.apache.kafka.streams.processor.ProcessorContext;
+import org.apache.kafka.streams.processor.StateStore;
+import org.apache.kafka.streams.processor.StateStoreContext;
+import org.apache.kafka.streams.processor.internals.InternalProcessorContext;
+import org.apache.kafka.streams.processor.internals.ProcessorRecordContext;
+import org.apache.kafka.streams.state.KeyValueIterator;
+import org.apache.kafka.streams.state.KeyValueStore;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.util.LinkedList;
+import java.util.List;
+import java.util.Objects;
+import java.util.concurrent.locks.Lock;
+import java.util.concurrent.locks.ReadWriteLock;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
+
+import static org.apache.kafka.streams.processor.internals.ProcessorContextUtils.asInternalProcessorContext;
+import static org.apache.kafka.streams.state.internals.ExceptionUtils.executeAll;
+import static org.apache.kafka.streams.state.internals.ExceptionUtils.throwSuppressed;
+
+public class CachingKeyValueStore
+    extends WrappedStateStore&lt;KeyValueStore&lt;Bytes, byte[]&gt;, byte[], byte[]&gt;
+    implements KeyValueStore&lt;Bytes, byte[]&gt;, CachedStateStore&lt;byte[], byte[]&gt; {
+
+<span class="fc" id="L47">    private static final Logger LOG = LoggerFactory.getLogger(CachingKeyValueStore.class);</span>
+
+    private CacheFlushListener&lt;byte[], byte[]&gt; flushListener;
+    private boolean sendOldValues;
+    private String cacheName;
+    private InternalProcessorContext context;
+    private Thread streamThread;
+<span class="fc" id="L54">    private final ReadWriteLock lock = new ReentrantReadWriteLock();</span>
+
+    CachingKeyValueStore(final KeyValueStore&lt;Bytes, byte[]&gt; underlying) {
+<span class="fc" id="L57">        super(underlying);</span>
+<span class="fc" id="L58">    }</span>
+
+    @Deprecated
+    @Override
+    public void init(final ProcessorContext context,
+                     final StateStore root) {
+<span class="nc" id="L64">        initInternal(asInternalProcessorContext(context));</span>
+<span class="nc" id="L65">        super.init(context, root);</span>
+        // save the stream thread as we only ever want to trigger a flush
+        // when the stream thread is the current thread.
+<span class="nc" id="L68">        streamThread = Thread.currentThread();</span>
+<span class="nc" id="L69">    }</span>
+
+    @Override
+    public void init(final StateStoreContext context,
+                     final StateStore root) {
+<span class="fc" id="L74">        initInternal(asInternalProcessorContext(context));</span>
+<span class="fc" id="L75">        super.init(context, root);</span>
+        // save the stream thread as we only ever want to trigger a flush
+        // when the stream thread is the current thread.
+<span class="fc" id="L78">        streamThread = Thread.currentThread();</span>
+<span class="fc" id="L79">    }</span>
+
+    private void initInternal(final InternalProcessorContext context) {
+<span class="fc" id="L82">        this.context = context;</span>
+
+<span class="fc" id="L84">        this.cacheName = ThreadCache.nameSpaceFromTaskIdAndStore(context.taskId().toString(), name());</span>
+<span class="fc" id="L85">        this.context.registerCacheFlushListener(cacheName, entries -&gt; {</span>
+<span class="nc bnc" id="L86" title="All 2 branches missed.">            for (final ThreadCache.DirtyEntry entry : entries) {</span>
+<span class="nc" id="L87">                putAndMaybeForward(entry, context);</span>
+<span class="nc" id="L88">            }</span>
+<span class="nc" id="L89">        });</span>
+<span class="fc" id="L90">    }</span>
+
+    private void putAndMaybeForward(final ThreadCache.DirtyEntry entry,
+                                    final InternalProcessorContext context) {
+<span class="nc bnc" id="L94" title="All 2 branches missed.">        if (flushListener != null) {</span>
+<span class="nc" id="L95">            final byte[] rawNewValue = entry.newValue();</span>
+<span class="nc bnc" id="L96" title="All 4 branches missed.">            final byte[] rawOldValue = rawNewValue == null || sendOldValues ? wrapped().get(entry.key()) : null;</span>
+
+            // this is an optimization: if this key did not exist in underlying store and also not in the cache,
+            // we can skip flushing to downstream as well as writing to underlying store
+<span class="nc bnc" id="L100" title="All 4 branches missed.">            if (rawNewValue != null || rawOldValue != null) {</span>
+                // we need to get the old values if needed, and then put to store, and then flush
+<span class="nc" id="L102">                wrapped().put(entry.key(), entry.newValue());</span>
+
+<span class="nc" id="L104">                final ProcessorRecordContext current = context.recordContext();</span>
+<span class="nc" id="L105">                context.setRecordContext(entry.entry().context());</span>
+                try {
+<span class="nc" id="L107">                    flushListener.apply(</span>
+<span class="nc" id="L108">                        entry.key().get(),</span>
+                        rawNewValue,
+<span class="nc bnc" id="L110" title="All 2 branches missed.">                        sendOldValues ? rawOldValue : null,</span>
+<span class="nc" id="L111">                        entry.entry().context().timestamp());</span>
+                } finally {
+<span class="nc" id="L113">                    context.setRecordContext(current);</span>
+                }
+            }
+<span class="nc" id="L116">        } else {</span>
+<span class="nc" id="L117">            wrapped().put(entry.key(), entry.newValue());</span>
+        }
+<span class="nc" id="L119">    }</span>
+
+    @Override
+    public boolean setFlushListener(final CacheFlushListener&lt;byte[], byte[]&gt; flushListener,
+                                    final boolean sendOldValues) {
+<span class="fc" id="L124">        this.flushListener = flushListener;</span>
+<span class="fc" id="L125">        this.sendOldValues = sendOldValues;</span>
+
+<span class="fc" id="L127">        return true;</span>
+    }
+
+    @Override
+    public void put(final Bytes key,
+                    final byte[] value) {
+<span class="nc" id="L133">        Objects.requireNonNull(key, &quot;key cannot be null&quot;);</span>
+<span class="nc" id="L134">        validateStoreOpen();</span>
+<span class="nc" id="L135">        lock.writeLock().lock();</span>
+        try {
+<span class="nc" id="L137">            validateStoreOpen();</span>
+            // for null bytes, we still put it into cache indicating tombstones
+<span class="nc" id="L139">            putInternal(key, value);</span>
+        } finally {
+<span class="nc" id="L141">            lock.writeLock().unlock();</span>
+        }
+<span class="nc" id="L143">    }</span>
+
+    private void putInternal(final Bytes key,
+                             final byte[] value) {
+<span class="nc" id="L147">        context.cache().put(</span>
+            cacheName,
+            key,
+            new LRUCacheEntry(
+                value,
+<span class="nc" id="L152">                context.headers(),</span>
+                true,
+<span class="nc" id="L154">                context.offset(),</span>
+<span class="nc" id="L155">                context.timestamp(),</span>
+<span class="nc" id="L156">                context.partition(),</span>
+<span class="nc" id="L157">                context.topic()));</span>
+<span class="nc" id="L158">    }</span>
+
+    @Override
+    public byte[] putIfAbsent(final Bytes key,
+                              final byte[] value) {
+<span class="nc" id="L163">        Objects.requireNonNull(key, &quot;key cannot be null&quot;);</span>
+<span class="nc" id="L164">        validateStoreOpen();</span>
+<span class="nc" id="L165">        lock.writeLock().lock();</span>
+        try {
+<span class="nc" id="L167">            validateStoreOpen();</span>
+<span class="nc" id="L168">            final byte[] v = getInternal(key);</span>
+<span class="nc bnc" id="L169" title="All 2 branches missed.">            if (v == null) {</span>
+<span class="nc" id="L170">                putInternal(key, value);</span>
+            }
+<span class="nc" id="L172">            return v;</span>
+        } finally {
+<span class="nc" id="L174">            lock.writeLock().unlock();</span>
+        }
+    }
+
+    @Override
+    public void putAll(final List&lt;KeyValue&lt;Bytes, byte[]&gt;&gt; entries) {
+<span class="nc" id="L180">        validateStoreOpen();</span>
+<span class="nc" id="L181">        lock.writeLock().lock();</span>
+        try {
+<span class="nc" id="L183">            validateStoreOpen();</span>
+<span class="nc bnc" id="L184" title="All 2 branches missed.">            for (final KeyValue&lt;Bytes, byte[]&gt; entry : entries) {</span>
+<span class="nc" id="L185">                Objects.requireNonNull(entry.key, &quot;key cannot be null&quot;);</span>
+<span class="nc" id="L186">                put(entry.key, entry.value);</span>
+<span class="nc" id="L187">            }</span>
+        } finally {
+<span class="nc" id="L189">            lock.writeLock().unlock();</span>
+        }
+<span class="nc" id="L191">    }</span>
+
+    @Override
+    public byte[] delete(final Bytes key) {
+<span class="nc" id="L195">        Objects.requireNonNull(key, &quot;key cannot be null&quot;);</span>
+<span class="nc" id="L196">        validateStoreOpen();</span>
+<span class="nc" id="L197">        lock.writeLock().lock();</span>
+        try {
+<span class="nc" id="L199">            validateStoreOpen();</span>
+<span class="nc" id="L200">            return deleteInternal(key);</span>
+        } finally {
+<span class="nc" id="L202">            lock.writeLock().unlock();</span>
+        }
+    }
+
+    private byte[] deleteInternal(final Bytes key) {
+<span class="nc" id="L207">        final byte[] v = getInternal(key);</span>
+<span class="nc" id="L208">        putInternal(key, null);</span>
+<span class="nc" id="L209">        return v;</span>
+    }
+
+    @Override
+    public byte[] get(final Bytes key) {
+<span class="nc" id="L214">        Objects.requireNonNull(key, &quot;key cannot be null&quot;);</span>
+<span class="nc" id="L215">        validateStoreOpen();</span>
+        final Lock theLock;
+<span class="nc bnc" id="L217" title="All 2 branches missed.">        if (Thread.currentThread().equals(streamThread)) {</span>
+<span class="nc" id="L218">            theLock = lock.writeLock();</span>
+        } else {
+<span class="nc" id="L220">            theLock = lock.readLock();</span>
+        }
+<span class="nc" id="L222">        theLock.lock();</span>
+        try {
+<span class="nc" id="L224">            validateStoreOpen();</span>
+<span class="nc" id="L225">            return getInternal(key);</span>
+        } finally {
+<span class="nc" id="L227">            theLock.unlock();</span>
+        }
+    }
+
+    private byte[] getInternal(final Bytes key) {
+<span class="nc" id="L232">        LRUCacheEntry entry = null;</span>
+<span class="nc bnc" id="L233" title="All 2 branches missed.">        if (context.cache() != null) {</span>
+<span class="nc" id="L234">            entry = context.cache().get(cacheName, key);</span>
+        }
+<span class="nc bnc" id="L236" title="All 2 branches missed.">        if (entry == null) {</span>
+<span class="nc" id="L237">            final byte[] rawValue = wrapped().get(key);</span>
+<span class="nc bnc" id="L238" title="All 2 branches missed.">            if (rawValue == null) {</span>
+<span class="nc" id="L239">                return null;</span>
+            }
+            // only update the cache if this call is on the streamThread
+            // as we don't want other threads to trigger an eviction/flush
+<span class="nc bnc" id="L243" title="All 2 branches missed.">            if (Thread.currentThread().equals(streamThread)) {</span>
+<span class="nc" id="L244">                context.cache().put(cacheName, key, new LRUCacheEntry(rawValue));</span>
+            }
+<span class="nc" id="L246">            return rawValue;</span>
+        } else {
+<span class="nc" id="L248">            return entry.value();</span>
+        }
+    }
+
+    @Override
+    public KeyValueIterator&lt;Bytes, byte[]&gt; range(final Bytes from,
+                                                 final Bytes to) {
+<span class="nc bnc" id="L255" title="All 2 branches missed.">        if (from.compareTo(to) &gt; 0) {</span>
+<span class="nc" id="L256">            LOG.warn(&quot;Returning empty iterator for fetch with invalid key range: from &gt; to. &quot; +</span>
+                &quot;This may be due to range arguments set in the wrong order, &quot; +
+                &quot;or serdes that don't preserve ordering when lexicographically comparing the serialized bytes. &quot; +
+                &quot;Note that the built-in numerical serdes do not follow this for negative numbers&quot;);
+<span class="nc" id="L260">            return KeyValueIterators.emptyIterator();</span>
+        }
+
+<span class="nc" id="L263">        validateStoreOpen();</span>
+<span class="nc" id="L264">        final KeyValueIterator&lt;Bytes, byte[]&gt; storeIterator = wrapped().range(from, to);</span>
+<span class="nc" id="L265">        final ThreadCache.MemoryLRUCacheBytesIterator cacheIterator = context.cache().range(cacheName, from, to);</span>
+<span class="nc" id="L266">        return new MergedSortedCacheKeyValueBytesStoreIterator(cacheIterator, storeIterator, true);</span>
+    }
+
+    @Override
+    public KeyValueIterator&lt;Bytes, byte[]&gt; reverseRange(final Bytes from,
+                                                        final Bytes to) {
+<span class="nc bnc" id="L272" title="All 2 branches missed.">        if (from.compareTo(to) &gt; 0) {</span>
+<span class="nc" id="L273">            LOG.warn(&quot;Returning empty iterator for fetch with invalid key range: from &gt; to. &quot; +</span>
+                &quot;This may be due to range arguments set in the wrong order, &quot; +
+                &quot;or serdes that don't preserve ordering when lexicographically comparing the serialized bytes. &quot; +
+                &quot;Note that the built-in numerical serdes do not follow this for negative numbers&quot;);
+<span class="nc" id="L277">            return KeyValueIterators.emptyIterator();</span>
+        }
+
+<span class="nc" id="L280">        validateStoreOpen();</span>
+<span class="nc" id="L281">        final KeyValueIterator&lt;Bytes, byte[]&gt; storeIterator = wrapped().reverseRange(from, to);</span>
+<span class="nc" id="L282">        final ThreadCache.MemoryLRUCacheBytesIterator cacheIterator = context.cache().reverseRange(cacheName, from, to);</span>
+<span class="nc" id="L283">        return new MergedSortedCacheKeyValueBytesStoreIterator(cacheIterator, storeIterator, false);</span>
+    }
+
+    @Override
+    public KeyValueIterator&lt;Bytes, byte[]&gt; all() {
+<span class="nc" id="L288">        validateStoreOpen();</span>
+<span class="nc" id="L289">        final KeyValueIterator&lt;Bytes, byte[]&gt; storeIterator =</span>
+<span class="nc" id="L290">            new DelegatingPeekingKeyValueIterator&lt;&gt;(this.name(), wrapped().all());</span>
+<span class="nc" id="L291">        final ThreadCache.MemoryLRUCacheBytesIterator cacheIterator = context.cache().all(cacheName);</span>
+<span class="nc" id="L292">        return new MergedSortedCacheKeyValueBytesStoreIterator(cacheIterator, storeIterator, true);</span>
+    }
+
+    @Override
+    public &lt;PS extends Serializer&lt;P&gt;, P&gt; KeyValueIterator&lt;Bytes, byte[]&gt; prefixScan(final P prefix, final PS prefixKeySerializer) {
+<span class="nc" id="L297">        validateStoreOpen();</span>
+<span class="nc" id="L298">        final KeyValueIterator&lt;Bytes, byte[]&gt; storeIterator = wrapped().prefixScan(prefix, prefixKeySerializer);</span>
+<span class="nc" id="L299">        final Bytes from = Bytes.wrap(prefixKeySerializer.serialize(null, prefix));</span>
+<span class="nc" id="L300">        final Bytes to = Bytes.increment(from);</span>
+<span class="nc" id="L301">        final ThreadCache.MemoryLRUCacheBytesIterator cacheIterator = context.cache().range(cacheName, from, to, false);</span>
+<span class="nc" id="L302">        return new MergedSortedCacheKeyValueBytesStoreIterator(cacheIterator, storeIterator, true);</span>
+    }
+
+    @Override
+    public KeyValueIterator&lt;Bytes, byte[]&gt; reverseAll() {
+<span class="nc" id="L307">        validateStoreOpen();</span>
+<span class="nc" id="L308">        final KeyValueIterator&lt;Bytes, byte[]&gt; storeIterator =</span>
+<span class="nc" id="L309">            new DelegatingPeekingKeyValueIterator&lt;&gt;(this.name(), wrapped().reverseAll());</span>
+<span class="nc" id="L310">        final ThreadCache.MemoryLRUCacheBytesIterator cacheIterator = context.cache().reverseAll(cacheName);</span>
+<span class="nc" id="L311">        return new MergedSortedCacheKeyValueBytesStoreIterator(cacheIterator, storeIterator, false);</span>
+    }
+
+    @Override
+    public long approximateNumEntries() {
+<span class="fc" id="L316">        validateStoreOpen();</span>
+<span class="fc" id="L317">        lock.readLock().lock();</span>
+        try {
+<span class="fc" id="L319">            validateStoreOpen();</span>
+<span class="fc" id="L320">            return wrapped().approximateNumEntries();</span>
+        } finally {
+<span class="fc" id="L322">            lock.readLock().unlock();</span>
+        }
+    }
+
+    @Override
+    public void flush() {
+<span class="fc" id="L328">        validateStoreOpen();</span>
+<span class="fc" id="L329">        lock.writeLock().lock();</span>
+        try {
+<span class="fc" id="L331">            validateStoreOpen();</span>
+<span class="fc" id="L332">            context.cache().flush(cacheName);</span>
+<span class="fc" id="L333">            wrapped().flush();</span>
+        } finally {
+<span class="fc" id="L335">            lock.writeLock().unlock();</span>
+        }
+<span class="fc" id="L337">    }</span>
+
+    @Override
+    public void flushCache() {
+<span class="nc" id="L341">        validateStoreOpen();</span>
+<span class="nc" id="L342">        lock.writeLock().lock();</span>
+        try {
+<span class="nc" id="L344">            validateStoreOpen();</span>
+<span class="nc" id="L345">            context.cache().flush(cacheName);</span>
+        } finally {
+<span class="nc" id="L347">            lock.writeLock().unlock();</span>
+        }
+<span class="nc" id="L349">    }</span>
+
+    @Override
+    public void close() {
+<span class="fc" id="L353">        lock.writeLock().lock();</span>
+        try {
+<span class="fc" id="L355">            final LinkedList&lt;RuntimeException&gt; suppressed = executeAll(</span>
+<span class="fc" id="L356">                () -&gt; context.cache().flush(cacheName),</span>
+<span class="fc" id="L357">                () -&gt; context.cache().close(cacheName),</span>
+<span class="fc" id="L358">                wrapped()::close</span>
+            );
+<span class="pc bpc" id="L360" title="1 of 2 branches missed.">            if (!suppressed.isEmpty()) {</span>
+<span class="nc" id="L361">                throwSuppressed(&quot;Caught an exception while closing caching key value store for store &quot; + name(),</span>
+                    suppressed);
+            }
+        } finally {
+<span class="fc" id="L365">            lock.writeLock().unlock();</span>
+        }
+<span class="fc" id="L367">    }</span>
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

@@ -1,0 +1,439 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>GlobalStateManagerImpl.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">streams</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.streams.processor.internals</a> &gt; <span class="el_source">GlobalStateManagerImpl.java</span></div><h1>GlobalStateManagerImpl.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.streams.processor.internals;
+
+import org.apache.kafka.clients.consumer.Consumer;
+import org.apache.kafka.clients.consumer.ConsumerConfig;
+import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.kafka.clients.consumer.ConsumerRecords;
+import org.apache.kafka.common.PartitionInfo;
+import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.errors.TimeoutException;
+import org.apache.kafka.common.serialization.ByteArrayDeserializer;
+import org.apache.kafka.common.utils.FixedOrderMap;
+import org.apache.kafka.common.utils.LogContext;
+import org.apache.kafka.common.utils.Time;
+import org.apache.kafka.streams.StreamsConfig;
+import org.apache.kafka.streams.errors.ProcessorStateException;
+import org.apache.kafka.streams.errors.StreamsException;
+import org.apache.kafka.streams.processor.StateRestoreCallback;
+import org.apache.kafka.streams.processor.StateRestoreListener;
+import org.apache.kafka.streams.processor.StateStore;
+import org.apache.kafka.streams.processor.StateStoreContext;
+import org.apache.kafka.streams.processor.internals.Task.TaskType;
+import org.apache.kafka.streams.state.internals.OffsetCheckpoint;
+import org.apache.kafka.streams.state.internals.RecordConverter;
+import org.slf4j.Logger;
+
+import java.io.File;
+import java.io.IOException;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.function.Supplier;
+
+import static org.apache.kafka.streams.processor.internals.StateManagerUtil.CHECKPOINT_FILE_NAME;
+import static org.apache.kafka.streams.processor.internals.StateManagerUtil.converterForStore;
+
+/**
+ * This class is responsible for the initialization, restoration, closing, flushing etc
+ * of Global State Stores. There is only ever 1 instance of this class per Application Instance.
+ */
+public class GlobalStateManagerImpl implements GlobalStateManager {
+    private final static long NO_DEADLINE = -1L;
+
+    private final Time time;
+    private final Logger log;
+    private final File baseDir;
+    private final long taskTimeoutMs;
+    private final ProcessorTopology topology;
+    private final OffsetCheckpoint checkpointFile;
+    private final Duration pollMsPlusRequestTimeout;
+    private final Consumer&lt;byte[], byte[]&gt; globalConsumer;
+    private final StateRestoreListener stateRestoreListener;
+    private final Map&lt;TopicPartition, Long&gt; checkpointFileCache;
+    private final Map&lt;String, String&gt; storeToChangelogTopic;
+<span class="nc" id="L76">    private final Set&lt;String&gt; globalStoreNames = new HashSet&lt;&gt;();</span>
+<span class="nc" id="L77">    private final Set&lt;String&gt; globalNonPersistentStoresTopics = new HashSet&lt;&gt;();</span>
+<span class="nc" id="L78">    private final FixedOrderMap&lt;String, Optional&lt;StateStore&gt;&gt; globalStores = new FixedOrderMap&lt;&gt;();</span>
+
+    private InternalProcessorContext globalProcessorContext;
+
+    public GlobalStateManagerImpl(final LogContext logContext,
+                                  final Time time,
+                                  final ProcessorTopology topology,
+                                  final Consumer&lt;byte[], byte[]&gt; globalConsumer,
+                                  final StateDirectory stateDirectory,
+                                  final StateRestoreListener stateRestoreListener,
+<span class="nc" id="L88">                                  final StreamsConfig config) {</span>
+<span class="nc" id="L89">        this.time = time;</span>
+<span class="nc" id="L90">        this.topology = topology;</span>
+<span class="nc" id="L91">        baseDir = stateDirectory.globalStateDir();</span>
+<span class="nc" id="L92">        storeToChangelogTopic = topology.storeToChangelogTopic();</span>
+<span class="nc" id="L93">        checkpointFile = new OffsetCheckpoint(new File(baseDir, CHECKPOINT_FILE_NAME));</span>
+<span class="nc" id="L94">        checkpointFileCache = new HashMap&lt;&gt;();</span>
+
+        // Find non persistent store's topics
+<span class="nc bnc" id="L97" title="All 2 branches missed.">        for (final StateStore store : topology.globalStateStores()) {</span>
+<span class="nc" id="L98">            globalStoreNames.add(store.name());</span>
+<span class="nc bnc" id="L99" title="All 2 branches missed.">            if (!store.persistent()) {</span>
+<span class="nc" id="L100">                globalNonPersistentStoresTopics.add(changelogFor(store.name()));</span>
+            }
+<span class="nc" id="L102">        }</span>
+
+<span class="nc" id="L104">        log = logContext.logger(GlobalStateManagerImpl.class);</span>
+<span class="nc" id="L105">        this.globalConsumer = globalConsumer;</span>
+<span class="nc" id="L106">        this.stateRestoreListener = stateRestoreListener;</span>
+
+<span class="nc" id="L108">        final Map&lt;String, Object&gt; consumerProps = config.getGlobalConsumerConfigs(&quot;dummy&quot;);</span>
+        // need to add mandatory configs; otherwise `QuietConsumerConfig` throws
+<span class="nc" id="L110">        consumerProps.put(ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, ByteArrayDeserializer.class);</span>
+<span class="nc" id="L111">        consumerProps.put(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, ByteArrayDeserializer.class);</span>
+<span class="nc" id="L112">        final int requestTimeoutMs = new ClientUtils.QuietConsumerConfig(consumerProps)</span>
+<span class="nc" id="L113">            .getInt(ConsumerConfig.REQUEST_TIMEOUT_MS_CONFIG);</span>
+<span class="nc" id="L114">        pollMsPlusRequestTimeout = Duration.ofMillis(</span>
+<span class="nc" id="L115">            config.getLong(StreamsConfig.POLL_MS_CONFIG) + requestTimeoutMs</span>
+        );
+<span class="nc" id="L117">        taskTimeoutMs = config.getLong(StreamsConfig.TASK_TIMEOUT_MS_CONFIG);</span>
+<span class="nc" id="L118">    }</span>
+
+    @Override
+    public void setGlobalProcessorContext(final InternalProcessorContext globalProcessorContext) {
+<span class="nc" id="L122">        this.globalProcessorContext = globalProcessorContext;</span>
+<span class="nc" id="L123">    }</span>
+
+    @Override
+    public Set&lt;String&gt; initialize() {
+        try {
+<span class="nc" id="L128">            checkpointFileCache.putAll(checkpointFile.read());</span>
+<span class="nc" id="L129">        } catch (final IOException e) {</span>
+<span class="nc" id="L130">            throw new StreamsException(&quot;Failed to read checkpoints for global state globalStores&quot;, e);</span>
+<span class="nc" id="L131">        }</span>
+
+<span class="nc" id="L133">        final Set&lt;String&gt; changelogTopics = new HashSet&lt;&gt;();</span>
+<span class="nc bnc" id="L134" title="All 2 branches missed.">        for (final StateStore stateStore : topology.globalStateStores()) {</span>
+<span class="nc" id="L135">            final String sourceTopic = storeToChangelogTopic.get(stateStore.name());</span>
+<span class="nc" id="L136">            changelogTopics.add(sourceTopic);</span>
+<span class="nc" id="L137">            stateStore.init((StateStoreContext) globalProcessorContext, stateStore);</span>
+<span class="nc" id="L138">        }</span>
+
+        // make sure each topic-partition from checkpointFileCache is associated with a global state store
+<span class="nc" id="L141">        checkpointFileCache.keySet().forEach(tp -&gt; {</span>
+<span class="nc bnc" id="L142" title="All 2 branches missed.">            if (!changelogTopics.contains(tp.topic())) {</span>
+<span class="nc" id="L143">                log.error(</span>
+                    &quot;Encountered a topic-partition in the global checkpoint file not associated with any global&quot; +
+                        &quot; state store, topic-partition: {}, checkpoint file: {}. If this topic-partition is no longer valid,&quot; +
+                        &quot; an application reset and state store directory cleanup will be required.&quot;,
+<span class="nc" id="L147">                    tp.topic(),</span>
+<span class="nc" id="L148">                    checkpointFile.toString()</span>
+                );
+<span class="nc" id="L150">                throw new StreamsException(&quot;Encountered a topic-partition not associated with any global state store&quot;);</span>
+            }
+<span class="nc" id="L152">        });</span>
+<span class="nc" id="L153">        return Collections.unmodifiableSet(globalStoreNames);</span>
+    }
+
+    public StateStore getGlobalStore(final String name) {
+<span class="nc" id="L157">        return globalStores.getOrDefault(name, Optional.empty()).orElse(null);</span>
+    }
+
+    @Override
+    public StateStore getStore(final String name) {
+<span class="nc" id="L162">        return getGlobalStore(name);</span>
+    }
+
+    public File baseDir() {
+<span class="nc" id="L166">        return baseDir;</span>
+    }
+
+    @Override
+    public void registerStore(final StateStore store, final StateRestoreCallback stateRestoreCallback) {
+<span class="nc" id="L171">        log.info(&quot;Restoring state for global store {}&quot;, store.name());</span>
+
+        // TODO (KAFKA-12887): we should not trigger user's exception handler for illegal-argument but always
+        // fail-crash; in this case we would not need to immediately close the state store before throwing
+<span class="nc bnc" id="L175" title="All 2 branches missed.">        if (globalStores.containsKey(store.name())) {</span>
+<span class="nc" id="L176">            store.close();</span>
+<span class="nc" id="L177">            throw new IllegalArgumentException(String.format(&quot;Global Store %s has already been registered&quot;, store.name()));</span>
+        }
+
+<span class="nc bnc" id="L180" title="All 2 branches missed.">        if (!globalStoreNames.contains(store.name())) {</span>
+<span class="nc" id="L181">            store.close();</span>
+<span class="nc" id="L182">            throw new IllegalArgumentException(String.format(&quot;Trying to register store %s that is not a known global store&quot;, store.name()));</span>
+        }
+
+        // register the store first, so that if later an exception is thrown then eventually while we call `close`
+        // on the state manager this state store would be closed as well
+<span class="nc" id="L187">        globalStores.put(store.name(), Optional.of(store));</span>
+
+<span class="nc bnc" id="L189" title="All 2 branches missed.">        if (stateRestoreCallback == null) {</span>
+<span class="nc" id="L190">            throw new IllegalArgumentException(String.format(&quot;The stateRestoreCallback provided for store %s was null&quot;, store.name()));</span>
+        }
+
+<span class="nc" id="L193">        final List&lt;TopicPartition&gt; topicPartitions = topicPartitionsForStore(store);</span>
+<span class="nc" id="L194">        final Map&lt;TopicPartition, Long&gt; highWatermarks = retryUntilSuccessOrThrowOnTaskTimeout(</span>
+<span class="nc" id="L195">            () -&gt; globalConsumer.endOffsets(topicPartitions),</span>
+<span class="nc" id="L196">            String.format(</span>
+                &quot;Failed to get offsets for partitions %s. The broker may be transiently unavailable at the moment.&quot;,
+                topicPartitions
+            )
+        );
+
+        try {
+<span class="nc" id="L203">            restoreState(</span>
+                stateRestoreCallback,
+                topicPartitions,
+                highWatermarks,
+<span class="nc" id="L207">                store.name(),</span>
+<span class="nc" id="L208">                converterForStore(store)</span>
+            );
+        } finally {
+<span class="nc" id="L211">            globalConsumer.unsubscribe();</span>
+        }
+<span class="nc" id="L213">    }</span>
+
+    private List&lt;TopicPartition&gt; topicPartitionsForStore(final StateStore store) {
+<span class="nc" id="L216">        final String sourceTopic = storeToChangelogTopic.get(store.name());</span>
+
+<span class="nc" id="L218">        final List&lt;PartitionInfo&gt; partitionInfos = retryUntilSuccessOrThrowOnTaskTimeout(</span>
+<span class="nc" id="L219">            () -&gt; globalConsumer.partitionsFor(sourceTopic),</span>
+<span class="nc" id="L220">            String.format(</span>
+                &quot;Failed to get partitions for topic %s. The broker may be transiently unavailable at the moment.&quot;,
+                sourceTopic
+            )
+        );
+
+<span class="nc bnc" id="L226" title="All 4 branches missed.">        if (partitionInfos == null || partitionInfos.isEmpty()) {</span>
+<span class="nc" id="L227">            throw new StreamsException(String.format(&quot;There are no partitions available for topic %s when initializing global store %s&quot;, sourceTopic, store.name()));</span>
+        }
+
+<span class="nc" id="L230">        final List&lt;TopicPartition&gt; topicPartitions = new ArrayList&lt;&gt;();</span>
+<span class="nc bnc" id="L231" title="All 2 branches missed.">        for (final PartitionInfo partition : partitionInfos) {</span>
+<span class="nc" id="L232">            topicPartitions.add(new TopicPartition(partition.topic(), partition.partition()));</span>
+<span class="nc" id="L233">        }</span>
+<span class="nc" id="L234">        return topicPartitions;</span>
+    }
+
+    private void restoreState(final StateRestoreCallback stateRestoreCallback,
+                              final List&lt;TopicPartition&gt; topicPartitions,
+                              final Map&lt;TopicPartition, Long&gt; highWatermarks,
+                              final String storeName,
+                              final RecordConverter recordConverter) {
+<span class="nc bnc" id="L242" title="All 2 branches missed.">        for (final TopicPartition topicPartition : topicPartitions) {</span>
+<span class="nc" id="L243">            long currentDeadline = NO_DEADLINE;</span>
+
+<span class="nc" id="L245">            globalConsumer.assign(Collections.singletonList(topicPartition));</span>
+            long offset;
+<span class="nc" id="L247">            final Long checkpoint = checkpointFileCache.get(topicPartition);</span>
+<span class="nc bnc" id="L248" title="All 2 branches missed.">            if (checkpoint != null) {</span>
+<span class="nc" id="L249">                globalConsumer.seek(topicPartition, checkpoint);</span>
+<span class="nc" id="L250">                offset = checkpoint;</span>
+            } else {
+<span class="nc" id="L252">                globalConsumer.seekToBeginning(Collections.singletonList(topicPartition));</span>
+<span class="nc" id="L253">                offset = getGlobalConsumerOffset(topicPartition);</span>
+            }
+
+<span class="nc" id="L256">            final Long highWatermark = highWatermarks.get(topicPartition);</span>
+<span class="nc" id="L257">            final RecordBatchingStateRestoreCallback stateRestoreAdapter =</span>
+<span class="nc" id="L258">                StateRestoreCallbackAdapter.adapt(stateRestoreCallback);</span>
+
+<span class="nc" id="L260">            stateRestoreListener.onRestoreStart(topicPartition, storeName, offset, highWatermark);</span>
+<span class="nc" id="L261">            long restoreCount = 0L;</span>
+
+<span class="nc bnc" id="L263" title="All 2 branches missed.">            while (offset &lt; highWatermark) {</span>
+                // we add `request.timeout.ms` to `poll.ms` because `poll.ms` might be too short
+                // to give a fetch request a fair chance to actually complete and we don't want to
+                // start `task.timeout.ms` too early
+                //
+                // TODO with https://issues.apache.org/jira/browse/KAFKA-10315 we can just call
+                //      `poll(pollMS)` without adding the request timeout and do a more precise
+                //      timeout handling
+<span class="nc" id="L271">                final ConsumerRecords&lt;byte[], byte[]&gt; records = globalConsumer.poll(pollMsPlusRequestTimeout);</span>
+<span class="nc bnc" id="L272" title="All 2 branches missed.">                if (records.isEmpty()) {</span>
+<span class="nc" id="L273">                    currentDeadline = maybeUpdateDeadlineOrThrow(currentDeadline);</span>
+                } else {
+<span class="nc" id="L275">                    currentDeadline = NO_DEADLINE;</span>
+                }
+
+<span class="nc" id="L278">                final List&lt;ConsumerRecord&lt;byte[], byte[]&gt;&gt; restoreRecords = new ArrayList&lt;&gt;();</span>
+<span class="nc bnc" id="L279" title="All 2 branches missed.">                for (final ConsumerRecord&lt;byte[], byte[]&gt; record : records.records(topicPartition)) {</span>
+<span class="nc bnc" id="L280" title="All 2 branches missed.">                    if (record.key() != null) {</span>
+<span class="nc" id="L281">                        restoreRecords.add(recordConverter.convert(record));</span>
+                    }
+<span class="nc" id="L283">                }</span>
+
+<span class="nc" id="L285">                offset = getGlobalConsumerOffset(topicPartition);</span>
+
+<span class="nc" id="L287">                stateRestoreAdapter.restoreBatch(restoreRecords);</span>
+<span class="nc" id="L288">                stateRestoreListener.onBatchRestored(topicPartition, storeName, offset, restoreRecords.size());</span>
+<span class="nc" id="L289">                restoreCount += restoreRecords.size();</span>
+<span class="nc" id="L290">            }</span>
+<span class="nc" id="L291">            stateRestoreListener.onRestoreEnd(topicPartition, storeName, restoreCount);</span>
+<span class="nc" id="L292">            checkpointFileCache.put(topicPartition, offset);</span>
+<span class="nc" id="L293">        }</span>
+<span class="nc" id="L294">    }</span>
+
+    private long getGlobalConsumerOffset(final TopicPartition topicPartition) {
+<span class="nc" id="L297">        return retryUntilSuccessOrThrowOnTaskTimeout(</span>
+<span class="nc" id="L298">            () -&gt; globalConsumer.position(topicPartition),</span>
+<span class="nc" id="L299">            String.format(</span>
+                &quot;Failed to get position for partition %s. The broker may be transiently unavailable at the moment.&quot;,
+                topicPartition
+            )
+        );
+    }
+
+    private &lt;R&gt; R retryUntilSuccessOrThrowOnTaskTimeout(final Supplier&lt;R&gt; supplier,
+                                                        final String errorMessage) {
+<span class="nc" id="L308">        long deadlineMs = NO_DEADLINE;</span>
+
+        do {
+            try {
+<span class="nc" id="L312">                return supplier.get();</span>
+<span class="nc" id="L313">            } catch (final TimeoutException retriableException) {</span>
+<span class="nc bnc" id="L314" title="All 2 branches missed.">                if (taskTimeoutMs == 0L) {</span>
+<span class="nc" id="L315">                    throw new StreamsException(</span>
+<span class="nc" id="L316">                        String.format(</span>
+                            &quot;Retrying is disabled. You can enable it by setting `%s` to a value larger than zero.&quot;,
+                            StreamsConfig.TASK_TIMEOUT_MS_CONFIG
+                        ),
+                        retriableException
+                    );
+                }
+
+<span class="nc" id="L324">                deadlineMs = maybeUpdateDeadlineOrThrow(deadlineMs);</span>
+
+<span class="nc" id="L326">                log.warn(errorMessage, retriableException);</span>
+            }
+<span class="nc" id="L328">        } while (true);</span>
+    }
+
+    private long maybeUpdateDeadlineOrThrow(final long currentDeadlineMs) {
+<span class="nc" id="L332">        final long currentWallClockMs = time.milliseconds();</span>
+
+<span class="nc bnc" id="L334" title="All 2 branches missed.">        if (currentDeadlineMs == NO_DEADLINE) {</span>
+<span class="nc" id="L335">            final long newDeadlineMs = currentWallClockMs + taskTimeoutMs;</span>
+<span class="nc bnc" id="L336" title="All 2 branches missed.">            return newDeadlineMs &lt; 0L ? Long.MAX_VALUE : newDeadlineMs;</span>
+<span class="nc bnc" id="L337" title="All 2 branches missed.">        } else if (currentWallClockMs &gt;= currentDeadlineMs) {</span>
+<span class="nc" id="L338">            throw new TimeoutException(String.format(</span>
+                &quot;Global task did not make progress to restore state within %d ms. Adjust `%s` if needed.&quot;,
+<span class="nc" id="L340">                currentWallClockMs - currentDeadlineMs + taskTimeoutMs,</span>
+                StreamsConfig.TASK_TIMEOUT_MS_CONFIG
+            ));
+        }
+
+<span class="nc" id="L345">        return currentDeadlineMs;</span>
+    }
+
+    @Override
+    public void flush() {
+<span class="nc" id="L350">        log.debug(&quot;Flushing all global globalStores registered in the state manager&quot;);</span>
+<span class="nc bnc" id="L351" title="All 2 branches missed.">        for (final Map.Entry&lt;String, Optional&lt;StateStore&gt;&gt; entry : globalStores.entrySet()) {</span>
+<span class="nc bnc" id="L352" title="All 2 branches missed.">            if (entry.getValue().isPresent()) {</span>
+<span class="nc" id="L353">                final StateStore store = entry.getValue().get();</span>
+                try {
+<span class="nc" id="L355">                    log.trace(&quot;Flushing global store={}&quot;, store.name());</span>
+<span class="nc" id="L356">                    store.flush();</span>
+<span class="nc" id="L357">                } catch (final RuntimeException e) {</span>
+<span class="nc" id="L358">                    throw new ProcessorStateException(</span>
+<span class="nc" id="L359">                        String.format(&quot;Failed to flush global state store %s&quot;, store.name()),</span>
+                        e
+                    );
+<span class="nc" id="L362">                }</span>
+<span class="nc" id="L363">            } else {</span>
+<span class="nc" id="L364">                throw new IllegalStateException(&quot;Expected &quot; + entry.getKey() + &quot; to have been initialized&quot;);</span>
+            }
+<span class="nc" id="L366">        }</span>
+<span class="nc" id="L367">    }</span>
+
+    @Override
+    public void close() {
+<span class="nc bnc" id="L371" title="All 2 branches missed.">        if (globalStores.isEmpty()) {</span>
+<span class="nc" id="L372">            return;</span>
+        }
+<span class="nc" id="L374">        final StringBuilder closeFailed = new StringBuilder();</span>
+<span class="nc bnc" id="L375" title="All 2 branches missed.">        for (final Map.Entry&lt;String, Optional&lt;StateStore&gt;&gt; entry : globalStores.entrySet()) {</span>
+<span class="nc bnc" id="L376" title="All 2 branches missed.">            if (entry.getValue().isPresent()) {</span>
+<span class="nc" id="L377">                log.debug(&quot;Closing global storage engine {}&quot;, entry.getKey());</span>
+                try {
+<span class="nc" id="L379">                    entry.getValue().get().close();</span>
+<span class="nc" id="L380">                } catch (final RuntimeException e) {</span>
+<span class="nc" id="L381">                    log.error(&quot;Failed to close global state store {}&quot;, entry.getKey(), e);</span>
+<span class="nc" id="L382">                    closeFailed.append(&quot;Failed to close global state store:&quot;)</span>
+<span class="nc" id="L383">                        .append(entry.getKey())</span>
+<span class="nc" id="L384">                        .append(&quot;. Reason: &quot;)</span>
+<span class="nc" id="L385">                        .append(e)</span>
+<span class="nc" id="L386">                        .append(&quot;\n&quot;);</span>
+<span class="nc" id="L387">                }</span>
+<span class="nc" id="L388">                globalStores.put(entry.getKey(), Optional.empty());</span>
+            } else {
+<span class="nc" id="L390">                log.info(&quot;Skipping to close non-initialized store {}&quot;, entry.getKey());</span>
+            }
+<span class="nc" id="L392">        }</span>
+
+<span class="nc bnc" id="L394" title="All 2 branches missed.">        if (closeFailed.length() &gt; 0) {</span>
+<span class="nc" id="L395">            throw new ProcessorStateException(&quot;Exceptions caught during close of 1 or more global state globalStores\n&quot; + closeFailed);</span>
+        }
+<span class="nc" id="L397">    }</span>
+
+    @Override
+    public void updateChangelogOffsets(final Map&lt;TopicPartition, Long&gt; offsets) {
+<span class="nc" id="L401">        checkpointFileCache.putAll(offsets);</span>
+<span class="nc" id="L402">    }</span>
+
+    @Override
+    public void checkpoint() {
+<span class="nc" id="L406">        final Map&lt;TopicPartition, Long&gt; filteredOffsets = new HashMap&lt;&gt;();</span>
+
+        // Skip non persistent store
+<span class="nc bnc" id="L409" title="All 2 branches missed.">        for (final Map.Entry&lt;TopicPartition, Long&gt; topicPartitionOffset : checkpointFileCache.entrySet()) {</span>
+<span class="nc" id="L410">            final String topic = topicPartitionOffset.getKey().topic();</span>
+<span class="nc bnc" id="L411" title="All 2 branches missed.">            if (!globalNonPersistentStoresTopics.contains(topic)) {</span>
+<span class="nc" id="L412">                filteredOffsets.put(topicPartitionOffset.getKey(), topicPartitionOffset.getValue());</span>
+            }
+<span class="nc" id="L414">        }</span>
+
+        try {
+<span class="nc" id="L417">            checkpointFile.write(filteredOffsets);</span>
+<span class="nc" id="L418">        } catch (final IOException e) {</span>
+<span class="nc" id="L419">            log.warn(&quot;Failed to write offset checkpoint file to {} for global stores: {}.&quot; +</span>
+                &quot; This may occur if OS cleaned the state.dir in case when it is located in the (default) ${java.io.tmpdir}/kafka-streams directory.&quot; +
+                &quot; Changing the location of state.dir may resolve the problem&quot;, checkpointFile, e);
+<span class="nc" id="L422">        }</span>
+<span class="nc" id="L423">    }</span>
+
+    @Override
+    public TaskType taskType() {
+<span class="nc" id="L427">        return TaskType.GLOBAL;</span>
+    }
+
+    @Override
+    public Map&lt;TopicPartition, Long&gt; changelogOffsets() {
+<span class="nc" id="L432">        return Collections.unmodifiableMap(checkpointFileCache);</span>
+    }
+
+    public String changelogFor(final String storeName) {
+<span class="nc" id="L436">        return storeToChangelogTopic.get(storeName);</span>
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

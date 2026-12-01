@@ -1,0 +1,382 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>ThreadCache.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">streams</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.streams.state.internals</a> &gt; <span class="el_source">ThreadCache.java</span></div><h1>ThreadCache.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.streams.state.internals;
+
+import org.apache.kafka.common.utils.Bytes;
+import org.apache.kafka.common.utils.CircularIterator;
+import org.apache.kafka.common.utils.LogContext;
+import org.apache.kafka.streams.KeyValue;
+import org.apache.kafka.streams.processor.internals.metrics.StreamsMetricsImpl;
+import org.slf4j.Logger;
+
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Map;
+import java.util.NoSuchElementException;
+
+/**
+ * An in-memory LRU cache store similar to {@link MemoryLRUCache} but byte-based, not
+ * record based
+ */
+public class ThreadCache {
+    private final Logger log;
+    private volatile long maxCacheSizeBytes;
+    private final StreamsMetricsImpl metrics;
+<span class="fc" id="L41">    private final Map&lt;String, NamedCache&gt; caches = new HashMap&lt;&gt;();</span>
+
+    // internal stats
+<span class="fc" id="L44">    private long numPuts = 0;</span>
+<span class="fc" id="L45">    private long numGets = 0;</span>
+<span class="fc" id="L46">    private long numEvicts = 0;</span>
+<span class="fc" id="L47">    private long numFlushes = 0;</span>
+
+    public interface DirtyEntryFlushListener {
+        void apply(final List&lt;DirtyEntry&gt; dirty);
+    }
+
+<span class="fc" id="L53">    public ThreadCache(final LogContext logContext, final long maxCacheSizeBytes, final StreamsMetricsImpl metrics) {</span>
+<span class="fc" id="L54">        this.maxCacheSizeBytes = maxCacheSizeBytes;</span>
+<span class="fc" id="L55">        this.metrics = metrics;</span>
+<span class="fc" id="L56">        this.log = logContext.logger(getClass());</span>
+<span class="fc" id="L57">    }</span>
+
+    public long puts() {
+<span class="nc" id="L60">        return numPuts;</span>
+    }
+
+    public long gets() {
+<span class="nc" id="L64">        return numGets;</span>
+    }
+
+    public long evicts() {
+<span class="nc" id="L68">        return numEvicts;</span>
+    }
+
+    public long flushes() {
+<span class="nc" id="L72">        return numFlushes;</span>
+    }
+
+    public synchronized void resize(final long newCacheSizeBytes) {
+<span class="nc bnc" id="L76" title="All 2 branches missed.">        final boolean shrink = newCacheSizeBytes &lt; maxCacheSizeBytes;</span>
+<span class="nc" id="L77">        maxCacheSizeBytes = newCacheSizeBytes;</span>
+<span class="nc bnc" id="L78" title="All 2 branches missed.">        if (shrink) {</span>
+<span class="nc" id="L79">            log.debug(&quot;Cache size was shrunk to {}&quot;, newCacheSizeBytes);</span>
+<span class="nc bnc" id="L80" title="All 2 branches missed.">            if (caches.values().isEmpty()) {</span>
+<span class="nc" id="L81">                return;</span>
+            }
+<span class="nc" id="L83">            final CircularIterator&lt;NamedCache&gt; circularIterator = new CircularIterator&lt;&gt;(caches.values());</span>
+<span class="nc bnc" id="L84" title="All 2 branches missed.">            while (sizeBytes() &gt; maxCacheSizeBytes) {</span>
+<span class="nc" id="L85">                final NamedCache cache = circularIterator.next();</span>
+<span class="nc" id="L86">                cache.evict();</span>
+<span class="nc" id="L87">                numEvicts++;</span>
+<span class="nc" id="L88">            }</span>
+<span class="nc" id="L89">        } else {</span>
+<span class="nc" id="L90">            log.debug(&quot;Cache size was expanded to {}&quot;, newCacheSizeBytes);</span>
+        }
+<span class="nc" id="L92">    }</span>
+
+    /**
+     * The thread cache maintains a set of {@link NamedCache}s whose names are a concatenation of the task ID and the
+     * underlying store name. This method creates those names.
+     * @param taskIDString Task ID
+     * @param underlyingStoreName Underlying store name
+     */
+    public static String nameSpaceFromTaskIdAndStore(final String taskIDString, final String underlyingStoreName) {
+<span class="fc" id="L101">        return taskIDString + &quot;-&quot; + underlyingStoreName;</span>
+    }
+
+    /**
+     * Given a cache name of the form taskid-storename, return the task ID.
+     */
+    public static String taskIDfromCacheName(final String cacheName) {
+<span class="fc" id="L108">        final String[] tokens = cacheName.split(&quot;-&quot;, 2);</span>
+<span class="fc" id="L109">        return tokens[0];</span>
+    }
+
+    /**
+     * Given a cache name of the form taskid-storename, return the store name.
+     */
+    public static String underlyingStoreNamefromCacheName(final String cacheName) {
+<span class="fc" id="L116">        final String[] tokens = cacheName.split(&quot;-&quot;, 2);</span>
+<span class="fc" id="L117">        return tokens[1];</span>
+    }
+
+
+    /**
+     * Add a listener that is called each time an entry is evicted from the cache or an explicit flush is called
+     */
+    public void addDirtyEntryFlushListener(final String namespace, final DirtyEntryFlushListener listener) {
+<span class="fc" id="L125">        final NamedCache cache = getOrCreateCache(namespace);</span>
+<span class="fc" id="L126">        cache.setListener(listener);</span>
+<span class="fc" id="L127">    }</span>
+
+    public void flush(final String namespace) {
+<span class="fc" id="L130">        numFlushes++;</span>
+
+<span class="fc" id="L132">        final NamedCache cache = getCache(namespace);</span>
+<span class="pc bpc" id="L133" title="1 of 2 branches missed.">        if (cache == null) {</span>
+<span class="nc" id="L134">            return;</span>
+        }
+<span class="fc" id="L136">        cache.flush();</span>
+
+<span class="pc bpc" id="L138" title="1 of 2 branches missed.">        if (log.isTraceEnabled()) {</span>
+<span class="nc" id="L139">            log.trace(&quot;Cache stats on flush: #puts={}, #gets={}, #evicts={}, #flushes={}&quot;, puts(), gets(), evicts(), flushes());</span>
+        }
+<span class="fc" id="L141">    }</span>
+
+    public LRUCacheEntry get(final String namespace, final Bytes key) {
+<span class="nc" id="L144">        numGets++;</span>
+
+<span class="nc bnc" id="L146" title="All 2 branches missed.">        if (key == null) {</span>
+<span class="nc" id="L147">            return null;</span>
+        }
+
+<span class="nc" id="L150">        final NamedCache cache = getCache(namespace);</span>
+<span class="nc bnc" id="L151" title="All 2 branches missed.">        if (cache == null) {</span>
+<span class="nc" id="L152">            return null;</span>
+        }
+<span class="nc" id="L154">        return cache.get(key);</span>
+    }
+
+    public void put(final String namespace, final Bytes key, final LRUCacheEntry value) {
+<span class="nc" id="L158">        numPuts++;</span>
+
+<span class="nc" id="L160">        final NamedCache cache = getOrCreateCache(namespace);</span>
+<span class="nc" id="L161">        cache.put(key, value);</span>
+<span class="nc" id="L162">        maybeEvict(namespace);</span>
+<span class="nc" id="L163">    }</span>
+
+    public LRUCacheEntry putIfAbsent(final String namespace, final Bytes key, final LRUCacheEntry value) {
+<span class="nc" id="L166">        final NamedCache cache = getOrCreateCache(namespace);</span>
+
+<span class="nc" id="L168">        final LRUCacheEntry result = cache.putIfAbsent(key, value);</span>
+<span class="nc" id="L169">        maybeEvict(namespace);</span>
+
+<span class="nc bnc" id="L171" title="All 2 branches missed.">        if (result == null) {</span>
+<span class="nc" id="L172">            numPuts++;</span>
+        }
+<span class="nc" id="L174">        return result;</span>
+    }
+
+    public void putAll(final String namespace, final List&lt;KeyValue&lt;Bytes, LRUCacheEntry&gt;&gt; entries) {
+<span class="nc bnc" id="L178" title="All 2 branches missed.">        for (final KeyValue&lt;Bytes, LRUCacheEntry&gt; entry : entries) {</span>
+<span class="nc" id="L179">            put(namespace, entry.key, entry.value);</span>
+<span class="nc" id="L180">        }</span>
+<span class="nc" id="L181">    }</span>
+
+    public LRUCacheEntry delete(final String namespace, final Bytes key) {
+<span class="nc" id="L184">        final NamedCache cache = getCache(namespace);</span>
+<span class="nc bnc" id="L185" title="All 2 branches missed.">        if (cache == null) {</span>
+<span class="nc" id="L186">            return null;</span>
+        }
+
+<span class="nc" id="L189">        return cache.delete(key);</span>
+    }
+
+    public MemoryLRUCacheBytesIterator range(final String namespace, final Bytes from, final Bytes to) {
+<span class="nc" id="L193">        return range(namespace, from, to, true);</span>
+    }
+
+    public MemoryLRUCacheBytesIterator range(final String namespace, final Bytes from, final Bytes to, final boolean toInclusive) {
+<span class="nc" id="L197">        final NamedCache cache = getCache(namespace);</span>
+<span class="nc bnc" id="L198" title="All 2 branches missed.">        if (cache == null) {</span>
+<span class="nc" id="L199">            return new MemoryLRUCacheBytesIterator(Collections.emptyIterator(), new NamedCache(namespace, this.metrics));</span>
+        }
+<span class="nc" id="L201">        return new MemoryLRUCacheBytesIterator(cache.keyRange(from, to, toInclusive), cache);</span>
+    }
+
+    public MemoryLRUCacheBytesIterator reverseRange(final String namespace, final Bytes from, final Bytes to) {
+<span class="nc" id="L205">        final NamedCache cache = getCache(namespace);</span>
+<span class="nc bnc" id="L206" title="All 2 branches missed.">        if (cache == null) {</span>
+<span class="nc" id="L207">            return new MemoryLRUCacheBytesIterator(Collections.emptyIterator(), new NamedCache(namespace, this.metrics));</span>
+        }
+<span class="nc" id="L209">        return new MemoryLRUCacheBytesIterator(cache.reverseKeyRange(from, to), cache);</span>
+    }
+
+    public MemoryLRUCacheBytesIterator all(final String namespace) {
+<span class="nc" id="L213">        final NamedCache cache = getCache(namespace);</span>
+<span class="nc bnc" id="L214" title="All 2 branches missed.">        if (cache == null) {</span>
+<span class="nc" id="L215">            return new MemoryLRUCacheBytesIterator(Collections.emptyIterator(), new NamedCache(namespace, this.metrics));</span>
+        }
+<span class="nc" id="L217">        return new MemoryLRUCacheBytesIterator(cache.allKeys(), cache);</span>
+    }
+
+    public MemoryLRUCacheBytesIterator reverseAll(final String namespace) {
+<span class="nc" id="L221">        final NamedCache cache = getCache(namespace);</span>
+<span class="nc bnc" id="L222" title="All 2 branches missed.">        if (cache == null) {</span>
+<span class="nc" id="L223">            return new MemoryLRUCacheBytesIterator(Collections.emptyIterator(), new NamedCache(namespace, this.metrics));</span>
+        }
+<span class="nc" id="L225">        return new MemoryLRUCacheBytesIterator(cache.reverseAllKeys(), cache);</span>
+    }
+
+    public long size() {
+<span class="nc" id="L229">        long size = 0;</span>
+<span class="nc bnc" id="L230" title="All 2 branches missed.">        for (final NamedCache cache : caches.values()) {</span>
+<span class="nc" id="L231">            size += cache.size();</span>
+<span class="nc bnc" id="L232" title="All 2 branches missed.">            if (isOverflowing(size)) {</span>
+<span class="nc" id="L233">                return Long.MAX_VALUE;</span>
+            }
+<span class="nc" id="L235">        }</span>
+<span class="nc" id="L236">        return size;</span>
+    }
+
+    private boolean isOverflowing(final long size) {
+<span class="nc bnc" id="L240" title="All 2 branches missed.">        return size &lt; 0;</span>
+    }
+
+    long sizeBytes() {
+<span class="nc" id="L244">        long sizeInBytes = 0;</span>
+<span class="nc bnc" id="L245" title="All 2 branches missed.">        for (final NamedCache namedCache : caches.values()) {</span>
+<span class="nc" id="L246">            sizeInBytes += namedCache.sizeInBytes();</span>
+<span class="nc bnc" id="L247" title="All 2 branches missed.">            if (isOverflowing(sizeInBytes)) {</span>
+<span class="nc" id="L248">                return Long.MAX_VALUE;</span>
+            }
+<span class="nc" id="L250">        }</span>
+<span class="nc" id="L251">        return sizeInBytes;</span>
+    }
+
+    synchronized void close(final String namespace) {
+<span class="fc" id="L255">        final NamedCache removed = caches.remove(namespace);</span>
+<span class="pc bpc" id="L256" title="1 of 2 branches missed.">        if (removed != null) {</span>
+<span class="fc" id="L257">            removed.close();</span>
+        }
+<span class="fc" id="L259">    }</span>
+
+    private void maybeEvict(final String namespace) {
+<span class="nc" id="L262">        int numEvicted = 0;</span>
+<span class="nc bnc" id="L263" title="All 2 branches missed.">        while (sizeBytes() &gt; maxCacheSizeBytes) {</span>
+<span class="nc" id="L264">            final NamedCache cache = getOrCreateCache(namespace);</span>
+            // we abort here as the put on this cache may have triggered
+            // a put on another cache. So even though the sizeInBytes() is
+            // still &gt; maxCacheSizeBytes there is nothing to evict from this
+            // namespaced cache.
+<span class="nc bnc" id="L269" title="All 2 branches missed.">            if (cache.isEmpty()) {</span>
+<span class="nc" id="L270">                return;</span>
+            }
+<span class="nc" id="L272">            cache.evict();</span>
+<span class="nc" id="L273">            numEvicts++;</span>
+<span class="nc" id="L274">            numEvicted++;</span>
+<span class="nc" id="L275">        }</span>
+<span class="nc bnc" id="L276" title="All 2 branches missed.">        if (log.isTraceEnabled()) {</span>
+<span class="nc" id="L277">            log.trace(&quot;Evicted {} entries from cache {}&quot;, numEvicted, namespace);</span>
+        }
+<span class="nc" id="L279">    }</span>
+
+    private synchronized NamedCache getCache(final String namespace) {
+<span class="fc" id="L282">        return caches.get(namespace);</span>
+    }
+
+    private synchronized NamedCache getOrCreateCache(final String name) {
+<span class="fc" id="L286">        NamedCache cache = caches.get(name);</span>
+<span class="pc bpc" id="L287" title="1 of 2 branches missed.">        if (cache == null) {</span>
+<span class="fc" id="L288">            cache = new NamedCache(name, this.metrics);</span>
+<span class="fc" id="L289">            caches.put(name, cache);</span>
+        }
+<span class="fc" id="L291">        return cache;</span>
+    }
+
+    static class MemoryLRUCacheBytesIterator implements PeekingKeyValueIterator&lt;Bytes, LRUCacheEntry&gt; {
+        private final Iterator&lt;Bytes&gt; keys;
+        private final NamedCache cache;
+        private KeyValue&lt;Bytes, LRUCacheEntry&gt; nextEntry;
+
+<span class="nc" id="L299">        MemoryLRUCacheBytesIterator(final Iterator&lt;Bytes&gt; keys, final NamedCache cache) {</span>
+<span class="nc" id="L300">            this.keys = keys;</span>
+<span class="nc" id="L301">            this.cache = cache;</span>
+<span class="nc" id="L302">        }</span>
+
+        public Bytes peekNextKey() {
+<span class="nc bnc" id="L305" title="All 2 branches missed.">            if (!hasNext()) {</span>
+<span class="nc" id="L306">                throw new NoSuchElementException();</span>
+            }
+<span class="nc" id="L308">            return nextEntry.key;</span>
+        }
+
+
+        public KeyValue&lt;Bytes, LRUCacheEntry&gt; peekNext() {
+<span class="nc bnc" id="L313" title="All 2 branches missed.">            if (!hasNext()) {</span>
+<span class="nc" id="L314">                throw new NoSuchElementException();</span>
+            }
+<span class="nc" id="L316">            return nextEntry;</span>
+        }
+
+        @Override
+        public boolean hasNext() {
+<span class="nc bnc" id="L321" title="All 2 branches missed.">            if (nextEntry != null) {</span>
+<span class="nc" id="L322">                return true;</span>
+            }
+
+<span class="nc bnc" id="L325" title="All 4 branches missed.">            while (keys.hasNext() &amp;&amp; nextEntry == null) {</span>
+<span class="nc" id="L326">                internalNext();</span>
+            }
+
+<span class="nc bnc" id="L329" title="All 2 branches missed.">            return nextEntry != null;</span>
+        }
+
+        @Override
+        public KeyValue&lt;Bytes, LRUCacheEntry&gt; next() {
+<span class="nc bnc" id="L334" title="All 2 branches missed.">            if (!hasNext()) {</span>
+<span class="nc" id="L335">                throw new NoSuchElementException();</span>
+            }
+<span class="nc" id="L337">            final KeyValue&lt;Bytes, LRUCacheEntry&gt; result = nextEntry;</span>
+<span class="nc" id="L338">            nextEntry = null;</span>
+<span class="nc" id="L339">            return result;</span>
+        }
+
+        private void internalNext() {
+<span class="nc" id="L343">            final Bytes cacheKey = keys.next();</span>
+<span class="nc" id="L344">            final LRUCacheEntry entry = cache.get(cacheKey);</span>
+<span class="nc bnc" id="L345" title="All 2 branches missed.">            if (entry == null) {</span>
+<span class="nc" id="L346">                return;</span>
+            }
+
+<span class="nc" id="L349">            nextEntry = new KeyValue&lt;&gt;(cacheKey, entry);</span>
+<span class="nc" id="L350">        }</span>
+
+        @Override
+        public void close() {
+            // do nothing
+<span class="nc" id="L355">        }</span>
+    }
+
+    static class DirtyEntry {
+        private final Bytes key;
+        private final byte[] newValue;
+        private final LRUCacheEntry recordContext;
+
+<span class="nc" id="L363">        DirtyEntry(final Bytes key, final byte[] newValue, final LRUCacheEntry recordContext) {</span>
+<span class="nc" id="L364">            this.key = key;</span>
+<span class="nc" id="L365">            this.newValue = newValue;</span>
+<span class="nc" id="L366">            this.recordContext = recordContext;</span>
+<span class="nc" id="L367">        }</span>
+
+        public Bytes key() {
+<span class="nc" id="L370">            return key;</span>
+        }
+
+        public byte[] newValue() {
+<span class="nc" id="L374">            return newValue;</span>
+        }
+
+        public LRUCacheEntry entry() {
+<span class="nc" id="L378">            return recordContext;</span>
+        }
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

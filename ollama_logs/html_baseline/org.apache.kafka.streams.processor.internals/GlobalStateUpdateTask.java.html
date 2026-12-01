@@ -1,0 +1,155 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>GlobalStateUpdateTask.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">streams</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.streams.processor.internals</a> &gt; <span class="el_source">GlobalStateUpdateTask.java</span></div><h1>GlobalStateUpdateTask.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.streams.processor.internals;
+
+import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.utils.LogContext;
+import org.apache.kafka.common.utils.Utils;
+import org.apache.kafka.streams.errors.DeserializationExceptionHandler;
+import org.apache.kafka.streams.errors.StreamsException;
+import org.apache.kafka.streams.processor.api.Record;
+import org.slf4j.Logger;
+
+import java.io.IOException;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.Set;
+
+import static org.apache.kafka.streams.processor.internals.metrics.TaskMetrics.droppedRecordsSensor;
+
+/**
+ * Updates the state for all Global State Stores.
+ */
+public class GlobalStateUpdateTask implements GlobalStateMaintainer {
+    private final Logger log;
+    private final LogContext logContext;
+
+    private final ProcessorTopology topology;
+    private final InternalProcessorContext processorContext;
+<span class="nc" id="L44">    private final Map&lt;TopicPartition, Long&gt; offsets = new HashMap&lt;&gt;();</span>
+<span class="nc" id="L45">    private final Map&lt;String, RecordDeserializer&gt; deserializers = new HashMap&lt;&gt;();</span>
+    private final GlobalStateManager stateMgr;
+    private final DeserializationExceptionHandler deserializationExceptionHandler;
+
+    public GlobalStateUpdateTask(final LogContext logContext,
+                                 final ProcessorTopology topology,
+                                 final InternalProcessorContext processorContext,
+                                 final GlobalStateManager stateMgr,
+<span class="nc" id="L53">                                 final DeserializationExceptionHandler deserializationExceptionHandler) {</span>
+<span class="nc" id="L54">        this.logContext = logContext;</span>
+<span class="nc" id="L55">        this.log = logContext.logger(getClass());</span>
+<span class="nc" id="L56">        this.topology = topology;</span>
+<span class="nc" id="L57">        this.stateMgr = stateMgr;</span>
+<span class="nc" id="L58">        this.processorContext = processorContext;</span>
+<span class="nc" id="L59">        this.deserializationExceptionHandler = deserializationExceptionHandler;</span>
+<span class="nc" id="L60">    }</span>
+
+    /**
+     * @throws IllegalStateException If store gets registered after initialized is already finished
+     * @throws StreamsException      If the store's change log does not contain the partition
+     */
+    @Override
+    public Map&lt;TopicPartition, Long&gt; initialize() {
+<span class="nc" id="L68">        final Set&lt;String&gt; storeNames = stateMgr.initialize();</span>
+<span class="nc" id="L69">        final Map&lt;String, String&gt; storeNameToTopic = topology.storeToChangelogTopic();</span>
+<span class="nc bnc" id="L70" title="All 2 branches missed.">        for (final String storeName : storeNames) {</span>
+<span class="nc" id="L71">            final String sourceTopic = storeNameToTopic.get(storeName);</span>
+<span class="nc" id="L72">            final SourceNode&lt;?, ?&gt; source = topology.source(sourceTopic);</span>
+<span class="nc" id="L73">            deserializers.put(</span>
+                sourceTopic,
+                new RecordDeserializer(
+                    source,
+                    deserializationExceptionHandler,
+                    logContext,
+<span class="nc" id="L79">                    droppedRecordsSensor(</span>
+<span class="nc" id="L80">                        Thread.currentThread().getName(),</span>
+<span class="nc" id="L81">                        processorContext.taskId().toString(),</span>
+<span class="nc" id="L82">                        processorContext.metrics()</span>
+                    )
+                )
+            );
+<span class="nc" id="L86">        }</span>
+<span class="nc" id="L87">        initTopology();</span>
+<span class="nc" id="L88">        processorContext.initialize();</span>
+<span class="nc" id="L89">        return stateMgr.changelogOffsets();</span>
+    }
+
+    @SuppressWarnings(&quot;unchecked&quot;)
+    @Override
+    public void update(final ConsumerRecord&lt;byte[], byte[]&gt; record) {
+<span class="nc" id="L95">        final RecordDeserializer sourceNodeAndDeserializer = deserializers.get(record.topic());</span>
+<span class="nc" id="L96">        final ConsumerRecord&lt;Object, Object&gt; deserialized = sourceNodeAndDeserializer.deserialize(processorContext, record);</span>
+
+<span class="nc bnc" id="L98" title="All 2 branches missed.">        if (deserialized != null) {</span>
+<span class="nc" id="L99">            final ProcessorRecordContext recordContext =</span>
+                new ProcessorRecordContext(
+<span class="nc" id="L101">                    deserialized.timestamp(),</span>
+<span class="nc" id="L102">                    deserialized.offset(),</span>
+<span class="nc" id="L103">                    deserialized.partition(),</span>
+<span class="nc" id="L104">                    deserialized.topic(),</span>
+<span class="nc" id="L105">                    deserialized.headers());</span>
+<span class="nc" id="L106">            processorContext.setRecordContext(recordContext);</span>
+<span class="nc" id="L107">            processorContext.setCurrentNode(sourceNodeAndDeserializer.sourceNode());</span>
+<span class="nc" id="L108">            final Record&lt;Object, Object&gt; toProcess = new Record&lt;&gt;(</span>
+<span class="nc" id="L109">                deserialized.key(),</span>
+<span class="nc" id="L110">                deserialized.value(),</span>
+<span class="nc" id="L111">                processorContext.timestamp(),</span>
+<span class="nc" id="L112">                processorContext.headers()</span>
+            );
+<span class="nc" id="L114">            ((SourceNode&lt;Object, Object&gt;) sourceNodeAndDeserializer.sourceNode()).process(toProcess);</span>
+        }
+
+<span class="nc" id="L117">        offsets.put(new TopicPartition(record.topic(), record.partition()), record.offset() + 1);</span>
+<span class="nc" id="L118">    }</span>
+
+    public void flushState() {
+        // this could theoretically throw a ProcessorStateException caused by a ProducerFencedException,
+        // but in practice this shouldn't happen for global state update tasks, since the stores are not
+        // logged and there are no downstream operators after global stores.
+<span class="nc" id="L124">        stateMgr.flush();</span>
+<span class="nc" id="L125">        stateMgr.updateChangelogOffsets(offsets);</span>
+<span class="nc" id="L126">        stateMgr.checkpoint();</span>
+<span class="nc" id="L127">    }</span>
+
+    public void close(final boolean wipeStateStore) throws IOException {
+<span class="nc" id="L130">        stateMgr.close();</span>
+<span class="nc bnc" id="L131" title="All 2 branches missed.">        if (wipeStateStore) {</span>
+            try {
+<span class="nc" id="L133">                log.info(&quot;Deleting global task directory after detecting corruption.&quot;);</span>
+<span class="nc" id="L134">                Utils.delete(stateMgr.baseDir());</span>
+<span class="nc" id="L135">            } catch (final IOException e) {</span>
+<span class="nc" id="L136">                log.error(&quot;Failed to delete global task directory after detecting corruption.&quot;, e);</span>
+<span class="nc" id="L137">            }</span>
+        }
+<span class="nc" id="L139">    }</span>
+
+    @SuppressWarnings(&quot;unchecked&quot;)
+    private void initTopology() {
+<span class="nc bnc" id="L143" title="All 2 branches missed.">        for (final ProcessorNode&lt;?, ?, ?, ?&gt; node : this.topology.processors()) {</span>
+<span class="nc" id="L144">            processorContext.setCurrentNode(node);</span>
+            try {
+<span class="nc" id="L146">                node.init(this.processorContext);</span>
+            } finally {
+<span class="nc" id="L148">                processorContext.setCurrentNode(null);</span>
+            }
+<span class="nc" id="L150">        }</span>
+<span class="nc" id="L151">    }</span>
+
+
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

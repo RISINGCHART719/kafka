@@ -1,0 +1,374 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>KStreamImplJoin.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">streams</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.streams.kstream.internals</a> &gt; <span class="el_source">KStreamImplJoin.java</span></div><h1>KStreamImplJoin.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.kafka.streams.kstream.internals;
+
+import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.kafka.common.serialization.Serde;
+import org.apache.kafka.common.utils.Time;
+import org.apache.kafka.streams.errors.StreamsException;
+import org.apache.kafka.streams.kstream.JoinWindows;
+import org.apache.kafka.streams.kstream.KStream;
+import org.apache.kafka.streams.kstream.StreamJoined;
+import org.apache.kafka.streams.kstream.ValueJoinerWithKey;
+import org.apache.kafka.streams.kstream.internals.graph.GraphNode;
+import org.apache.kafka.streams.kstream.internals.graph.ProcessorGraphNode;
+import org.apache.kafka.streams.kstream.internals.graph.ProcessorParameters;
+import org.apache.kafka.streams.kstream.internals.graph.StreamStreamJoinNode;
+import org.apache.kafka.streams.state.internals.KeyAndJoinSide;
+import org.apache.kafka.streams.state.StoreBuilder;
+import org.apache.kafka.streams.state.Stores;
+import org.apache.kafka.streams.state.internals.LeftOrRightValue;
+import org.apache.kafka.streams.state.WindowBytesStoreSupplier;
+import org.apache.kafka.streams.state.WindowStore;
+import org.apache.kafka.streams.state.internals.KeyAndJoinSideSerde;
+import org.apache.kafka.streams.state.internals.RocksDbWindowBytesStoreSupplier;
+import org.apache.kafka.streams.state.internals.TimeOrderedWindowStoreBuilder;
+import org.apache.kafka.streams.state.internals.LeftOrRightValueSerde;
+
+import java.time.Duration;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
+
+import static org.apache.kafka.streams.internals.ApiUtils.prepareMillisCheckFailMsgPrefix;
+import static org.apache.kafka.streams.internals.ApiUtils.validateMillisecondDuration;
+
+class KStreamImplJoin {
+
+    private final InternalStreamsBuilder builder;
+    private final boolean leftOuter;
+    private final boolean rightOuter;
+
+<span class="nc" id="L60">    static class TimeTracker {</span>
+<span class="nc" id="L61">        private long emitIntervalMs = 1000L;</span>
+<span class="nc" id="L62">        long streamTime = ConsumerRecord.NO_TIMESTAMP;</span>
+<span class="nc" id="L63">        long minTime = Long.MAX_VALUE;</span>
+        long nextTimeToEmit;
+
+        public void setEmitInterval(final long emitIntervalMs) {
+<span class="nc" id="L67">            this.emitIntervalMs = emitIntervalMs;</span>
+<span class="nc" id="L68">        }</span>
+
+        public void advanceStreamTime(final long recordTimestamp) {
+<span class="nc" id="L71">            streamTime = Math.max(recordTimestamp, streamTime);</span>
+<span class="nc" id="L72">        }</span>
+
+        public void updatedMinTime(final long recordTimestamp) {
+<span class="nc" id="L75">            minTime = Math.min(recordTimestamp, minTime);</span>
+<span class="nc" id="L76">        }</span>
+
+        public void advanceNextTimeToEmit() {
+<span class="nc" id="L79">            nextTimeToEmit += emitIntervalMs;</span>
+<span class="nc" id="L80">        }</span>
+    }
+
+    KStreamImplJoin(final InternalStreamsBuilder builder,
+                    final boolean leftOuter,
+<span class="nc" id="L85">                    final boolean rightOuter) {</span>
+<span class="nc" id="L86">        this.builder = builder;</span>
+<span class="nc" id="L87">        this.leftOuter = leftOuter;</span>
+<span class="nc" id="L88">        this.rightOuter = rightOuter;</span>
+<span class="nc" id="L89">    }</span>
+
+    public &lt;K1, R, V1, V2&gt; KStream&lt;K1, R&gt; join(final KStream&lt;K1, V1&gt; lhs,
+                                               final KStream&lt;K1, V2&gt; other,
+                                               final ValueJoinerWithKey&lt;? super K1, ? super V1, ? super V2, ? extends R&gt; joiner,
+                                               final JoinWindows windows,
+                                               final StreamJoined&lt;K1, V1, V2&gt; streamJoined) {
+
+<span class="nc" id="L97">        final StreamJoinedInternal&lt;K1, V1, V2&gt; streamJoinedInternal = new StreamJoinedInternal&lt;&gt;(streamJoined);</span>
+<span class="nc" id="L98">        final NamedInternal renamed = new NamedInternal(streamJoinedInternal.name());</span>
+<span class="nc bnc" id="L99" title="All 2 branches missed.">        final String joinThisSuffix = rightOuter ? &quot;-outer-this-join&quot; : &quot;-this-join&quot;;</span>
+<span class="nc bnc" id="L100" title="All 2 branches missed.">        final String joinOtherSuffix = leftOuter ? &quot;-outer-other-join&quot; : &quot;-other-join&quot;;</span>
+
+<span class="nc" id="L102">        final String thisWindowStreamProcessorName = renamed.suffixWithOrElseGet(</span>
+            &quot;-this-windowed&quot;, builder, KStreamImpl.WINDOWED_NAME);
+<span class="nc" id="L104">        final String otherWindowStreamProcessorName = renamed.suffixWithOrElseGet(</span>
+            &quot;-other-windowed&quot;, builder, KStreamImpl.WINDOWED_NAME);
+
+<span class="nc bnc" id="L107" title="All 2 branches missed.">        final String joinThisGeneratedName = rightOuter ? builder.newProcessorName(KStreamImpl.OUTERTHIS_NAME) : builder.newProcessorName(KStreamImpl.JOINTHIS_NAME);</span>
+<span class="nc bnc" id="L108" title="All 2 branches missed.">        final String joinOtherGeneratedName = leftOuter ? builder.newProcessorName(KStreamImpl.OUTEROTHER_NAME) : builder.newProcessorName(KStreamImpl.JOINOTHER_NAME);</span>
+
+<span class="nc" id="L110">        final String joinThisName = renamed.suffixWithOrElseGet(joinThisSuffix, joinThisGeneratedName);</span>
+<span class="nc" id="L111">        final String joinOtherName = renamed.suffixWithOrElseGet(joinOtherSuffix, joinOtherGeneratedName);</span>
+
+<span class="nc" id="L113">        final String joinMergeName = renamed.suffixWithOrElseGet(</span>
+            &quot;-merge&quot;, builder, KStreamImpl.MERGE_NAME);
+
+<span class="nc" id="L116">        final GraphNode thisGraphNode = ((AbstractStream&lt;?, ?&gt;) lhs).graphNode;</span>
+<span class="nc" id="L117">        final GraphNode otherGraphNode = ((AbstractStream&lt;?, ?&gt;) other).graphNode;</span>
+
+        final StoreBuilder&lt;WindowStore&lt;K1, V1&gt;&gt; thisWindowStore;
+        final StoreBuilder&lt;WindowStore&lt;K1, V2&gt;&gt; otherWindowStore;
+<span class="nc" id="L121">        final String userProvidedBaseStoreName = streamJoinedInternal.storeName();</span>
+
+<span class="nc" id="L123">        final WindowBytesStoreSupplier thisStoreSupplier = streamJoinedInternal.thisStoreSupplier();</span>
+<span class="nc" id="L124">        final WindowBytesStoreSupplier otherStoreSupplier = streamJoinedInternal.otherStoreSupplier();</span>
+
+<span class="nc" id="L126">        assertUniqueStoreNames(thisStoreSupplier, otherStoreSupplier);</span>
+
+<span class="nc bnc" id="L128" title="All 2 branches missed.">        if (thisStoreSupplier == null) {</span>
+<span class="nc bnc" id="L129" title="All 2 branches missed.">            final String thisJoinStoreName = userProvidedBaseStoreName == null ? joinThisGeneratedName : userProvidedBaseStoreName + joinThisSuffix;</span>
+<span class="nc" id="L130">            thisWindowStore = joinWindowStoreBuilder(thisJoinStoreName, windows, streamJoinedInternal.keySerde(), streamJoinedInternal.valueSerde(), streamJoinedInternal.loggingEnabled(), streamJoinedInternal.logConfig());</span>
+<span class="nc" id="L131">        } else {</span>
+<span class="nc" id="L132">            assertWindowSettings(thisStoreSupplier, windows);</span>
+<span class="nc" id="L133">            thisWindowStore = joinWindowStoreBuilderFromSupplier(thisStoreSupplier, streamJoinedInternal.keySerde(), streamJoinedInternal.valueSerde());</span>
+        }
+
+<span class="nc bnc" id="L136" title="All 2 branches missed.">        if (otherStoreSupplier == null) {</span>
+<span class="nc bnc" id="L137" title="All 2 branches missed.">            final String otherJoinStoreName = userProvidedBaseStoreName == null ? joinOtherGeneratedName : userProvidedBaseStoreName + joinOtherSuffix;</span>
+<span class="nc" id="L138">            otherWindowStore = joinWindowStoreBuilder(otherJoinStoreName, windows, streamJoinedInternal.keySerde(), streamJoinedInternal.otherValueSerde(), streamJoinedInternal.loggingEnabled(), streamJoinedInternal.logConfig());</span>
+<span class="nc" id="L139">        } else {</span>
+<span class="nc" id="L140">            assertWindowSettings(otherStoreSupplier, windows);</span>
+<span class="nc" id="L141">            otherWindowStore = joinWindowStoreBuilderFromSupplier(otherStoreSupplier, streamJoinedInternal.keySerde(), streamJoinedInternal.otherValueSerde());</span>
+        }
+
+<span class="nc" id="L144">        final KStreamJoinWindow&lt;K1, V1&gt; thisWindowedStream = new KStreamJoinWindow&lt;&gt;(thisWindowStore.name());</span>
+
+<span class="nc" id="L146">        final ProcessorParameters&lt;K1, V1, ?, ?&gt; thisWindowStreamProcessorParams = new ProcessorParameters&lt;&gt;(thisWindowedStream, thisWindowStreamProcessorName);</span>
+<span class="nc" id="L147">        final ProcessorGraphNode&lt;K1, V1&gt; thisWindowedStreamsNode = new ProcessorGraphNode&lt;&gt;(thisWindowStreamProcessorName, thisWindowStreamProcessorParams);</span>
+<span class="nc" id="L148">        builder.addGraphNode(thisGraphNode, thisWindowedStreamsNode);</span>
+
+<span class="nc" id="L150">        final KStreamJoinWindow&lt;K1, V2&gt; otherWindowedStream = new KStreamJoinWindow&lt;&gt;(otherWindowStore.name());</span>
+
+<span class="nc" id="L152">        final ProcessorParameters&lt;K1, V2, ?, ?&gt; otherWindowStreamProcessorParams = new ProcessorParameters&lt;&gt;(otherWindowedStream, otherWindowStreamProcessorName);</span>
+<span class="nc" id="L153">        final ProcessorGraphNode&lt;K1, V2&gt; otherWindowedStreamsNode = new ProcessorGraphNode&lt;&gt;(otherWindowStreamProcessorName, otherWindowStreamProcessorParams);</span>
+<span class="nc" id="L154">        builder.addGraphNode(otherGraphNode, otherWindowedStreamsNode);</span>
+
+<span class="nc" id="L156">        Optional&lt;StoreBuilder&lt;WindowStore&lt;KeyAndJoinSide&lt;K1&gt;, LeftOrRightValue&lt;V1, V2&gt;&gt;&gt;&gt; outerJoinWindowStore = Optional.empty();</span>
+<span class="nc bnc" id="L157" title="All 2 branches missed.">        if (leftOuter) {</span>
+<span class="nc" id="L158">            outerJoinWindowStore = Optional.of(sharedOuterJoinWindowStoreBuilder(windows, streamJoinedInternal, joinThisGeneratedName));</span>
+        }
+
+        // Time shared between joins to keep track of the maximum stream time
+<span class="nc" id="L162">        final TimeTracker sharedTimeTracker = new TimeTracker();</span>
+
+<span class="nc" id="L164">        final JoinWindowsInternal internalWindows = new JoinWindowsInternal(windows);</span>
+<span class="nc" id="L165">        final KStreamKStreamJoin&lt;K1, R, V1, V2&gt; joinThis = new KStreamKStreamJoin&lt;&gt;(</span>
+            true,
+<span class="nc" id="L167">            otherWindowStore.name(),</span>
+            internalWindows,
+            joiner,
+            leftOuter,
+<span class="nc" id="L171">            outerJoinWindowStore.map(StoreBuilder::name),</span>
+            sharedTimeTracker
+        );
+
+<span class="nc" id="L175">        final KStreamKStreamJoin&lt;K1, R, V2, V1&gt; joinOther = new KStreamKStreamJoin&lt;&gt;(</span>
+            false,
+<span class="nc" id="L177">            thisWindowStore.name(),</span>
+            internalWindows,
+<span class="nc" id="L179">            AbstractStream.reverseJoinerWithKey(joiner),</span>
+            rightOuter,
+<span class="nc" id="L181">            outerJoinWindowStore.map(StoreBuilder::name),</span>
+            sharedTimeTracker
+        );
+
+<span class="nc" id="L185">        final PassThrough&lt;K1, R&gt; joinMerge = new PassThrough&lt;&gt;();</span>
+
+<span class="nc" id="L187">        final StreamStreamJoinNode.StreamStreamJoinNodeBuilder&lt;K1, V1, V2, R&gt; joinBuilder = StreamStreamJoinNode.streamStreamJoinNodeBuilder();</span>
+
+<span class="nc" id="L189">        final ProcessorParameters&lt;K1, V1, ?, ?&gt; joinThisProcessorParams = new ProcessorParameters&lt;&gt;(joinThis, joinThisName);</span>
+<span class="nc" id="L190">        final ProcessorParameters&lt;K1, V2, ?, ?&gt; joinOtherProcessorParams = new ProcessorParameters&lt;&gt;(joinOther, joinOtherName);</span>
+<span class="nc" id="L191">        final ProcessorParameters&lt;K1, R, ?, ?&gt; joinMergeProcessorParams = new ProcessorParameters&lt;&gt;(joinMerge, joinMergeName);</span>
+
+<span class="nc" id="L193">        joinBuilder.withJoinMergeProcessorParameters(joinMergeProcessorParams)</span>
+<span class="nc" id="L194">                   .withJoinThisProcessorParameters(joinThisProcessorParams)</span>
+<span class="nc" id="L195">                   .withJoinOtherProcessorParameters(joinOtherProcessorParams)</span>
+<span class="nc" id="L196">                   .withThisWindowStoreBuilder(thisWindowStore)</span>
+<span class="nc" id="L197">                   .withOtherWindowStoreBuilder(otherWindowStore)</span>
+<span class="nc" id="L198">                   .withThisWindowedStreamProcessorParameters(thisWindowStreamProcessorParams)</span>
+<span class="nc" id="L199">                   .withOtherWindowedStreamProcessorParameters(otherWindowStreamProcessorParams)</span>
+<span class="nc" id="L200">                   .withOuterJoinWindowStoreBuilder(outerJoinWindowStore)</span>
+<span class="nc" id="L201">                   .withValueJoiner(joiner)</span>
+<span class="nc" id="L202">                   .withNodeName(joinMergeName);</span>
+
+<span class="nc bnc" id="L204" title="All 2 branches missed.">        if (internalWindows.spuriousResultFixEnabled()) {</span>
+<span class="nc" id="L205">            joinBuilder.withSpuriousResultFixEnabled();</span>
+        }
+
+<span class="nc" id="L208">        final GraphNode joinGraphNode = joinBuilder.build();</span>
+
+<span class="nc" id="L210">        builder.addGraphNode(Arrays.asList(thisGraphNode, otherGraphNode), joinGraphNode);</span>
+
+<span class="nc" id="L212">        final Set&lt;String&gt; allSourceNodes = new HashSet&lt;&gt;(((KStreamImpl&lt;K1, V1&gt;) lhs).subTopologySourceNodes);</span>
+<span class="nc" id="L213">        allSourceNodes.addAll(((KStreamImpl&lt;K1, V2&gt;) other).subTopologySourceNodes);</span>
+
+        // do not have serde for joined result;
+        // also for key serde we do not inherit from either since we cannot tell if these two serdes are different
+<span class="nc" id="L217">        return new KStreamImpl&lt;&gt;(joinMergeName, streamJoinedInternal.keySerde(), null, allSourceNodes, false, joinGraphNode, builder);</span>
+    }
+
+    private void assertWindowSettings(final WindowBytesStoreSupplier supplier, final JoinWindows joinWindows) {
+<span class="nc bnc" id="L221" title="All 2 branches missed.">        if (!supplier.retainDuplicates()) {</span>
+<span class="nc" id="L222">            throw new StreamsException(&quot;The StoreSupplier must set retainDuplicates=true, found retainDuplicates=false&quot;);</span>
+        }
+<span class="nc bnc" id="L224" title="All 2 branches missed.">        final boolean allMatch = supplier.retentionPeriod() == (joinWindows.size() + joinWindows.gracePeriodMs()) &amp;&amp;</span>
+<span class="nc bnc" id="L225" title="All 2 branches missed.">            supplier.windowSize() == joinWindows.size();</span>
+<span class="nc bnc" id="L226" title="All 2 branches missed.">        if (!allMatch) {</span>
+<span class="nc" id="L227">            throw new StreamsException(String.format(&quot;Window settings mismatch. WindowBytesStoreSupplier settings %s must match JoinWindows settings %s&quot; +</span>
+                                                         &quot; for the window size and retention period&quot;, supplier, joinWindows));
+        }
+<span class="nc" id="L230">    }</span>
+
+    private void assertUniqueStoreNames(final WindowBytesStoreSupplier supplier,
+                                        final WindowBytesStoreSupplier otherSupplier) {
+
+<span class="nc bnc" id="L235" title="All 4 branches missed.">        if (supplier != null</span>
+            &amp;&amp; otherSupplier != null
+<span class="nc bnc" id="L237" title="All 2 branches missed.">            &amp;&amp; supplier.name().equals(otherSupplier.name())) {</span>
+<span class="nc" id="L238">            throw new StreamsException(&quot;Both StoreSuppliers have the same name.  StoreSuppliers must provide unique names&quot;);</span>
+        }
+<span class="nc" id="L240">    }</span>
+
+    private static &lt;K, V&gt; StoreBuilder&lt;WindowStore&lt;K, V&gt;&gt; joinWindowStoreBuilder(final String storeName,
+                                                                                 final JoinWindows windows,
+                                                                                 final Serde&lt;K&gt; keySerde,
+                                                                                 final Serde&lt;V&gt; valueSerde,
+                                                                                 final boolean loggingEnabled,
+                                                                                 final Map&lt;String, String&gt; logConfig) {
+<span class="nc" id="L248">        final StoreBuilder&lt;WindowStore&lt;K, V&gt;&gt; builder = Stores.windowStoreBuilder(</span>
+<span class="nc" id="L249">            Stores.persistentWindowStore(</span>
+                storeName + &quot;-store&quot;,
+<span class="nc" id="L251">                Duration.ofMillis(windows.size() + windows.gracePeriodMs()),</span>
+<span class="nc" id="L252">                Duration.ofMillis(windows.size()),</span>
+                true
+            ),
+            keySerde,
+            valueSerde
+        );
+<span class="nc bnc" id="L258" title="All 2 branches missed.">        if (loggingEnabled) {</span>
+<span class="nc" id="L259">            builder.withLoggingEnabled(logConfig);</span>
+        } else {
+<span class="nc" id="L261">            builder.withLoggingDisabled();</span>
+        }
+
+<span class="nc" id="L264">        return builder;</span>
+    }
+
+    private &lt;K, V1, V2&gt; String buildOuterJoinWindowStoreName(final StreamJoinedInternal&lt;K, V1, V2&gt; streamJoinedInternal, final String joinThisGeneratedName) {
+<span class="nc bnc" id="L268" title="All 2 branches missed.">        final String outerJoinSuffix = rightOuter ? &quot;-outer-shared-join&quot; : &quot;-left-shared-join&quot;;</span>
+
+<span class="nc bnc" id="L270" title="All 4 branches missed.">        if (streamJoinedInternal.thisStoreSupplier() != null &amp;&amp; !streamJoinedInternal.thisStoreSupplier().name().isEmpty()) {</span>
+<span class="nc" id="L271">            return streamJoinedInternal.thisStoreSupplier().name() + outerJoinSuffix;</span>
+<span class="nc bnc" id="L272" title="All 2 branches missed.">        } else if (streamJoinedInternal.storeName() != null) {</span>
+<span class="nc" id="L273">            return streamJoinedInternal.storeName() + outerJoinSuffix;</span>
+        } else {
+<span class="nc" id="L275">            return KStreamImpl.OUTERSHARED_NAME</span>
+<span class="nc" id="L276">                + joinThisGeneratedName.substring(</span>
+<span class="nc bnc" id="L277" title="All 2 branches missed.">                rightOuter</span>
+<span class="nc" id="L278">                    ? KStreamImpl.OUTERTHIS_NAME.length()</span>
+<span class="nc" id="L279">                    : KStreamImpl.JOINTHIS_NAME.length());</span>
+        }
+    }
+
+    @SuppressWarnings(&quot;unchecked&quot;)
+    private &lt;K, V1, V2&gt; StoreBuilder&lt;WindowStore&lt;KeyAndJoinSide&lt;K&gt;, LeftOrRightValue&lt;V1, V2&gt;&gt;&gt; sharedOuterJoinWindowStoreBuilder(final JoinWindows windows,
+                                                                                                                                 final StreamJoinedInternal&lt;K, V1, V2&gt; streamJoinedInternal,
+                                                                                                                                 final String joinThisGeneratedName) {
+<span class="nc bnc" id="L287" title="All 4 branches missed.">        final boolean persistent = streamJoinedInternal.thisStoreSupplier() == null || streamJoinedInternal.thisStoreSupplier().get().persistent();</span>
+<span class="nc" id="L288">        final String storeName = buildOuterJoinWindowStoreName(streamJoinedInternal, joinThisGeneratedName);</span>
+
+<span class="nc" id="L290">        final KeyAndJoinSideSerde keyAndJoinSideSerde = new KeyAndJoinSideSerde&lt;&gt;(streamJoinedInternal.keySerde());</span>
+<span class="nc" id="L291">        final LeftOrRightValueSerde leftOrRightValueSerde = new LeftOrRightValueSerde(streamJoinedInternal.valueSerde(), streamJoinedInternal.otherValueSerde());</span>
+
+        final StoreBuilder&lt;WindowStore&lt;KeyAndJoinSide&lt;K&gt;, LeftOrRightValue&lt;V1, V2&gt;&gt;&gt; builder;
+<span class="nc bnc" id="L294" title="All 2 branches missed.">        if (persistent) {</span>
+<span class="nc" id="L295">            builder = new TimeOrderedWindowStoreBuilder&lt;KeyAndJoinSide&lt;K&gt;, LeftOrRightValue&lt;V1, V2&gt;&gt;(</span>
+<span class="nc" id="L296">                persistentTimeOrderedWindowStore(</span>
+                    storeName + &quot;-store&quot;,
+<span class="nc" id="L298">                    Duration.ofMillis(windows.size() + windows.gracePeriodMs()),</span>
+<span class="nc" id="L299">                    Duration.ofMillis(windows.size())</span>
+                ),
+                keyAndJoinSideSerde,
+                leftOrRightValueSerde,
+                Time.SYSTEM
+            );
+        } else {
+<span class="nc" id="L306">            builder = Stores.windowStoreBuilder(</span>
+<span class="nc" id="L307">                Stores.inMemoryWindowStore(</span>
+                    storeName + &quot;-store&quot;,
+<span class="nc" id="L309">                    Duration.ofMillis(windows.size() + windows.gracePeriodMs()),</span>
+<span class="nc" id="L310">                    Duration.ofMillis(windows.size()),</span>
+                    false
+                ),
+                keyAndJoinSideSerde,
+                leftOrRightValueSerde
+            );
+        }
+
+<span class="nc bnc" id="L318" title="All 2 branches missed.">        if (streamJoinedInternal.loggingEnabled()) {</span>
+<span class="nc" id="L319">            builder.withLoggingEnabled(streamJoinedInternal.logConfig());</span>
+        } else {
+<span class="nc" id="L321">            builder.withLoggingDisabled();</span>
+        }
+
+<span class="nc" id="L324">        return builder;</span>
+    }
+
+    // This method has same code as Store.persistentWindowStore(). But TimeOrderedWindowStore is
+    // a non-public API, so we need to keep duplicate code until it becomes public.
+    private static WindowBytesStoreSupplier persistentTimeOrderedWindowStore(final String storeName,
+                                                                             final Duration retentionPeriod,
+                                                                             final Duration windowSize) {
+<span class="nc" id="L332">        Objects.requireNonNull(storeName, &quot;name cannot be null&quot;);</span>
+<span class="nc" id="L333">        final String rpMsgPrefix = prepareMillisCheckFailMsgPrefix(retentionPeriod, &quot;retentionPeriod&quot;);</span>
+<span class="nc" id="L334">        final long retentionMs = validateMillisecondDuration(retentionPeriod, rpMsgPrefix);</span>
+<span class="nc" id="L335">        final String wsMsgPrefix = prepareMillisCheckFailMsgPrefix(windowSize, &quot;windowSize&quot;);</span>
+<span class="nc" id="L336">        final long windowSizeMs = validateMillisecondDuration(windowSize, wsMsgPrefix);</span>
+
+<span class="nc" id="L338">        final long segmentInterval = Math.max(retentionMs / 2, 60_000L);</span>
+
+<span class="nc bnc" id="L340" title="All 2 branches missed.">        if (retentionMs &lt; 0L) {</span>
+<span class="nc" id="L341">            throw new IllegalArgumentException(&quot;retentionPeriod cannot be negative&quot;);</span>
+        }
+<span class="nc bnc" id="L343" title="All 2 branches missed.">        if (windowSizeMs &lt; 0L) {</span>
+<span class="nc" id="L344">            throw new IllegalArgumentException(&quot;windowSize cannot be negative&quot;);</span>
+        }
+<span class="nc bnc" id="L346" title="All 2 branches missed.">        if (segmentInterval &lt; 1L) {</span>
+<span class="nc" id="L347">            throw new IllegalArgumentException(&quot;segmentInterval cannot be zero or negative&quot;);</span>
+        }
+<span class="nc bnc" id="L349" title="All 2 branches missed.">        if (windowSizeMs &gt; retentionMs) {</span>
+<span class="nc" id="L350">            throw new IllegalArgumentException(&quot;The retention period of the window store &quot;</span>
+                + storeName + &quot; must be no smaller than its window size. Got size=[&quot;
+                + windowSizeMs + &quot;], retention=[&quot; + retentionMs + &quot;]&quot;);
+        }
+
+<span class="nc" id="L355">        return new RocksDbWindowBytesStoreSupplier(</span>
+            storeName,
+            retentionMs,
+            segmentInterval,
+            windowSizeMs,
+            true,
+            RocksDbWindowBytesStoreSupplier.WindowStoreTypes.TIME_ORDERED_WINDOW_STORE);
+    }
+
+    private static &lt;K, V&gt; StoreBuilder&lt;WindowStore&lt;K, V&gt;&gt; joinWindowStoreBuilderFromSupplier(final WindowBytesStoreSupplier storeSupplier,
+                                                                                             final Serde&lt;K&gt; keySerde,
+                                                                                             final Serde&lt;V&gt; valueSerde) {
+<span class="nc" id="L367">        return Stores.windowStoreBuilder(</span>
+            storeSupplier,
+            keySerde,
+            valueSerde
+        );
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

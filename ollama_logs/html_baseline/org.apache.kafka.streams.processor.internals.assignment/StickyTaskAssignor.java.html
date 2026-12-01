@@ -1,0 +1,338 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>StickyTaskAssignor.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">streams</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.streams.processor.internals.assignment</a> &gt; <span class="el_source">StickyTaskAssignor.java</span></div><h1>StickyTaskAssignor.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.streams.processor.internals.assignment;
+
+import org.apache.kafka.streams.processor.TaskId;
+import org.apache.kafka.streams.processor.internals.assignment.AssignorConfiguration.AssignmentConfigs;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.UUID;
+
+public class StickyTaskAssignor implements TaskAssignor {
+
+<span class="nc" id="L38">    private static final Logger log = LoggerFactory.getLogger(StickyTaskAssignor.class);</span>
+    private Map&lt;UUID, ClientState&gt; clients;
+    private Set&lt;TaskId&gt; allTaskIds;
+    private Set&lt;TaskId&gt; standbyTaskIds;
+<span class="nc" id="L42">    private final Map&lt;TaskId, UUID&gt; previousActiveTaskAssignment = new HashMap&lt;&gt;();</span>
+<span class="nc" id="L43">    private final Map&lt;TaskId, Set&lt;UUID&gt;&gt; previousStandbyTaskAssignment = new HashMap&lt;&gt;();</span>
+    private TaskPairs taskPairs;
+
+    private final boolean mustPreserveActiveTaskAssignment;
+
+    public StickyTaskAssignor() {
+<span class="nc" id="L49">        this(false);</span>
+<span class="nc" id="L50">    }</span>
+
+<span class="nc" id="L52">    StickyTaskAssignor(final boolean mustPreserveActiveTaskAssignment) {</span>
+<span class="nc" id="L53">        this.mustPreserveActiveTaskAssignment = mustPreserveActiveTaskAssignment;</span>
+<span class="nc" id="L54">    }</span>
+
+    @Override
+    public boolean assign(final Map&lt;UUID, ClientState&gt; clients,
+                          final Set&lt;TaskId&gt; allTaskIds,
+                          final Set&lt;TaskId&gt; statefulTaskIds,
+                          final AssignmentConfigs configs) {
+<span class="nc" id="L61">        this.clients = clients;</span>
+<span class="nc" id="L62">        this.allTaskIds = allTaskIds;</span>
+<span class="nc" id="L63">        this.standbyTaskIds = statefulTaskIds;</span>
+
+<span class="nc" id="L65">        final int maxPairs = allTaskIds.size() * (allTaskIds.size() - 1) / 2;</span>
+<span class="nc" id="L66">        taskPairs = new TaskPairs(maxPairs);</span>
+<span class="nc" id="L67">        mapPreviousTaskAssignment(clients);</span>
+
+<span class="nc" id="L69">        assignActive();</span>
+<span class="nc" id="L70">        assignStandby(configs.numStandbyReplicas);</span>
+<span class="nc" id="L71">        return false;</span>
+    }
+
+    private void assignStandby(final int numStandbyReplicas) {
+<span class="nc bnc" id="L75" title="All 2 branches missed.">        for (final TaskId taskId : standbyTaskIds) {</span>
+<span class="nc bnc" id="L76" title="All 2 branches missed.">            for (int i = 0; i &lt; numStandbyReplicas; i++) {</span>
+<span class="nc" id="L77">                final Set&lt;UUID&gt; ids = findClientsWithoutAssignedTask(taskId);</span>
+<span class="nc bnc" id="L78" title="All 2 branches missed.">                if (ids.isEmpty()) {</span>
+<span class="nc" id="L79">                    log.warn(&quot;Unable to assign {} of {} standby tasks for task [{}]. &quot; +</span>
+                                     &quot;There is not enough available capacity. You should &quot; +
+                                     &quot;increase the number of threads and/or application instances &quot; +
+                                     &quot;to maintain the requested number of standby replicas.&quot;,
+<span class="nc" id="L83">                             numStandbyReplicas - i,</span>
+<span class="nc" id="L84">                             numStandbyReplicas, taskId);</span>
+<span class="nc" id="L85">                    break;</span>
+                }
+<span class="nc" id="L87">                allocateTaskWithClientCandidates(taskId, ids, false);</span>
+            }
+<span class="nc" id="L89">        }</span>
+<span class="nc" id="L90">    }</span>
+
+    private void assignActive() {
+<span class="nc" id="L93">        final int totalCapacity = sumCapacity(clients.values());</span>
+<span class="nc" id="L94">        final int tasksPerThread = allTaskIds.size() / totalCapacity;</span>
+<span class="nc" id="L95">        final Set&lt;TaskId&gt; assigned = new HashSet&lt;&gt;();</span>
+
+        // first try and re-assign existing active tasks to clients that previously had
+        // the same active task
+<span class="nc bnc" id="L99" title="All 2 branches missed.">        for (final Map.Entry&lt;TaskId, UUID&gt; entry : previousActiveTaskAssignment.entrySet()) {</span>
+<span class="nc" id="L100">            final TaskId taskId = entry.getKey();</span>
+<span class="nc bnc" id="L101" title="All 2 branches missed.">            if (allTaskIds.contains(taskId)) {</span>
+<span class="nc" id="L102">                final ClientState client = clients.get(entry.getValue());</span>
+<span class="nc bnc" id="L103" title="All 4 branches missed.">                if (mustPreserveActiveTaskAssignment || client.hasUnfulfilledQuota(tasksPerThread)) {</span>
+<span class="nc" id="L104">                    assignTaskToClient(assigned, taskId, client);</span>
+                }
+            }
+<span class="nc" id="L107">        }</span>
+
+<span class="nc" id="L109">        final Set&lt;TaskId&gt; unassigned = new HashSet&lt;&gt;(allTaskIds);</span>
+<span class="nc" id="L110">        unassigned.removeAll(assigned);</span>
+
+        // try and assign any remaining unassigned tasks to clients that previously
+        // have seen the task.
+<span class="nc bnc" id="L114" title="All 2 branches missed.">        for (final Iterator&lt;TaskId&gt; iterator = unassigned.iterator(); iterator.hasNext(); ) {</span>
+<span class="nc" id="L115">            final TaskId taskId = iterator.next();</span>
+<span class="nc" id="L116">            final Set&lt;UUID&gt; clientIds = previousStandbyTaskAssignment.get(taskId);</span>
+<span class="nc bnc" id="L117" title="All 2 branches missed.">            if (clientIds != null) {</span>
+<span class="nc bnc" id="L118" title="All 2 branches missed.">                for (final UUID clientId : clientIds) {</span>
+<span class="nc" id="L119">                    final ClientState client = clients.get(clientId);</span>
+<span class="nc bnc" id="L120" title="All 2 branches missed.">                    if (client.hasUnfulfilledQuota(tasksPerThread)) {</span>
+<span class="nc" id="L121">                        assignTaskToClient(assigned, taskId, client);</span>
+<span class="nc" id="L122">                        iterator.remove();</span>
+<span class="nc" id="L123">                        break;</span>
+                    }
+<span class="nc" id="L125">                }</span>
+            }
+<span class="nc" id="L127">        }</span>
+
+        // assign any remaining unassigned tasks
+<span class="nc" id="L130">        final List&lt;TaskId&gt; sortedTasks = new ArrayList&lt;&gt;(unassigned);</span>
+<span class="nc" id="L131">        Collections.sort(sortedTasks);</span>
+<span class="nc bnc" id="L132" title="All 2 branches missed.">        for (final TaskId taskId : sortedTasks) {</span>
+<span class="nc" id="L133">            allocateTaskWithClientCandidates(taskId, clients.keySet(), true);</span>
+<span class="nc" id="L134">        }</span>
+<span class="nc" id="L135">    }</span>
+
+    private void allocateTaskWithClientCandidates(final TaskId taskId, final Set&lt;UUID&gt; clientsWithin, final boolean active) {
+<span class="nc" id="L138">        final ClientState client = findClient(taskId, clientsWithin);</span>
+<span class="nc" id="L139">        taskPairs.addPairs(taskId, client.assignedTasks());</span>
+<span class="nc bnc" id="L140" title="All 2 branches missed.">        if (active) {</span>
+<span class="nc" id="L141">            client.assignActive(taskId);</span>
+        } else {
+<span class="nc" id="L143">            client.assignStandby(taskId);</span>
+        }
+<span class="nc" id="L145">    }</span>
+
+    private void assignTaskToClient(final Set&lt;TaskId&gt; assigned, final TaskId taskId, final ClientState client) {
+<span class="nc" id="L148">        taskPairs.addPairs(taskId, client.assignedTasks());</span>
+<span class="nc" id="L149">        client.assignActive(taskId);</span>
+<span class="nc" id="L150">        assigned.add(taskId);</span>
+<span class="nc" id="L151">    }</span>
+
+    private Set&lt;UUID&gt; findClientsWithoutAssignedTask(final TaskId taskId) {
+<span class="nc" id="L154">        final Set&lt;UUID&gt; clientIds = new HashSet&lt;&gt;();</span>
+<span class="nc bnc" id="L155" title="All 2 branches missed.">        for (final Map.Entry&lt;UUID, ClientState&gt; client : clients.entrySet()) {</span>
+<span class="nc bnc" id="L156" title="All 2 branches missed.">            if (!client.getValue().hasAssignedTask(taskId)) {</span>
+<span class="nc" id="L157">                clientIds.add(client.getKey());</span>
+            }
+<span class="nc" id="L159">        }</span>
+<span class="nc" id="L160">        return clientIds;</span>
+    }
+
+
+    private ClientState findClient(final TaskId taskId, final Set&lt;UUID&gt; clientsWithin) {
+
+        // optimize the case where there is only 1 id to search within.
+<span class="nc bnc" id="L167" title="All 2 branches missed.">        if (clientsWithin.size() == 1) {</span>
+<span class="nc" id="L168">            return clients.get(clientsWithin.iterator().next());</span>
+        }
+
+<span class="nc" id="L171">        final ClientState previous = findClientsWithPreviousAssignedTask(taskId, clientsWithin);</span>
+<span class="nc bnc" id="L172" title="All 2 branches missed.">        if (previous == null) {</span>
+<span class="nc" id="L173">            return leastLoaded(taskId, clientsWithin);</span>
+        }
+
+<span class="nc bnc" id="L176" title="All 2 branches missed.">        if (shouldBalanceLoad(previous)) {</span>
+<span class="nc" id="L177">            final ClientState standby = findLeastLoadedClientWithPreviousStandByTask(taskId, clientsWithin);</span>
+<span class="nc bnc" id="L178" title="All 4 branches missed.">            if (standby == null || shouldBalanceLoad(standby)) {</span>
+<span class="nc" id="L179">                return leastLoaded(taskId, clientsWithin);</span>
+            }
+<span class="nc" id="L181">            return standby;</span>
+        }
+
+<span class="nc" id="L184">        return previous;</span>
+    }
+
+    private boolean shouldBalanceLoad(final ClientState client) {
+<span class="nc bnc" id="L188" title="All 4 branches missed.">        return client.reachedCapacity() &amp;&amp; hasClientsWithMoreAvailableCapacity(client);</span>
+    }
+
+    private boolean hasClientsWithMoreAvailableCapacity(final ClientState client) {
+<span class="nc bnc" id="L192" title="All 2 branches missed.">        for (final ClientState clientState : clients.values()) {</span>
+<span class="nc bnc" id="L193" title="All 2 branches missed.">            if (clientState.hasMoreAvailableCapacityThan(client)) {</span>
+<span class="nc" id="L194">                return true;</span>
+            }
+<span class="nc" id="L196">        }</span>
+<span class="nc" id="L197">        return false;</span>
+    }
+
+    private ClientState findClientsWithPreviousAssignedTask(final TaskId taskId, final Set&lt;UUID&gt; clientsWithin) {
+<span class="nc" id="L201">        final UUID previous = previousActiveTaskAssignment.get(taskId);</span>
+<span class="nc bnc" id="L202" title="All 4 branches missed.">        if (previous != null &amp;&amp; clientsWithin.contains(previous)) {</span>
+<span class="nc" id="L203">            return clients.get(previous);</span>
+        }
+<span class="nc" id="L205">        return findLeastLoadedClientWithPreviousStandByTask(taskId, clientsWithin);</span>
+    }
+
+    private ClientState findLeastLoadedClientWithPreviousStandByTask(final TaskId taskId, final Set&lt;UUID&gt; clientsWithin) {
+<span class="nc" id="L209">        final Set&lt;UUID&gt; ids = previousStandbyTaskAssignment.get(taskId);</span>
+<span class="nc bnc" id="L210" title="All 2 branches missed.">        if (ids == null) {</span>
+<span class="nc" id="L211">            return null;</span>
+        }
+<span class="nc" id="L213">        final HashSet&lt;UUID&gt; constrainTo = new HashSet&lt;&gt;(ids);</span>
+<span class="nc" id="L214">        constrainTo.retainAll(clientsWithin);</span>
+<span class="nc" id="L215">        return leastLoaded(taskId, constrainTo);</span>
+    }
+
+    private ClientState leastLoaded(final TaskId taskId, final Set&lt;UUID&gt; clientIds) {
+<span class="nc" id="L219">        final ClientState leastLoaded = findLeastLoaded(taskId, clientIds, true);</span>
+<span class="nc bnc" id="L220" title="All 2 branches missed.">        if (leastLoaded == null) {</span>
+<span class="nc" id="L221">            return findLeastLoaded(taskId, clientIds, false);</span>
+        }
+<span class="nc" id="L223">        return leastLoaded;</span>
+    }
+
+    private ClientState findLeastLoaded(final TaskId taskId,
+                                        final Set&lt;UUID&gt; clientIds,
+                                        final boolean checkTaskPairs) {
+<span class="nc" id="L229">        ClientState leastLoaded = null;</span>
+<span class="nc bnc" id="L230" title="All 2 branches missed.">        for (final UUID id : clientIds) {</span>
+<span class="nc" id="L231">            final ClientState client = clients.get(id);</span>
+<span class="nc bnc" id="L232" title="All 2 branches missed.">            if (client.assignedTaskCount() == 0) {</span>
+<span class="nc" id="L233">                return client;</span>
+            }
+
+<span class="nc bnc" id="L236" title="All 4 branches missed.">            if (leastLoaded == null || client.hasMoreAvailableCapacityThan(leastLoaded)) {</span>
+<span class="nc bnc" id="L237" title="All 2 branches missed.">                if (!checkTaskPairs) {</span>
+<span class="nc" id="L238">                    leastLoaded = client;</span>
+<span class="nc bnc" id="L239" title="All 2 branches missed.">                } else if (taskPairs.hasNewPair(taskId, client.assignedTasks())) {</span>
+<span class="nc" id="L240">                    leastLoaded = client;</span>
+                }
+            }
+
+<span class="nc" id="L244">        }</span>
+<span class="nc" id="L245">        return leastLoaded;</span>
+
+    }
+
+    private void mapPreviousTaskAssignment(final Map&lt;UUID, ClientState&gt; clients) {
+<span class="nc bnc" id="L250" title="All 2 branches missed.">        for (final Map.Entry&lt;UUID, ClientState&gt; clientState : clients.entrySet()) {</span>
+<span class="nc bnc" id="L251" title="All 2 branches missed.">            for (final TaskId activeTask : clientState.getValue().prevActiveTasks()) {</span>
+<span class="nc" id="L252">                previousActiveTaskAssignment.put(activeTask, clientState.getKey());</span>
+<span class="nc" id="L253">            }</span>
+
+<span class="nc bnc" id="L255" title="All 2 branches missed.">            for (final TaskId prevAssignedTask : clientState.getValue().prevStandbyTasks()) {</span>
+<span class="nc" id="L256">                previousStandbyTaskAssignment.computeIfAbsent(prevAssignedTask, t -&gt; new HashSet&lt;&gt;());</span>
+<span class="nc" id="L257">                previousStandbyTaskAssignment.get(prevAssignedTask).add(clientState.getKey());</span>
+<span class="nc" id="L258">            }</span>
+<span class="nc" id="L259">        }</span>
+
+<span class="nc" id="L261">    }</span>
+
+    private int sumCapacity(final Collection&lt;ClientState&gt; values) {
+<span class="nc" id="L264">        int capacity = 0;</span>
+<span class="nc bnc" id="L265" title="All 2 branches missed.">        for (final ClientState client : values) {</span>
+<span class="nc" id="L266">            capacity += client.capacity();</span>
+<span class="nc" id="L267">        }</span>
+<span class="nc" id="L268">        return capacity;</span>
+    }
+
+    private static class TaskPairs {
+        private final Set&lt;Pair&gt; pairs;
+        private final int maxPairs;
+
+<span class="nc" id="L275">        TaskPairs(final int maxPairs) {</span>
+<span class="nc" id="L276">            this.maxPairs = maxPairs;</span>
+<span class="nc" id="L277">            this.pairs = new HashSet&lt;&gt;(maxPairs);</span>
+<span class="nc" id="L278">        }</span>
+
+        boolean hasNewPair(final TaskId task1,
+                           final Set&lt;TaskId&gt; taskIds) {
+<span class="nc bnc" id="L282" title="All 2 branches missed.">            if (pairs.size() == maxPairs) {</span>
+<span class="nc" id="L283">                return false;</span>
+            }
+<span class="nc bnc" id="L285" title="All 2 branches missed.">            for (final TaskId taskId : taskIds) {</span>
+<span class="nc bnc" id="L286" title="All 2 branches missed.">                if (!pairs.contains(pair(task1, taskId))) {</span>
+<span class="nc" id="L287">                    return true;</span>
+                }
+<span class="nc" id="L289">            }</span>
+<span class="nc" id="L290">            return false;</span>
+        }
+
+        void addPairs(final TaskId taskId, final Set&lt;TaskId&gt; assigned) {
+<span class="nc bnc" id="L294" title="All 2 branches missed.">            for (final TaskId id : assigned) {</span>
+<span class="nc" id="L295">                pairs.add(pair(id, taskId));</span>
+<span class="nc" id="L296">            }</span>
+<span class="nc" id="L297">        }</span>
+
+        Pair pair(final TaskId task1, final TaskId task2) {
+<span class="nc bnc" id="L300" title="All 2 branches missed.">            if (task1.compareTo(task2) &lt; 0) {</span>
+<span class="nc" id="L301">                return new Pair(task1, task2);</span>
+            }
+<span class="nc" id="L303">            return new Pair(task2, task1);</span>
+        }
+
+        private static class Pair {
+            private final TaskId task1;
+            private final TaskId task2;
+
+<span class="nc" id="L310">            Pair(final TaskId task1, final TaskId task2) {</span>
+<span class="nc" id="L311">                this.task1 = task1;</span>
+<span class="nc" id="L312">                this.task2 = task2;</span>
+<span class="nc" id="L313">            }</span>
+
+            @Override
+            public boolean equals(final Object o) {
+<span class="nc bnc" id="L317" title="All 2 branches missed.">                if (this == o) {</span>
+<span class="nc" id="L318">                    return true;</span>
+                }
+<span class="nc bnc" id="L320" title="All 4 branches missed.">                if (o == null || getClass() != o.getClass()) {</span>
+<span class="nc" id="L321">                    return false;</span>
+                }
+<span class="nc" id="L323">                final Pair pair = (Pair) o;</span>
+<span class="nc bnc" id="L324" title="All 2 branches missed.">                return Objects.equals(task1, pair.task1) &amp;&amp;</span>
+<span class="nc bnc" id="L325" title="All 2 branches missed.">                        Objects.equals(task2, pair.task2);</span>
+            }
+
+            @Override
+            public int hashCode() {
+<span class="nc" id="L330">                return Objects.hash(task1, task2);</span>
+            }
+        }
+
+
+    }
+
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

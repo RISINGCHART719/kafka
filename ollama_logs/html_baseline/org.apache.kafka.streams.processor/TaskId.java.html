@@ -1,0 +1,190 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>TaskId.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">streams</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.streams.processor</a> &gt; <span class="el_source">TaskId.java</span></div><h1>TaskId.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.streams.processor;
+
+import org.apache.kafka.streams.errors.TaskIdFormatException;
+
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.util.Objects;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import static org.apache.kafka.streams.processor.internals.assignment.ConsumerProtocolUtils.readTaskIdFrom;
+import static org.apache.kafka.streams.processor.internals.assignment.ConsumerProtocolUtils.writeTaskIdTo;
+
+/**
+ * The task ID representation composed as subtopology (aka topicGroupId) plus the assigned partition ID.
+ */
+public class TaskId implements Comparable&lt;TaskId&gt; {
+
+<span class="fc" id="L38">    private static final Logger LOG = LoggerFactory.getLogger(TaskId.class);</span>
+
+    /** The ID of the subtopology, aka topicGroupId. */
+    @Deprecated
+    public final int topicGroupId;
+    /** The ID of the partition. */
+    @Deprecated
+    public final int partition;
+
+    /** The namedTopology that this task belongs to, or null if it does not belong to one */
+    private final String topologyName;
+
+    public TaskId(final int topicGroupId, final int partition) {
+<span class="fc" id="L51">        this(topicGroupId, partition, null);</span>
+<span class="fc" id="L52">    }</span>
+
+<span class="fc" id="L54">    public TaskId(final int topicGroupId, final int partition, final String topologyName) {</span>
+<span class="fc" id="L55">        this.topicGroupId = topicGroupId;</span>
+<span class="fc" id="L56">        this.partition = partition;</span>
+<span class="pc bpc" id="L57" title="3 of 4 branches missed.">        if (topologyName != null &amp;&amp; topologyName.length() == 0) {</span>
+<span class="nc" id="L58">            LOG.warn(&quot;Empty string passed in for task's namedTopology, since NamedTopology name cannot be empty, we &quot;</span>
+                         + &quot;assume this task does not belong to a NamedTopology and downgrade this to null&quot;);
+<span class="nc" id="L60">            this.topologyName = null;</span>
+        } else {
+<span class="fc" id="L62">            this.topologyName = topologyName;</span>
+        }
+<span class="fc" id="L64">    }</span>
+
+    public int subtopology() {
+<span class="fc" id="L67">        return topicGroupId;</span>
+    }
+
+    public int partition() {
+<span class="fc" id="L71">        return partition;</span>
+    }
+
+    /**
+     * Experimental feature -- will return null
+     */
+    public String topologyName() {
+<span class="fc" id="L78">        return topologyName;</span>
+    }
+
+    @Override
+    public String toString() {
+<span class="pc bpc" id="L83" title="1 of 2 branches missed.">        return topologyName != null ? topologyName + &quot;_&quot; + topicGroupId + &quot;_&quot; + partition : topicGroupId + &quot;_&quot; + partition;</span>
+    }
+
+    /**
+     * @throws TaskIdFormatException if the taskIdStr is not a valid {@link TaskId}
+     */
+    public static TaskId parse(final String taskIdStr) {
+<span class="nc" id="L90">        final int firstIndex = taskIdStr.indexOf('_');</span>
+<span class="nc" id="L91">        final int secondIndex = taskIdStr.indexOf('_', firstIndex + 1);</span>
+<span class="nc bnc" id="L92" title="All 4 branches missed.">        if (firstIndex &lt;= 0 || firstIndex + 1 &gt;= taskIdStr.length()) {</span>
+<span class="nc" id="L93">            throw new TaskIdFormatException(taskIdStr);</span>
+        }
+
+        try {
+            // If only one copy of '_' exists, there is no named topology in the string
+<span class="nc bnc" id="L98" title="All 2 branches missed.">            if (secondIndex &lt; 0) {</span>
+<span class="nc" id="L99">                final int topicGroupId = Integer.parseInt(taskIdStr.substring(0, firstIndex));</span>
+<span class="nc" id="L100">                final int partition = Integer.parseInt(taskIdStr.substring(firstIndex + 1));</span>
+
+<span class="nc" id="L102">                return new TaskId(topicGroupId, partition);</span>
+            } else {
+<span class="nc" id="L104">                final String namedTopology = taskIdStr.substring(0, firstIndex);</span>
+<span class="nc" id="L105">                final int topicGroupId = Integer.parseInt(taskIdStr.substring(firstIndex + 1, secondIndex));</span>
+<span class="nc" id="L106">                final int partition = Integer.parseInt(taskIdStr.substring(secondIndex + 1));</span>
+
+<span class="nc" id="L108">                return new TaskId(topicGroupId, partition, namedTopology);</span>
+            }
+<span class="nc" id="L110">        } catch (final Exception e) {</span>
+<span class="nc" id="L111">            throw new TaskIdFormatException(taskIdStr);</span>
+        }
+    }
+
+    /**
+     * @throws IOException if cannot write to output stream
+     * @deprecated since 3.0, for internal use, will be removed
+     */
+    @Deprecated
+    public void writeTo(final DataOutputStream out, final int version) throws IOException {
+<span class="nc" id="L121">        writeTaskIdTo(this, out, version);</span>
+<span class="nc" id="L122">    }</span>
+
+    /**
+     * @throws IOException if cannot read from input stream
+     * @deprecated since 3.0, for internal use, will be removed
+     */
+    @Deprecated
+    public static TaskId readFrom(final DataInputStream in, final int version) throws IOException {
+<span class="nc" id="L130">        return readTaskIdFrom(in, version);</span>
+    }
+
+    /**
+     * @deprecated since 3.0, for internal use, will be removed
+     */
+    @Deprecated
+    public void writeTo(final ByteBuffer buf, final int version) {
+<span class="nc" id="L138">        writeTaskIdTo(this, buf, version);</span>
+<span class="nc" id="L139">    }</span>
+
+    /**
+     * @deprecated since 3.0, for internal use, will be removed
+     */
+    @Deprecated
+    public static TaskId readFrom(final ByteBuffer buf, final int version) {
+<span class="nc" id="L146">        return readTaskIdFrom(buf, version);</span>
+    }
+
+    @Override
+    public boolean equals(final Object o) {
+<span class="fc bfc" id="L151" title="All 2 branches covered.">        if (this == o) {</span>
+<span class="fc" id="L152">            return true;</span>
+        }
+<span class="pc bpc" id="L154" title="2 of 4 branches missed.">        if (o == null || getClass() != o.getClass()) {</span>
+<span class="nc" id="L155">            return false;</span>
+        }
+<span class="fc" id="L157">        final TaskId taskId = (TaskId) o;</span>
+
+<span class="pc bpc" id="L159" title="2 of 4 branches missed.">        if (topicGroupId != taskId.topicGroupId || partition != taskId.partition) {</span>
+<span class="fc" id="L160">            return false;</span>
+        }
+
+<span class="nc bnc" id="L163" title="All 4 branches missed.">        if (topologyName != null &amp;&amp; taskId.topologyName != null) {</span>
+<span class="nc" id="L164">            return topologyName.equals(taskId.topologyName);</span>
+        } else {
+<span class="nc bnc" id="L166" title="All 4 branches missed.">            return topologyName == null &amp;&amp; taskId.topologyName == null;</span>
+        }
+    }
+
+    @Override
+    public int hashCode() {
+<span class="fc" id="L172">        return Objects.hash(topicGroupId, partition, topologyName);</span>
+    }
+
+    @Override
+    public int compareTo(final TaskId other) {
+<span class="pc bpc" id="L177" title="3 of 4 branches missed.">        if (topologyName != null &amp;&amp; other.topologyName != null) {</span>
+<span class="nc" id="L178">            final int comparingNamedTopologies = topologyName.compareTo(other.topologyName);</span>
+<span class="nc bnc" id="L179" title="All 2 branches missed.">            if (comparingNamedTopologies != 0) {</span>
+<span class="nc" id="L180">                return comparingNamedTopologies;</span>
+            }
+<span class="pc bpc" id="L182" title="2 of 4 branches missed.">        } else if (topologyName != null || other.topologyName != null) {</span>
+<span class="nc" id="L183">            LOG.error(&quot;Tried to compare this = {} with other = {}, but only one had a valid named topology&quot;, this, other);</span>
+<span class="nc" id="L184">            throw new IllegalStateException(&quot;Can't compare a TaskId with a namedTopology to one without&quot;);</span>
+        }
+<span class="fc" id="L186">        final int comparingTopicGroupId = Integer.compare(this.topicGroupId, other.topicGroupId);</span>
+<span class="fc bfc" id="L187" title="All 2 branches covered.">        return comparingTopicGroupId != 0 ? comparingTopicGroupId : Integer.compare(this.partition, other.partition);</span>
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

@@ -1,0 +1,207 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>KStreamSessionWindowAggregate.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">streams</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.streams.kstream.internals</a> &gt; <span class="el_source">KStreamSessionWindowAggregate.java</span></div><h1>KStreamSessionWindowAggregate.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.streams.kstream.internals;
+
+import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.kafka.common.metrics.Sensor;
+import org.apache.kafka.streams.KeyValue;
+import org.apache.kafka.streams.kstream.Aggregator;
+import org.apache.kafka.streams.kstream.Initializer;
+import org.apache.kafka.streams.kstream.Merger;
+import org.apache.kafka.streams.kstream.SessionWindows;
+import org.apache.kafka.streams.kstream.Windowed;
+import org.apache.kafka.streams.processor.internals.metrics.StreamsMetricsImpl;
+import org.apache.kafka.streams.state.KeyValueIterator;
+import org.apache.kafka.streams.state.SessionStore;
+import org.apache.kafka.streams.state.ValueAndTimestamp;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.util.ArrayList;
+import java.util.List;
+
+import static org.apache.kafka.streams.processor.internals.metrics.TaskMetrics.droppedRecordsSensor;
+
+@SuppressWarnings(&quot;deprecation&quot;) // Old PAPI. Needs to be migrated.
+public class KStreamSessionWindowAggregate&lt;K, V, Agg&gt; implements KStreamAggProcessorSupplier&lt;K, Windowed&lt;K&gt;, V, Agg&gt; {
+<span class="nc" id="L41">    private static final Logger LOG = LoggerFactory.getLogger(KStreamSessionWindowAggregate.class);</span>
+
+    private final String storeName;
+    private final SessionWindows windows;
+    private final Initializer&lt;Agg&gt; initializer;
+    private final Aggregator&lt;? super K, ? super V, Agg&gt; aggregator;
+    private final Merger&lt;? super K, Agg&gt; sessionMerger;
+
+<span class="nc" id="L49">    private boolean sendOldValues = false;</span>
+
+    public KStreamSessionWindowAggregate(final SessionWindows windows,
+                                         final String storeName,
+                                         final Initializer&lt;Agg&gt; initializer,
+                                         final Aggregator&lt;? super K, ? super V, Agg&gt; aggregator,
+<span class="nc" id="L55">                                         final Merger&lt;? super K, Agg&gt; sessionMerger) {</span>
+<span class="nc" id="L56">        this.windows = windows;</span>
+<span class="nc" id="L57">        this.storeName = storeName;</span>
+<span class="nc" id="L58">        this.initializer = initializer;</span>
+<span class="nc" id="L59">        this.aggregator = aggregator;</span>
+<span class="nc" id="L60">        this.sessionMerger = sessionMerger;</span>
+<span class="nc" id="L61">    }</span>
+
+    @Override
+    public org.apache.kafka.streams.processor.Processor&lt;K, V&gt; get() {
+<span class="nc" id="L65">        return new KStreamSessionWindowAggregateProcessor();</span>
+    }
+
+    public SessionWindows windows() {
+<span class="nc" id="L69">        return windows;</span>
+    }
+
+    @Override
+    public void enableSendingOldValues() {
+<span class="nc" id="L74">        sendOldValues = true;</span>
+<span class="nc" id="L75">    }</span>
+
+<span class="nc" id="L77">    private class KStreamSessionWindowAggregateProcessor extends org.apache.kafka.streams.processor.AbstractProcessor&lt;K, V&gt; {</span>
+
+        private SessionStore&lt;K, Agg&gt; store;
+        private SessionTupleForwarder&lt;K, Agg&gt; tupleForwarder;
+        private Sensor droppedRecordsSensor;
+<span class="nc" id="L82">        private long observedStreamTime = ConsumerRecord.NO_TIMESTAMP;</span>
+
+        @Override
+        public void init(final org.apache.kafka.streams.processor.ProcessorContext context) {
+<span class="nc" id="L86">            super.init(context);</span>
+<span class="nc" id="L87">            final StreamsMetricsImpl metrics = (StreamsMetricsImpl) context.metrics();</span>
+<span class="nc" id="L88">            final String threadId = Thread.currentThread().getName();</span>
+<span class="nc" id="L89">            droppedRecordsSensor = droppedRecordsSensor(threadId, context.taskId().toString(), metrics);</span>
+<span class="nc" id="L90">            store = context.getStateStore(storeName);</span>
+<span class="nc" id="L91">            tupleForwarder = new SessionTupleForwarder&lt;&gt;(store, context, new SessionCacheFlushListener&lt;&gt;(context), sendOldValues);</span>
+<span class="nc" id="L92">        }</span>
+
+        @Override
+        public void process(final K key, final V value) {
+            // if the key is null, we do not need proceed aggregating
+            // the record with the table
+<span class="nc bnc" id="L98" title="All 2 branches missed.">            if (key == null) {</span>
+<span class="nc" id="L99">                LOG.warn(</span>
+                    &quot;Skipping record due to null key. value=[{}] topic=[{}] partition=[{}] offset=[{}]&quot;,
+<span class="nc" id="L101">                    value, context().topic(), context().partition(), context().offset()</span>
+                );
+<span class="nc" id="L103">                droppedRecordsSensor.record();</span>
+<span class="nc" id="L104">                return;</span>
+            }
+
+<span class="nc" id="L107">            final long timestamp = context().timestamp();</span>
+<span class="nc" id="L108">            observedStreamTime = Math.max(observedStreamTime, timestamp);</span>
+<span class="nc" id="L109">            final long closeTime = observedStreamTime - windows.gracePeriodMs() - windows.inactivityGap();</span>
+
+<span class="nc" id="L111">            final List&lt;KeyValue&lt;Windowed&lt;K&gt;, Agg&gt;&gt; merged = new ArrayList&lt;&gt;();</span>
+<span class="nc" id="L112">            final SessionWindow newSessionWindow = new SessionWindow(timestamp, timestamp);</span>
+<span class="nc" id="L113">            SessionWindow mergedWindow = newSessionWindow;</span>
+<span class="nc" id="L114">            Agg agg = initializer.apply();</span>
+
+            try (
+<span class="nc" id="L117">                final KeyValueIterator&lt;Windowed&lt;K&gt;, Agg&gt; iterator = store.findSessions(</span>
+                    key,
+<span class="nc" id="L119">                    timestamp - windows.inactivityGap(),</span>
+<span class="nc" id="L120">                    timestamp + windows.inactivityGap()</span>
+                )
+            ) {
+<span class="nc bnc" id="L123" title="All 2 branches missed.">                while (iterator.hasNext()) {</span>
+<span class="nc" id="L124">                    final KeyValue&lt;Windowed&lt;K&gt;, Agg&gt; next = iterator.next();</span>
+<span class="nc" id="L125">                    merged.add(next);</span>
+<span class="nc" id="L126">                    agg = sessionMerger.apply(key, agg, next.value);</span>
+<span class="nc" id="L127">                    mergedWindow = mergeSessionWindow(mergedWindow, (SessionWindow) next.key.window());</span>
+<span class="nc" id="L128">                }</span>
+            }
+
+<span class="nc bnc" id="L131" title="All 2 branches missed.">            if (mergedWindow.end() &lt; closeTime) {</span>
+<span class="nc" id="L132">                LOG.warn(</span>
+                    &quot;Skipping record for expired window. &quot; +
+                        &quot;key=[{}] &quot; +
+                        &quot;topic=[{}] &quot; +
+                        &quot;partition=[{}] &quot; +
+                        &quot;offset=[{}] &quot; +
+                        &quot;timestamp=[{}] &quot; +
+                        &quot;window=[{},{}] &quot; +
+                        &quot;expiration=[{}] &quot; +
+                        &quot;streamTime=[{}]&quot;,
+                    key,
+<span class="nc" id="L143">                    context().topic(),</span>
+<span class="nc" id="L144">                    context().partition(),</span>
+<span class="nc" id="L145">                    context().offset(),</span>
+<span class="nc" id="L146">                    timestamp,</span>
+<span class="nc" id="L147">                    mergedWindow.start(),</span>
+<span class="nc" id="L148">                    mergedWindow.end(),</span>
+<span class="nc" id="L149">                    closeTime,</span>
+<span class="nc" id="L150">                    observedStreamTime</span>
+                );
+<span class="nc" id="L152">                droppedRecordsSensor.record();</span>
+            } else {
+<span class="nc bnc" id="L154" title="All 2 branches missed.">                if (!mergedWindow.equals(newSessionWindow)) {</span>
+<span class="nc bnc" id="L155" title="All 2 branches missed.">                    for (final KeyValue&lt;Windowed&lt;K&gt;, Agg&gt; session : merged) {</span>
+<span class="nc" id="L156">                        store.remove(session.key);</span>
+<span class="nc bnc" id="L157" title="All 2 branches missed.">                        tupleForwarder.maybeForward(session.key, null, sendOldValues ? session.value : null);</span>
+<span class="nc" id="L158">                    }</span>
+                }
+
+<span class="nc" id="L161">                agg = aggregator.apply(key, value, agg);</span>
+<span class="nc" id="L162">                final Windowed&lt;K&gt; sessionKey = new Windowed&lt;&gt;(key, mergedWindow);</span>
+<span class="nc" id="L163">                store.put(sessionKey, agg);</span>
+<span class="nc" id="L164">                tupleForwarder.maybeForward(sessionKey, agg, null);</span>
+            }
+<span class="nc" id="L166">        }</span>
+    }
+
+    private SessionWindow mergeSessionWindow(final SessionWindow one, final SessionWindow two) {
+<span class="nc" id="L170">        final long start = Math.min(one.start(), two.start());</span>
+<span class="nc" id="L171">        final long end = Math.max(one.end(), two.end());</span>
+<span class="nc" id="L172">        return new SessionWindow(start, end);</span>
+    }
+
+    @Override
+    public KTableValueGetterSupplier&lt;Windowed&lt;K&gt;, Agg&gt; view() {
+<span class="nc" id="L177">        return new KTableValueGetterSupplier&lt;Windowed&lt;K&gt;, Agg&gt;() {</span>
+            @Override
+            public KTableValueGetter&lt;Windowed&lt;K&gt;, Agg&gt; get() {
+<span class="nc" id="L180">                return new KTableSessionWindowValueGetter();</span>
+            }
+
+            @Override
+            public String[] storeNames() {
+<span class="nc" id="L185">                return new String[] {storeName};</span>
+            }
+        };
+    }
+
+<span class="nc" id="L190">    private class KTableSessionWindowValueGetter implements KTableValueGetter&lt;Windowed&lt;K&gt;, Agg&gt; {</span>
+        private SessionStore&lt;K, Agg&gt; store;
+
+        @Override
+        public void init(final org.apache.kafka.streams.processor.ProcessorContext context) {
+<span class="nc" id="L195">            store = context.getStateStore(storeName);</span>
+<span class="nc" id="L196">        }</span>
+
+        @Override
+        public ValueAndTimestamp&lt;Agg&gt; get(final Windowed&lt;K&gt; key) {
+<span class="nc" id="L200">            return ValueAndTimestamp.make(</span>
+<span class="nc" id="L201">                store.fetchSession(key.key(), key.window().start(), key.window().end()),</span>
+<span class="nc" id="L202">                key.window().end());</span>
+        }
+    }
+
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

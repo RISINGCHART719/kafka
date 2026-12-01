@@ -1,0 +1,312 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>RecordCollectorImpl.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">streams</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.streams.processor.internals</a> &gt; <span class="el_source">RecordCollectorImpl.java</span></div><h1>RecordCollectorImpl.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.streams.processor.internals;
+
+import org.apache.kafka.clients.producer.Producer;
+import org.apache.kafka.clients.producer.ProducerRecord;
+import org.apache.kafka.common.KafkaException;
+import org.apache.kafka.common.PartitionInfo;
+import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.errors.AuthenticationException;
+import org.apache.kafka.common.errors.AuthorizationException;
+import org.apache.kafka.common.errors.InvalidProducerEpochException;
+import org.apache.kafka.common.errors.InvalidTopicException;
+import org.apache.kafka.common.errors.OffsetMetadataTooLarge;
+import org.apache.kafka.common.errors.OutOfOrderSequenceException;
+import org.apache.kafka.common.errors.ProducerFencedException;
+import org.apache.kafka.common.errors.RetriableException;
+import org.apache.kafka.common.errors.SecurityDisabledException;
+import org.apache.kafka.common.errors.SerializationException;
+import org.apache.kafka.common.errors.TimeoutException;
+import org.apache.kafka.common.errors.UnknownServerException;
+import org.apache.kafka.common.header.Headers;
+import org.apache.kafka.common.metrics.Sensor;
+import org.apache.kafka.common.serialization.Serializer;
+import org.apache.kafka.common.utils.LogContext;
+import org.apache.kafka.streams.errors.ProductionExceptionHandler;
+import org.apache.kafka.streams.errors.ProductionExceptionHandler.ProductionExceptionHandlerResponse;
+import org.apache.kafka.streams.errors.StreamsException;
+import org.apache.kafka.streams.errors.TaskCorruptedException;
+import org.apache.kafka.streams.errors.TaskMigratedException;
+import org.apache.kafka.streams.processor.StreamPartitioner;
+import org.apache.kafka.streams.processor.TaskId;
+import org.apache.kafka.streams.processor.internals.metrics.StreamsMetricsImpl;
+import org.apache.kafka.streams.processor.internals.metrics.TaskMetrics;
+import org.slf4j.Logger;
+
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
+
+public class RecordCollectorImpl implements RecordCollector {
+    private final static String SEND_EXCEPTION_MESSAGE = &quot;Error encountered sending record to topic %s for task %s due to:%n%s&quot;;
+
+    private final Logger log;
+    private final TaskId taskId;
+    private final StreamsProducer streamsProducer;
+    private final ProductionExceptionHandler productionExceptionHandler;
+    private final Sensor droppedRecordsSensor;
+    private final boolean eosEnabled;
+    private final Map&lt;TopicPartition, Long&gt; offsets;
+
+<span class="fc" id="L68">    private final AtomicReference&lt;KafkaException&gt; sendException = new AtomicReference&lt;&gt;(null);</span>
+
+    /**
+     * @throws StreamsException fatal error that should cause the thread to die (from producer.initTxn)
+     */
+    public RecordCollectorImpl(final LogContext logContext,
+                               final TaskId taskId,
+                               final StreamsProducer streamsProducer,
+                               final ProductionExceptionHandler productionExceptionHandler,
+<span class="fc" id="L77">                               final StreamsMetricsImpl streamsMetrics) {</span>
+<span class="fc" id="L78">        this.log = logContext.logger(getClass());</span>
+<span class="fc" id="L79">        this.taskId = taskId;</span>
+<span class="fc" id="L80">        this.streamsProducer = streamsProducer;</span>
+<span class="fc" id="L81">        this.productionExceptionHandler = productionExceptionHandler;</span>
+<span class="fc" id="L82">        this.eosEnabled = streamsProducer.eosEnabled();</span>
+
+<span class="fc" id="L84">        final String threadId = Thread.currentThread().getName();</span>
+<span class="fc" id="L85">        this.droppedRecordsSensor = TaskMetrics.droppedRecordsSensor(threadId, taskId.toString(), streamsMetrics);</span>
+
+<span class="fc" id="L87">        this.offsets = new HashMap&lt;&gt;();</span>
+<span class="fc" id="L88">    }</span>
+
+    @Override
+    public void initialize() {
+<span class="fc bfc" id="L92" title="All 2 branches covered.">        if (eosEnabled) {</span>
+<span class="fc" id="L93">            streamsProducer.initTransaction();</span>
+        }
+<span class="fc" id="L95">    }</span>
+
+    /**
+     * @throws StreamsException fatal error that should cause the thread to die
+     * @throws TaskMigratedException recoverable error that would cause the task to be removed
+     */
+    @Override
+    public &lt;K, V&gt; void send(final String topic,
+                            final K key,
+                            final V value,
+                            final Headers headers,
+                            final Long timestamp,
+                            final Serializer&lt;K&gt; keySerializer,
+                            final Serializer&lt;V&gt; valueSerializer,
+                            final StreamPartitioner&lt;? super K, ? super V&gt; partitioner) {
+        final Integer partition;
+
+<span class="pc bpc" id="L112" title="1 of 2 branches missed.">        if (partitioner != null) {</span>
+            final List&lt;PartitionInfo&gt; partitions;
+            try {
+<span class="nc" id="L115">                partitions = streamsProducer.partitionsFor(topic);</span>
+<span class="nc" id="L116">            } catch (final TimeoutException timeoutException) {</span>
+<span class="nc" id="L117">                log.warn(&quot;Could not get partitions for topic {}, will retry&quot;, topic);</span>
+
+                // re-throw to trigger `task.timeout.ms`
+<span class="nc" id="L120">                throw timeoutException;</span>
+<span class="nc" id="L121">            } catch (final KafkaException fatal) {</span>
+                // here we cannot drop the message on the floor even if it is a transient timeout exception,
+                // so we treat everything the same as a fatal exception
+<span class="nc" id="L124">                throw new StreamsException(&quot;Could not determine the number of partitions for topic '&quot; + topic +</span>
+<span class="nc" id="L125">                    &quot;' for task &quot; + taskId + &quot; due to &quot; + fatal.toString(),</span>
+                    fatal
+                );
+<span class="nc" id="L128">            }</span>
+<span class="nc bnc" id="L129" title="All 2 branches missed.">            if (partitions.size() &gt; 0) {</span>
+<span class="nc" id="L130">                partition = partitioner.partition(topic, key, value, partitions.size());</span>
+            } else {
+<span class="nc" id="L132">                throw new StreamsException(&quot;Could not get partition information for topic &quot; + topic + &quot; for task &quot; + taskId +</span>
+                    &quot;. This can happen if the topic does not exist.&quot;);
+            }
+<span class="nc" id="L135">        } else {</span>
+<span class="fc" id="L136">            partition = null;</span>
+        }
+
+<span class="fc" id="L139">        send(topic, key, value, headers, partition, timestamp, keySerializer, valueSerializer);</span>
+<span class="fc" id="L140">    }</span>
+
+    @Override
+    public &lt;K, V&gt; void send(final String topic,
+                            final K key,
+                            final V value,
+                            final Headers headers,
+                            final Integer partition,
+                            final Long timestamp,
+                            final Serializer&lt;K&gt; keySerializer,
+                            final Serializer&lt;V&gt; valueSerializer) {
+<span class="fc" id="L151">        checkForException();</span>
+
+        final byte[] keyBytes;
+        final byte[] valBytes;
+        try {
+<span class="fc" id="L156">            keyBytes = keySerializer.serialize(topic, headers, key);</span>
+<span class="fc" id="L157">            valBytes = valueSerializer.serialize(topic, headers, value);</span>
+<span class="nc" id="L158">        } catch (final ClassCastException exception) {</span>
+<span class="nc bnc" id="L159" title="All 2 branches missed.">            final String keyClass = key == null ? &quot;unknown because key is null&quot; : key.getClass().getName();</span>
+<span class="nc bnc" id="L160" title="All 2 branches missed.">            final String valueClass = value == null ? &quot;unknown because value is null&quot; : value.getClass().getName();</span>
+<span class="nc" id="L161">            throw new StreamsException(</span>
+<span class="nc" id="L162">                String.format(</span>
+                    &quot;ClassCastException while producing data to topic %s. &quot; +
+                        &quot;A serializer (key: %s / value: %s) is not compatible to the actual key or value type &quot; +
+                        &quot;(key type: %s / value type: %s). &quot; +
+                        &quot;Change the default Serdes in StreamConfig or provide correct Serdes via method parameters &quot; +
+                        &quot;(for example if using the DSL, `#to(String topic, Produced&lt;K, V&gt; produced)` with &quot; +
+                        &quot;`Produced.keySerde(WindowedSerdes.timeWindowedSerdeFrom(String.class))`).&quot;,
+                    topic,
+<span class="nc" id="L170">                    keySerializer.getClass().getName(),</span>
+<span class="nc" id="L171">                    valueSerializer.getClass().getName(),</span>
+                    keyClass,
+                    valueClass),
+                exception);
+<span class="nc" id="L175">        } catch (final RuntimeException exception) {</span>
+<span class="nc" id="L176">            final String errorMessage = String.format(SEND_EXCEPTION_MESSAGE, topic, taskId, exception.toString());</span>
+<span class="nc" id="L177">            throw new StreamsException(errorMessage, exception);</span>
+<span class="fc" id="L178">        }</span>
+
+<span class="fc" id="L180">        final ProducerRecord&lt;byte[], byte[]&gt; serializedRecord = new ProducerRecord&lt;&gt;(topic, partition, timestamp, keyBytes, valBytes, headers);</span>
+
+<span class="fc" id="L182">        streamsProducer.send(serializedRecord, (metadata, exception) -&gt; {</span>
+            // if there's already an exception record, skip logging offsets or new exceptions
+<span class="pc bpc" id="L184" title="1 of 2 branches missed.">            if (sendException.get() != null) {</span>
+<span class="nc" id="L185">                return;</span>
+            }
+
+<span class="pc bpc" id="L188" title="1 of 2 branches missed.">            if (exception == null) {</span>
+<span class="fc" id="L189">                final TopicPartition tp = new TopicPartition(metadata.topic(), metadata.partition());</span>
+<span class="pc bpc" id="L190" title="1 of 2 branches missed.">                if (metadata.offset() &gt;= 0L) {</span>
+<span class="fc" id="L191">                    offsets.put(tp, metadata.offset());</span>
+                } else {
+<span class="nc" id="L193">                    log.warn(&quot;Received offset={} in produce response for {}&quot;, metadata.offset(), tp);</span>
+                }
+<span class="fc" id="L195">            } else {</span>
+<span class="nc" id="L196">                recordSendError(topic, exception, serializedRecord);</span>
+
+                // KAFKA-7510 only put message key and value in TRACE level log so we don't leak data by default
+<span class="nc" id="L199">                log.trace(&quot;Failed record: (key {} value {} timestamp {}) topic=[{}] partition=[{}]&quot;, key, value, timestamp, topic, partition);</span>
+            }
+<span class="fc" id="L201">        });</span>
+<span class="fc" id="L202">    }</span>
+
+    private void recordSendError(final String topic, final Exception exception, final ProducerRecord&lt;byte[], byte[]&gt; serializedRecord) {
+<span class="nc" id="L205">        String errorMessage = String.format(SEND_EXCEPTION_MESSAGE, topic, taskId, exception.toString());</span>
+
+<span class="nc bnc" id="L207" title="All 2 branches missed.">        if (isFatalException(exception)) {</span>
+<span class="nc" id="L208">            errorMessage += &quot;\nWritten offsets would not be recorded and no more records would be sent since this is a fatal error.&quot;;</span>
+<span class="nc" id="L209">            sendException.set(new StreamsException(errorMessage, exception));</span>
+<span class="nc bnc" id="L210" title="All 6 branches missed.">        } else if (exception instanceof ProducerFencedException ||</span>
+                exception instanceof InvalidProducerEpochException ||
+                exception instanceof OutOfOrderSequenceException) {
+<span class="nc" id="L213">            errorMessage += &quot;\nWritten offsets would not be recorded and no more records would be sent since the producer is fenced, &quot; +</span>
+                &quot;indicating the task may be migrated out&quot;;
+<span class="nc" id="L215">            sendException.set(new TaskMigratedException(errorMessage, exception));</span>
+        } else {
+<span class="nc bnc" id="L217" title="All 2 branches missed.">            if (exception instanceof RetriableException) {</span>
+<span class="nc" id="L218">                errorMessage += &quot;\nThe broker is either slow or in bad state (like not having enough replicas) in responding the request, &quot; +</span>
+                    &quot;or the connection to broker was interrupted sending the request or receiving the response. &quot; +
+                    &quot;\nConsider overwriting `max.block.ms` and /or &quot; +
+                    &quot;`delivery.timeout.ms` to a larger value to wait longer for such scenarios and avoid timeout errors&quot;;
+<span class="nc" id="L222">                sendException.set(new TaskCorruptedException(Collections.singleton(taskId)));</span>
+            } else {
+<span class="nc bnc" id="L224" title="All 2 branches missed.">                if (productionExceptionHandler.handle(serializedRecord, exception) == ProductionExceptionHandlerResponse.FAIL) {</span>
+<span class="nc" id="L225">                    errorMessage += &quot;\nException handler choose to FAIL the processing, no more records would be sent.&quot;;</span>
+<span class="nc" id="L226">                    sendException.set(new StreamsException(errorMessage, exception));</span>
+                } else {
+<span class="nc" id="L228">                    errorMessage += &quot;\nException handler choose to CONTINUE processing in spite of this error but written offsets would not be recorded.&quot;;</span>
+<span class="nc" id="L229">                    droppedRecordsSensor.record();</span>
+                }
+            }
+        }
+
+<span class="nc" id="L234">        log.error(errorMessage, exception);</span>
+<span class="nc" id="L235">    }</span>
+
+    private boolean isFatalException(final Exception exception) {
+<span class="nc bnc" id="L238" title="All 6 branches missed.">        final boolean securityException = exception instanceof AuthenticationException ||</span>
+            exception instanceof AuthorizationException ||
+            exception instanceof SecurityDisabledException;
+
+<span class="nc bnc" id="L242" title="All 10 branches missed.">        final boolean communicationException = exception instanceof InvalidTopicException ||</span>
+            exception instanceof UnknownServerException ||
+            exception instanceof SerializationException ||
+            exception instanceof OffsetMetadataTooLarge ||
+            exception instanceof IllegalStateException;
+
+<span class="nc bnc" id="L248" title="All 4 branches missed.">        return securityException || communicationException;</span>
+    }
+
+    /**
+     * @throws StreamsException fatal error that should cause the thread to die
+     * @throws TaskMigratedException recoverable error that would cause the task to be removed
+     */
+    @Override
+    public void flush() {
+<span class="fc" id="L257">        log.debug(&quot;Flushing record collector&quot;);</span>
+<span class="fc" id="L258">        streamsProducer.flush();</span>
+<span class="fc" id="L259">        checkForException();</span>
+<span class="fc" id="L260">    }</span>
+
+    /**
+     * @throws StreamsException fatal error that should cause the thread to die
+     * @throws TaskMigratedException recoverable error that would cause the task to be removed
+     */
+    @Override
+    public void closeClean() {
+<span class="fc" id="L268">        log.info(&quot;Closing record collector clean&quot;);</span>
+
+        // No need to abort transaction during a clean close: either we have successfully committed the ongoing
+        // transaction during handleRevocation and thus there is no transaction in flight, or else none of the revoked
+        // tasks had any data in the current transaction and therefore there is no need to commit or abort it.
+
+<span class="fc" id="L274">        checkForException();</span>
+<span class="fc" id="L275">    }</span>
+
+    /**
+     * @throws StreamsException fatal error that should cause the thread to die
+     * @throws TaskMigratedException recoverable error that would cause the task to be removed
+     */
+    @Override
+    public void closeDirty() {
+<span class="fc" id="L283">        log.info(&quot;Closing record collector dirty&quot;);</span>
+
+<span class="pc bpc" id="L285" title="1 of 2 branches missed.">        if (eosEnabled) {</span>
+            // We may be closing dirty because the commit failed, so we must abort the transaction to be safe
+<span class="nc" id="L287">            streamsProducer.abortTransaction();</span>
+        }
+
+<span class="fc" id="L290">        checkForException();</span>
+<span class="fc" id="L291">    }</span>
+
+    @Override
+    public Map&lt;TopicPartition, Long&gt; offsets() {
+<span class="fc" id="L295">        return Collections.unmodifiableMap(new HashMap&lt;&gt;(offsets));</span>
+    }
+
+    private void checkForException() {
+<span class="fc" id="L299">        final KafkaException exception = sendException.get();</span>
+
+<span class="pc bpc" id="L301" title="1 of 2 branches missed.">        if (exception != null) {</span>
+<span class="nc" id="L302">            sendException.set(null);</span>
+<span class="nc" id="L303">            throw exception;</span>
+        }
+<span class="fc" id="L305">    }</span>
+
+    // for testing only
+    Producer&lt;byte[], byte[]&gt; producer() {
+<span class="fc" id="L309">        return streamsProducer.kafkaProducer();</span>
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>
