@@ -1,0 +1,581 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>ProducerConfig.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.clients.producer</a> &gt; <span class="el_source">ProducerConfig.java</span></div><h1>ProducerConfig.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.clients.producer;
+
+import org.apache.kafka.clients.ClientDnsLookup;
+import org.apache.kafka.clients.CommonClientConfigs;
+import org.apache.kafka.clients.LeastLoadedNodeAlgorithm;
+import org.apache.kafka.clients.producer.internals.DefaultPartitioner;
+import org.apache.kafka.common.config.AbstractConfig;
+import org.apache.kafka.common.config.ConfigDef;
+import org.apache.kafka.common.config.ConfigDef.Importance;
+import org.apache.kafka.common.config.ConfigDef.Type;
+import org.apache.kafka.common.config.ConfigException;
+import org.apache.kafka.common.config.EnumValueValidator;
+import org.apache.kafka.common.config.SecurityConfig;
+import org.apache.kafka.common.metrics.Sensor;
+import org.apache.kafka.common.serialization.Serializer;
+
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.Properties;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import static org.apache.kafka.common.config.ConfigDef.Range.atLeast;
+import static org.apache.kafka.common.config.ConfigDef.Range.between;
+import static org.apache.kafka.common.config.ConfigDef.ValidString.in;
+
+/**
+ * Configuration for the Kafka Producer. Documentation for these configurations can be found in the &lt;a
+ * href=&quot;http://kafka.apache.org/documentation.html#producerconfigs&quot;&gt;Kafka documentation&lt;/a&gt;
+ */
+public class ProducerConfig extends AbstractConfig {
+
+    /*
+     * NOTE: DO NOT CHANGE EITHER CONFIG STRINGS OR THEIR JAVA VARIABLE NAMES AS THESE ARE PART OF THE PUBLIC API AND
+     * CHANGE WILL BREAK USER CODE.
+     */
+
+    private static final ConfigDef CONFIG;
+
+    /** &lt;code&gt;bootstrap.servers&lt;/code&gt; */
+    public static final String BOOTSTRAP_SERVERS_CONFIG = CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG;
+
+    /** &lt;code&gt;client.dns.lookup&lt;/code&gt; */
+    public static final String CLIENT_DNS_LOOKUP_CONFIG = CommonClientConfigs.CLIENT_DNS_LOOKUP_CONFIG;
+    /** &lt;code&gt;metadata.max.age.ms&lt;/code&gt; */
+    public static final String METADATA_MAX_AGE_CONFIG = CommonClientConfigs.METADATA_MAX_AGE_CONFIG;
+    private static final String METADATA_MAX_AGE_DOC = CommonClientConfigs.METADATA_MAX_AGE_DOC;
+
+    /** &lt;code&gt;metadata.max.idle.ms&lt;/code&gt; */
+    public static final String METADATA_MAX_IDLE_CONFIG = &quot;metadata.max.idle.ms&quot;;
+    private static final String METADATA_MAX_IDLE_DOC =
+            &quot;Controls how long the producer will cache metadata for a topic that's idle. If the elapsed &quot; +
+            &quot;time since a topic was last produced to exceeds the metadata idle duration, then the topic's &quot; +
+            &quot;metadata is forgotten and the next access to it will force a metadata fetch request.&quot;;
+
+    /** &lt;code&gt;metadata.topic.expiry.ms&lt;/code&gt; */
+    public static final String METADATA_TOPIC_EXPIRY_MS_CONFIG = &quot;metadata.topic.expiry.ms&quot;;
+<span class="nc" id="L75">    private static final ConfigDef.LambdaValidator METADATA_TOPIC_EXPIRY_MS_VALIDATOR = ConfigDef.LambdaValidator.with(</span>
+        (name, value) -&gt; {
+<span class="nc" id="L77">            long longValue = (long) value;</span>
+<span class="nc bnc" id="L78" title="All 4 branches missed.">            if (longValue != -1 &amp;&amp; longValue &lt; 5000) {</span>
+<span class="nc" id="L79">                throw new ConfigException(name, value, &quot;Value must be either -1 or at least 5000.&quot;);</span>
+            }
+<span class="nc" id="L81">        },</span>
+<span class="nc" id="L82">        () -&gt; &quot;[5000,...], or -1&quot;</span>
+    );
+
+    /** &lt;code&gt;batch.size&lt;/code&gt; */
+    public static final String BATCH_SIZE_CONFIG = &quot;batch.size&quot;;
+    private static final String BATCH_SIZE_DOC = &quot;The producer will attempt to batch records together into fewer requests whenever multiple records are being sent&quot;
+                                                 + &quot; to the same partition. This helps performance on both the client and the server. This configuration controls the &quot;
+                                                 + &quot;default batch size in bytes. &quot;
+                                                 + &quot;&lt;p&gt;&quot;
+                                                 + &quot;No attempt will be made to batch records larger than this size. &quot;
+                                                 + &quot;&lt;p&gt;&quot;
+                                                 + &quot;Requests sent to brokers will contain multiple batches, one for each partition with data available to be sent. &quot;
+                                                 + &quot;&lt;p&gt;&quot;
+                                                 + &quot;A small batch size will make batching less common and may reduce throughput (a batch size of zero will disable &quot;
+                                                 + &quot;batching entirely). A very large batch size may use memory a bit more wastefully as we will always allocate a &quot;
+                                                 + &quot;buffer of the specified batch size in anticipation of additional records.&quot;;
+
+    /** &lt;code&gt;acks&lt;/code&gt; */
+    public static final String ACKS_CONFIG = &quot;acks&quot;;
+    private static final String ACKS_DOC = &quot;The number of acknowledgments the producer requires the leader to have received before considering a request complete. This controls the &quot;
+                                           + &quot; durability of records that are sent. The following settings are allowed: &quot;
+                                           + &quot; &lt;ul&gt;&quot;
+                                           + &quot; &lt;li&gt;&lt;code&gt;acks=0&lt;/code&gt; If set to zero then the producer will not wait for any acknowledgment from the&quot;
+                                           + &quot; server at all. The record will be immediately added to the socket buffer and considered sent. No guarantee can be&quot;
+                                           + &quot; made that the server has received the record in this case, and the &lt;code&gt;retries&lt;/code&gt; configuration will not&quot;
+                                           + &quot; take effect (as the client won't generally know of any failures). The offset given back for each record will&quot;
+                                           + &quot; always be set to &lt;code&gt;-1&lt;/code&gt;.&quot;
+                                           + &quot; &lt;li&gt;&lt;code&gt;acks=1&lt;/code&gt; This will mean the leader will write the record to its local log but will respond&quot;
+                                           + &quot; without awaiting full acknowledgement from all followers. In this case should the leader fail immediately after&quot;
+                                           + &quot; acknowledging the record but before the followers have replicated it then the record will be lost.&quot;
+                                           + &quot; &lt;li&gt;&lt;code&gt;acks=all&lt;/code&gt; This means the leader will wait for the full set of in-sync replicas to&quot;
+                                           + &quot; acknowledge the record. This guarantees that the record will not be lost as long as at least one in-sync replica&quot;
+                                           + &quot; remains alive. This is the strongest available guarantee. This is equivalent to the acks=-1 setting.&quot;
+                                           + &quot;&lt;/ul&gt;&quot;;
+
+    /** &lt;code&gt;linger.ms&lt;/code&gt; */
+    public static final String LINGER_MS_CONFIG = &quot;linger.ms&quot;;
+    private static final String LINGER_MS_DOC = &quot;The producer groups together any records that arrive in between request transmissions into a single batched request. &quot;
+                                                + &quot;Normally this occurs only under load when records arrive faster than they can be sent out. However in some circumstances the client may want to &quot;
+                                                + &quot;reduce the number of requests even under moderate load. This setting accomplishes this by adding a small amount &quot;
+                                                + &quot;of artificial delay&amp;mdash;that is, rather than immediately sending out a record the producer will wait for up to &quot;
+                                                + &quot;the given delay to allow other records to be sent so that the sends can be batched together. This can be thought &quot;
+                                                + &quot;of as analogous to Nagle's algorithm in TCP. This setting gives the upper bound on the delay for batching: once &quot;
+                                                + &quot;we get &lt;code&gt;&quot; + BATCH_SIZE_CONFIG + &quot;&lt;/code&gt; worth of records for a partition it will be sent immediately regardless of this &quot;
+                                                + &quot;setting, however if we have fewer than this many bytes accumulated for this partition we will 'linger' for the &quot;
+                                                + &quot;specified time waiting for more records to show up. This setting defaults to 0 (i.e. no delay). Setting &lt;code&gt;&quot; + LINGER_MS_CONFIG + &quot;=5&lt;/code&gt;, &quot;
+                                                + &quot;for example, would have the effect of reducing the number of requests sent but would add up to 5ms of latency to records sent in the absence of load.&quot;;
+
+    /** &lt;code&gt;request.timeout.ms&lt;/code&gt; */
+    public static final String REQUEST_TIMEOUT_MS_CONFIG = CommonClientConfigs.REQUEST_TIMEOUT_MS_CONFIG;
+    private static final String REQUEST_TIMEOUT_MS_DOC = CommonClientConfigs.REQUEST_TIMEOUT_MS_DOC
+        + &quot; This should be larger than &lt;code&gt;replica.lag.time.max.ms&lt;/code&gt; (a broker configuration)&quot;
+        + &quot; to reduce the possibility of message duplication due to unnecessary producer retries.&quot;;
+
+    /** &lt;code&gt;delivery.timeout.ms&lt;/code&gt; */
+    public static final String DELIVERY_TIMEOUT_MS_CONFIG = &quot;delivery.timeout.ms&quot;;
+    private static final String DELIVERY_TIMEOUT_MS_DOC = &quot;An upper bound on the time to report success or failure &quot;
+            + &quot;after a call to &lt;code&gt;send()&lt;/code&gt; returns. This limits the total time that a record will be delayed &quot;
+            + &quot;prior to sending, the time to await acknowledgement from the broker (if expected), and the time allowed &quot;
+            + &quot;for retriable send failures. The producer may report failure to send a record earlier than this config if &quot;
+            + &quot;either an unrecoverable error is encountered, the retries have been exhausted, &quot;
+            + &quot;or the record is added to a batch which reached an earlier delivery expiration deadline. &quot;
+            + &quot;The value of this config should be greater than or equal to the sum of &lt;code&gt;&quot; + REQUEST_TIMEOUT_MS_CONFIG + &quot;&lt;/code&gt; &quot;
+            + &quot;and &lt;code&gt;&quot; + LINGER_MS_CONFIG + &quot;&lt;/code&gt;.&quot;;
+
+    /** &lt;code&gt;client.id&lt;/code&gt; */
+    public static final String CLIENT_ID_CONFIG = CommonClientConfigs.CLIENT_ID_CONFIG;
+
+    /** &lt;code&gt;li.client.software.name.and.commit&lt;/code&gt; */
+    public static final String LI_CLIENT_SOFTWARE_NAME_AND_COMMIT_CONFIG = CommonClientConfigs.LI_CLIENT_SOFTWARE_NAME_AND_COMMIT_CONFIG;
+
+    /** &lt;code&gt;send.buffer.bytes&lt;/code&gt; */
+    public static final String SEND_BUFFER_CONFIG = CommonClientConfigs.SEND_BUFFER_CONFIG;
+
+    /** &lt;code&gt;receive.buffer.bytes&lt;/code&gt; */
+    public static final String RECEIVE_BUFFER_CONFIG = CommonClientConfigs.RECEIVE_BUFFER_CONFIG;
+
+    /** &lt;code&gt;max.request.size&lt;/code&gt; */
+    public static final String MAX_REQUEST_SIZE_CONFIG = &quot;max.request.size&quot;;
+    private static final String MAX_REQUEST_SIZE_DOC =
+        &quot;The maximum size of a request in bytes. This setting will limit the number of record &quot; +
+        &quot;batches the producer will send in a single request to avoid sending huge requests. &quot; +
+        &quot;This is also effectively a cap on the maximum uncompressed record batch size. Note that the server &quot; +
+        &quot;has its own cap on the record batch size (after compression if compression is enabled) which may be different from this.&quot;;
+
+    /** &lt;code&gt;reconnect.backoff.ms&lt;/code&gt; */
+    public static final String RECONNECT_BACKOFF_MS_CONFIG = CommonClientConfigs.RECONNECT_BACKOFF_MS_CONFIG;
+
+    /** &lt;code&gt;reconnect.backoff.max.ms&lt;/code&gt; */
+    public static final String RECONNECT_BACKOFF_MAX_MS_CONFIG = CommonClientConfigs.RECONNECT_BACKOFF_MAX_MS_CONFIG;
+
+    /** &lt;code&gt;max.block.ms&lt;/code&gt; */
+    public static final String MAX_BLOCK_MS_CONFIG = &quot;max.block.ms&quot;;
+    private static final String MAX_BLOCK_MS_DOC = &quot;The configuration controls how long the &lt;code&gt;KafkaProducer&lt;/code&gt;'s &lt;code&gt;send()&lt;/code&gt;, &lt;code&gt;partitionsFor()&lt;/code&gt;, &quot;
+                                                    + &quot;&lt;code&gt;initTransactions()&lt;/code&gt;, &lt;code&gt;sendOffsetsToTransaction()&lt;/code&gt;, &lt;code&gt;commitTransaction()&lt;/code&gt; &quot;
+                                                    + &quot;and &lt;code&gt;abortTransaction()&lt;/code&gt; methods will block. &quot;
+                                                    + &quot;For &lt;code&gt;send()&lt;/code&gt; this timeout bounds the total time waiting for both metadata fetch and buffer allocation &quot;
+                                                    + &quot;(blocking in the user-supplied serializers or partitioner is not counted against this timeout). &quot;
+                                                    + &quot;For &lt;code&gt;partitionsFor()&lt;/code&gt; this timeout bounds the time spent waiting for metadata if it is unavailable. &quot;
+                                                    + &quot;The transaction-related methods always block, but may timeout if &quot;
+                                                    + &quot;the transaction coordinator could not be discovered or did not respond within the timeout.&quot;;
+
+    /** &lt;code&gt;buffer.memory&lt;/code&gt; */
+    public static final String BUFFER_MEMORY_CONFIG = &quot;buffer.memory&quot;;
+    private static final String BUFFER_MEMORY_DOC = &quot;The total bytes of memory the producer can use to buffer records waiting to be sent to the server. If records are &quot;
+                                                    + &quot;sent faster than they can be delivered to the server the producer will block for &lt;code&gt;&quot; + MAX_BLOCK_MS_CONFIG + &quot;&lt;/code&gt; after which it will throw an exception.&quot;
+                                                    + &quot;&lt;p&gt;&quot;
+                                                    + &quot;This setting should correspond roughly to the total memory the producer will use, but is not a hard bound since &quot;
+                                                    + &quot;not all memory the producer uses is used for buffering. Some additional memory will be used for compression (if &quot;
+                                                    + &quot;compression is enabled) as well as for maintaining in-flight requests.&quot;;
+
+    /** &lt;code&gt;retry.backoff.ms&lt;/code&gt; */
+    public static final String RETRY_BACKOFF_MS_CONFIG = CommonClientConfigs.RETRY_BACKOFF_MS_CONFIG;
+
+    /** &lt;code&gt;compression.type&lt;/code&gt; */
+    public static final String COMPRESSION_TYPE_CONFIG = &quot;compression.type&quot;;
+    private static final String COMPRESSION_TYPE_DOC = &quot;The compression type for all data generated by the producer. The default is none (i.e. no compression). Valid &quot;
+                                                       + &quot; values are &lt;code&gt;none&lt;/code&gt;, &lt;code&gt;gzip&lt;/code&gt;, &lt;code&gt;snappy&lt;/code&gt;, &lt;code&gt;lz4&lt;/code&gt;, or &lt;code&gt;zstd&lt;/code&gt;. &quot;
+                                                       + &quot;Compression is of full batches of data, so the efficacy of batching will also impact the compression ratio (more batching means better compression).&quot;;
+
+    /** &lt;code&gt;metrics.sample.window.ms&lt;/code&gt; */
+    public static final String METRICS_SAMPLE_WINDOW_MS_CONFIG = CommonClientConfigs.METRICS_SAMPLE_WINDOW_MS_CONFIG;
+
+    /** &lt;code&gt;metrics.num.samples&lt;/code&gt; */
+    public static final String METRICS_NUM_SAMPLES_CONFIG = CommonClientConfigs.METRICS_NUM_SAMPLES_CONFIG;
+
+    /**
+     * &lt;code&gt;metrics.recording.level&lt;/code&gt;
+     */
+    public static final String METRICS_RECORDING_LEVEL_CONFIG = CommonClientConfigs.METRICS_RECORDING_LEVEL_CONFIG;
+
+    /**
+     * &lt;code&gt;metrics.replace.on.duplicate&lt;/code&gt;
+     */
+    public static final String METRICS_REPLACE_ON_DUPLICATE_CONFIG = CommonClientConfigs.METRICS_REPLACE_ON_DUPLICATE_CONFIG;
+
+    /** &lt;code&gt;metric.reporters&lt;/code&gt; */
+    public static final String METRIC_REPORTER_CLASSES_CONFIG = CommonClientConfigs.METRIC_REPORTER_CLASSES_CONFIG;
+
+    /** &lt;code&gt;max.in.flight.requests.per.connection&lt;/code&gt; */
+    public static final String MAX_IN_FLIGHT_REQUESTS_PER_CONNECTION = &quot;max.in.flight.requests.per.connection&quot;;
+    private static final String MAX_IN_FLIGHT_REQUESTS_PER_CONNECTION_DOC = &quot;The maximum number of unacknowledged requests the client will send on a single connection before blocking.&quot;
+                                                                            + &quot; Note that if this config is set to be greater than 1 and &lt;code&gt;enable.idempotence&lt;/code&gt; is set to false, there is a risk of&quot;
+                                                                            + &quot; message re-ordering after a failed send due to retries (i.e., if retries are enabled).&quot;;
+
+    /** &lt;code&gt;retries&lt;/code&gt; */
+    public static final String RETRIES_CONFIG = CommonClientConfigs.RETRIES_CONFIG;
+    private static final String RETRIES_DOC = &quot;Setting a value greater than zero will cause the client to resend any record whose send fails with a potentially transient error.&quot;
+            + &quot; Note that this retry is no different than if the client resent the record upon receiving the error.&quot;
+            + &quot; Allowing retries without setting &lt;code&gt;&quot; + MAX_IN_FLIGHT_REQUESTS_PER_CONNECTION + &quot;&lt;/code&gt; to 1 will potentially change the&quot;
+            + &quot; ordering of records because if two batches are sent to a single partition, and the first fails and is retried but the second&quot;
+            + &quot; succeeds, then the records in the second batch may appear first. Note additionally that produce requests will be&quot;
+            + &quot; failed before the number of retries has been exhausted if the timeout configured by&quot;
+            + &quot; &lt;code&gt;&quot; + DELIVERY_TIMEOUT_MS_CONFIG + &quot;&lt;/code&gt; expires first before successful acknowledgement. Users should generally&quot;
+            + &quot; prefer to leave this config unset and instead use &lt;code&gt;&quot; + DELIVERY_TIMEOUT_MS_CONFIG + &quot;&lt;/code&gt; to control&quot;
+            + &quot; retry behavior.&quot;;
+
+    /** &lt;code&gt;key.serializer&lt;/code&gt; */
+    public static final String KEY_SERIALIZER_CLASS_CONFIG = &quot;key.serializer&quot;;
+    public static final String KEY_SERIALIZER_CLASS_DOC = &quot;Serializer class for key that implements the &lt;code&gt;org.apache.kafka.common.serialization.Serializer&lt;/code&gt; interface.&quot;;
+
+    /** &lt;code&gt;value.serializer&lt;/code&gt; */
+    public static final String VALUE_SERIALIZER_CLASS_CONFIG = &quot;value.serializer&quot;;
+    public static final String VALUE_SERIALIZER_CLASS_DOC = &quot;Serializer class for value that implements the &lt;code&gt;org.apache.kafka.common.serialization.Serializer&lt;/code&gt; interface.&quot;;
+
+    /** &lt;code&gt;socket.connection.setup.timeout.ms&lt;/code&gt; */
+    public static final String SOCKET_CONNECTION_SETUP_TIMEOUT_MS_CONFIG = CommonClientConfigs.SOCKET_CONNECTION_SETUP_TIMEOUT_MS_CONFIG;
+
+    /** &lt;code&gt;socket.connection.setup.timeout.max.ms&lt;/code&gt; */
+    public static final String SOCKET_CONNECTION_SETUP_TIMEOUT_MAX_MS_CONFIG = CommonClientConfigs.SOCKET_CONNECTION_SETUP_TIMEOUT_MAX_MS_CONFIG;
+
+    /** &lt;code&gt;connections.max.idle.ms&lt;/code&gt; */
+    public static final String CONNECTIONS_MAX_IDLE_MS_CONFIG = CommonClientConfigs.CONNECTIONS_MAX_IDLE_MS_CONFIG;
+
+    /** &lt;code&gt;partitioner.class&lt;/code&gt; */
+    public static final String PARTITIONER_CLASS_CONFIG = &quot;partitioner.class&quot;;
+    private static final String PARTITIONER_CLASS_DOC = &quot;Partitioner class that implements the &lt;code&gt;org.apache.kafka.clients.producer.Partitioner&lt;/code&gt; interface.&quot;;
+
+    /** &lt;code&gt;interceptor.classes&lt;/code&gt; */
+    public static final String INTERCEPTOR_CLASSES_CONFIG = &quot;interceptor.classes&quot;;
+    public static final String INTERCEPTOR_CLASSES_DOC = &quot;A list of classes to use as interceptors. &quot;
+                                                        + &quot;Implementing the &lt;code&gt;org.apache.kafka.clients.producer.ProducerInterceptor&lt;/code&gt; interface allows you to intercept (and possibly mutate) the records &quot;
+                                                        + &quot;received by the producer before they are published to the Kafka cluster. By default, there are no interceptors.&quot;;
+
+    /** &lt;code&gt;enable.idempotence&lt;/code&gt; */
+    public static final String ENABLE_IDEMPOTENCE_CONFIG = &quot;enable.idempotence&quot;;
+    public static final String ENABLE_IDEMPOTENCE_DOC = &quot;When set to 'true', the producer will ensure that exactly one copy of each message is written in the stream. If 'false', producer &quot;
+                                                        + &quot;retries due to broker failures, etc., may write duplicates of the retried message in the stream. &quot;
+                                                        + &quot;Note that enabling idempotence requires &lt;code&gt;&quot; + MAX_IN_FLIGHT_REQUESTS_PER_CONNECTION + &quot;&lt;/code&gt; to be less than or equal to 5 &quot;
+                                                        + &quot;(with message ordering preserved for any allowable value), &lt;code&gt;&quot; + RETRIES_CONFIG + &quot;&lt;/code&gt; to be greater than 0, and &lt;code&gt;&quot;
+                                                        + ACKS_CONFIG + &quot;&lt;/code&gt; must be 'all'. If these values are not explicitly set by the user, suitable values will be chosen. If incompatible &quot;
+                                                        + &quot;values are set, a &lt;code&gt;ConfigException&lt;/code&gt; will be thrown.&quot;;
+
+    /** &lt;code&gt; transaction.timeout.ms &lt;/code&gt; */
+    public static final String TRANSACTION_TIMEOUT_CONFIG = &quot;transaction.timeout.ms&quot;;
+    public static final String TRANSACTION_TIMEOUT_DOC = &quot;The maximum amount of time in ms that the transaction coordinator will wait for a transaction status update from the producer before proactively aborting the ongoing transaction.&quot; +
+            &quot;If this value is larger than the transaction.max.timeout.ms setting in the broker, the request will fail with a &lt;code&gt;InvalidTxnTimeoutException&lt;/code&gt; error.&quot;;
+
+    /** &lt;code&gt; transactional.id &lt;/code&gt; */
+    public static final String TRANSACTIONAL_ID_CONFIG = &quot;transactional.id&quot;;
+    public static final String TRANSACTIONAL_ID_DOC = &quot;The TransactionalId to use for transactional delivery. This enables reliability semantics which span multiple producer sessions since it allows the client to guarantee that transactions using the same TransactionalId have been completed prior to starting any new transactions. If no TransactionalId is provided, then the producer is limited to idempotent delivery. &quot; +
+            &quot;If a TransactionalId is configured, &lt;code&gt;enable.idempotence&lt;/code&gt; is implied. &quot; +
+            &quot;By default the TransactionId is not configured, which means transactions cannot be used. &quot; +
+            &quot;Note that, by default, transactions require a cluster of at least three brokers which is the recommended setting for production; for development you can change this, by adjusting broker setting &lt;code&gt;transaction.state.log.replication.factor&lt;/code&gt;.&quot;;
+
+    /**
+     * &lt;code&gt;security.providers&lt;/code&gt;
+     */
+    public static final String SECURITY_PROVIDERS_CONFIG = SecurityConfig.SECURITY_PROVIDERS_CONFIG;
+    private static final String SECURITY_PROVIDERS_DOC = SecurityConfig.SECURITY_PROVIDERS_DOC;
+    /** &lt;code&gt;allow.auto.create.topics&lt;/code&gt; */
+    public static final String ALLOW_AUTO_CREATE_TOPICS_CONFIG = &quot;allow.auto.create.topics&quot;;
+    private static final String ALLOW_AUTO_CREATE_TOPICS_DOC = &quot;The client-side (producer) permission to allow auto-topic creation. Both the client-side and the broker-side should enable auto-topic creation in order for a topic to be automatically created&quot;;
+    public static final boolean DEFAULT_ALLOW_AUTO_CREATE_TOPICS = false;
+
+<span class="nc" id="L297">    private static final AtomicInteger PRODUCER_CLIENT_ID_SEQUENCE = new AtomicInteger(1);</span>
+
+    // LinkedIn Hotfixes
+    public static final String LEAST_LOADED_NODE_ALGORITHM_CONFIG = CommonClientConfigs.LEAST_LOADED_NODE_ALGORITHM_CONFIG;
+    public static final String LEAST_LOADED_NODE_ALGORITHM_DOC = CommonClientConfigs.LEAST_LOADED_NODE_ALGORITHM_DOC;
+<span class="nc" id="L302">    public static final String DEFAULT_LEAST_LOADED_NODE_ALGORITHM = CommonClientConfigs.DEFAULT_LEAST_LOADED_NODE_ALGORITHM;</span>
+
+    public static final String LI_CLIENT_CLUSTER_METADATA_EXPIRE_TIME_MS_CONFIG = CommonClientConfigs.LI_CLIENT_CLUSTER_METADATA_EXPIRE_TIME_MS_CONFIG;
+
+    static {
+<span class="nc" id="L307">        CONFIG = new ConfigDef().define(BOOTSTRAP_SERVERS_CONFIG, Type.LIST, Collections.emptyList(), new ConfigDef.NonNullValidator(), Importance.HIGH, CommonClientConfigs.BOOTSTRAP_SERVERS_DOC)</span>
+<span class="nc" id="L308">                                .define(CLIENT_DNS_LOOKUP_CONFIG,</span>
+                                        Type.STRING,
+<span class="nc" id="L310">                                        ClientDnsLookup.USE_ALL_DNS_IPS.toString(),</span>
+<span class="nc" id="L311">                                        in(ClientDnsLookup.USE_ALL_DNS_IPS.toString(),</span>
+<span class="nc" id="L312">                                           ClientDnsLookup.RESOLVE_CANONICAL_BOOTSTRAP_SERVERS_ONLY.toString()),</span>
+                                        Importance.MEDIUM,
+                                        CommonClientConfigs.CLIENT_DNS_LOOKUP_DOC)
+<span class="nc" id="L315">                                .define(BUFFER_MEMORY_CONFIG, Type.LONG, 32 * 1024 * 1024L, atLeast(0L), Importance.HIGH, BUFFER_MEMORY_DOC)</span>
+<span class="nc" id="L316">                                .define(RETRIES_CONFIG, Type.INT, Integer.MAX_VALUE, between(0, Integer.MAX_VALUE), Importance.HIGH, RETRIES_DOC)</span>
+<span class="nc" id="L317">                                .define(ACKS_CONFIG,</span>
+                                        Type.STRING,
+                                        &quot;all&quot;,
+<span class="nc" id="L320">                                        in(&quot;all&quot;, &quot;-1&quot;, &quot;0&quot;, &quot;1&quot;),</span>
+                                        Importance.LOW,
+                                        ACKS_DOC)
+<span class="nc" id="L323">                                .define(COMPRESSION_TYPE_CONFIG, Type.STRING, &quot;none&quot;, Importance.HIGH, COMPRESSION_TYPE_DOC)</span>
+<span class="nc" id="L324">                                .define(BATCH_SIZE_CONFIG, Type.INT, 16384, atLeast(0), Importance.MEDIUM, BATCH_SIZE_DOC)</span>
+<span class="nc" id="L325">                                .define(LINGER_MS_CONFIG, Type.LONG, 0, atLeast(0), Importance.MEDIUM, LINGER_MS_DOC)</span>
+<span class="nc" id="L326">                                .define(DELIVERY_TIMEOUT_MS_CONFIG, Type.INT, 120 * 1000, atLeast(0), Importance.MEDIUM, DELIVERY_TIMEOUT_MS_DOC)</span>
+<span class="nc" id="L327">                                .define(CLIENT_ID_CONFIG, Type.STRING, &quot;&quot;, Importance.MEDIUM, CommonClientConfigs.CLIENT_ID_DOC)</span>
+<span class="nc" id="L328">                                .define(LI_CLIENT_SOFTWARE_NAME_AND_COMMIT_CONFIG, Type.STRING, &quot;li-oss-producer-java&quot;, Importance.LOW, CommonClientConfigs.LI_CLIENT_SOFTWARE_NAME_AND_COMMIT_DOC)</span>
+<span class="nc" id="L329">                                .define(SEND_BUFFER_CONFIG, Type.INT, 128 * 1024, atLeast(CommonClientConfigs.SEND_BUFFER_LOWER_BOUND), Importance.MEDIUM, CommonClientConfigs.SEND_BUFFER_DOC)</span>
+<span class="nc" id="L330">                                .define(RECEIVE_BUFFER_CONFIG, Type.INT, 32 * 1024, atLeast(CommonClientConfigs.RECEIVE_BUFFER_LOWER_BOUND), Importance.MEDIUM, CommonClientConfigs.RECEIVE_BUFFER_DOC)</span>
+<span class="nc" id="L331">                                .define(MAX_REQUEST_SIZE_CONFIG,</span>
+                                        Type.INT,
+<span class="nc" id="L333">                                        1024 * 1024,</span>
+<span class="nc" id="L334">                                        atLeast(0),</span>
+                                        Importance.MEDIUM,
+                                        MAX_REQUEST_SIZE_DOC)
+<span class="nc" id="L337">                                .define(RECONNECT_BACKOFF_MS_CONFIG, Type.LONG, 50L, atLeast(0L), Importance.LOW, CommonClientConfigs.RECONNECT_BACKOFF_MS_DOC)</span>
+<span class="nc" id="L338">                                .define(RECONNECT_BACKOFF_MAX_MS_CONFIG, Type.LONG, 1000L, atLeast(0L), Importance.LOW, CommonClientConfigs.RECONNECT_BACKOFF_MAX_MS_DOC)</span>
+<span class="nc" id="L339">                                .define(RETRY_BACKOFF_MS_CONFIG, Type.LONG, 100L, atLeast(0L), Importance.LOW, CommonClientConfigs.RETRY_BACKOFF_MS_DOC)</span>
+<span class="nc" id="L340">                                .define(MAX_BLOCK_MS_CONFIG,</span>
+                                        Type.LONG,
+<span class="nc" id="L342">                                        60 * 1000,</span>
+<span class="nc" id="L343">                                        atLeast(0),</span>
+                                        Importance.MEDIUM,
+                                        MAX_BLOCK_MS_DOC)
+<span class="nc" id="L346">                                .define(REQUEST_TIMEOUT_MS_CONFIG,</span>
+                                        Type.INT,
+<span class="nc" id="L348">                                        30 * 1000,</span>
+<span class="nc" id="L349">                                        atLeast(0),</span>
+                                        Importance.MEDIUM,
+                                        REQUEST_TIMEOUT_MS_DOC)
+<span class="nc" id="L352">                                .define(METADATA_MAX_AGE_CONFIG, Type.LONG, 5 * 60 * 1000, atLeast(0), Importance.LOW, METADATA_MAX_AGE_DOC)</span>
+<span class="nc" id="L353">                                .define(METADATA_MAX_IDLE_CONFIG,</span>
+                                        Type.LONG,
+<span class="nc" id="L355">                                        5 * 60 * 1000,</span>
+<span class="nc" id="L356">                                        atLeast(5000),</span>
+                                        Importance.LOW,
+                                        METADATA_MAX_IDLE_DOC)
+<span class="nc" id="L359">                                .define(METADATA_TOPIC_EXPIRY_MS_CONFIG,</span>
+                                        Type.LONG,
+<span class="nc" id="L361">                                        -1,</span>
+                                        METADATA_TOPIC_EXPIRY_MS_VALIDATOR,
+                                        Importance.LOW,
+                                        METADATA_MAX_IDLE_DOC)
+<span class="nc" id="L365">                                .define(LI_CLIENT_CLUSTER_METADATA_EXPIRE_TIME_MS_CONFIG,</span>
+                                        Type.LONG,
+<span class="nc" id="L367">                                        60 * 60 * 1000,</span>
+<span class="nc" id="L368">                                        atLeast(0),</span>
+                                        Importance.LOW,
+                                        CommonClientConfigs.LI_CLIENT_CLUSTER_METADATA_EXPIRE_TIME_MS_DOC)
+<span class="nc" id="L371">                                .define(METRICS_SAMPLE_WINDOW_MS_CONFIG,</span>
+                                        Type.LONG,
+<span class="nc" id="L373">                                        30000,</span>
+<span class="nc" id="L374">                                        atLeast(0),</span>
+                                        Importance.LOW,
+                                        CommonClientConfigs.METRICS_SAMPLE_WINDOW_MS_DOC)
+<span class="nc" id="L377">                                .define(METRICS_NUM_SAMPLES_CONFIG, Type.INT, 2, atLeast(1), Importance.LOW, CommonClientConfigs.METRICS_NUM_SAMPLES_DOC)</span>
+<span class="nc" id="L378">                                .define(METRICS_RECORDING_LEVEL_CONFIG,</span>
+                                        Type.STRING,
+<span class="nc" id="L380">                                        Sensor.RecordingLevel.INFO.toString(),</span>
+<span class="nc" id="L381">                                        in(Sensor.RecordingLevel.INFO.toString(), Sensor.RecordingLevel.DEBUG.toString(), Sensor.RecordingLevel.TRACE.toString()),</span>
+                                        Importance.LOW,
+                                        CommonClientConfigs.METRICS_RECORDING_LEVEL_DOC)
+<span class="nc" id="L384">                                .define(METRIC_REPORTER_CLASSES_CONFIG,</span>
+                                        Type.LIST,
+<span class="nc" id="L386">                                        Collections.emptyList(),</span>
+                                        new ConfigDef.NonNullValidator(),
+                                        Importance.LOW,
+                                        CommonClientConfigs.METRIC_REPORTER_CLASSES_DOC)
+<span class="nc" id="L390">                                .define(METRICS_REPLACE_ON_DUPLICATE_CONFIG,</span>
+                                        Type.BOOLEAN,
+<span class="nc" id="L392">                                        false,</span>
+                                        Importance.LOW,
+                                        CommonClientConfigs.METRICS_REPLACE_ON_DUPLICATE_DOC)
+<span class="nc" id="L395">                                .define(MAX_IN_FLIGHT_REQUESTS_PER_CONNECTION,</span>
+                                        Type.INT,
+<span class="nc" id="L397">                                        5,</span>
+<span class="nc" id="L398">                                        atLeast(1),</span>
+                                        Importance.LOW,
+                                        MAX_IN_FLIGHT_REQUESTS_PER_CONNECTION_DOC)
+<span class="nc" id="L401">                                .define(KEY_SERIALIZER_CLASS_CONFIG,</span>
+                                        Type.CLASS,
+                                        Importance.HIGH,
+                                        KEY_SERIALIZER_CLASS_DOC)
+<span class="nc" id="L405">                                .define(VALUE_SERIALIZER_CLASS_CONFIG,</span>
+                                        Type.CLASS,
+                                        Importance.HIGH,
+                                        VALUE_SERIALIZER_CLASS_DOC)
+<span class="nc" id="L409">                                .define(SOCKET_CONNECTION_SETUP_TIMEOUT_MS_CONFIG,</span>
+                                        Type.LONG,
+                                        CommonClientConfigs.DEFAULT_SOCKET_CONNECTION_SETUP_TIMEOUT_MS,
+                                        Importance.MEDIUM,
+                                        CommonClientConfigs.SOCKET_CONNECTION_SETUP_TIMEOUT_MS_DOC)
+<span class="nc" id="L414">                                .define(SOCKET_CONNECTION_SETUP_TIMEOUT_MAX_MS_CONFIG,</span>
+                                        Type.LONG,
+                                        CommonClientConfigs.DEFAULT_SOCKET_CONNECTION_SETUP_TIMEOUT_MAX_MS,
+                                        Importance.MEDIUM,
+                                        CommonClientConfigs.SOCKET_CONNECTION_SETUP_TIMEOUT_MAX_MS_DOC)
+                                /* default is set to be a bit lower than the server default (10 min), to avoid both client and server closing connection at same time */
+<span class="nc" id="L420">                                .define(CONNECTIONS_MAX_IDLE_MS_CONFIG,</span>
+                                        Type.LONG,
+<span class="nc" id="L422">                                        9 * 60 * 1000,</span>
+                                        Importance.MEDIUM,
+                                        CommonClientConfigs.CONNECTIONS_MAX_IDLE_MS_DOC)
+<span class="nc" id="L425">                                .define(PARTITIONER_CLASS_CONFIG,</span>
+                                        Type.CLASS,
+                                        DefaultPartitioner.class,
+                                        Importance.MEDIUM, PARTITIONER_CLASS_DOC)
+<span class="nc" id="L429">                                .define(INTERCEPTOR_CLASSES_CONFIG,</span>
+                                        Type.LIST,
+<span class="nc" id="L431">                                        Collections.emptyList(),</span>
+                                        new ConfigDef.NonNullValidator(),
+                                        Importance.LOW,
+                                        INTERCEPTOR_CLASSES_DOC)
+<span class="nc" id="L435">                                .define(CommonClientConfigs.SECURITY_PROTOCOL_CONFIG,</span>
+                                        Type.STRING,
+                                        CommonClientConfigs.DEFAULT_SECURITY_PROTOCOL,
+                                        Importance.MEDIUM,
+                                        CommonClientConfigs.SECURITY_PROTOCOL_DOC)
+<span class="nc" id="L440">                                .define(SECURITY_PROVIDERS_CONFIG,</span>
+                                        Type.STRING,
+                                        null,
+                                        Importance.LOW,
+                                        SECURITY_PROVIDERS_DOC)
+<span class="nc" id="L445">                                .withClientSslSupport()</span>
+<span class="nc" id="L446">                                .withClientSaslSupport()</span>
+<span class="nc" id="L447">                                .define(ENABLE_IDEMPOTENCE_CONFIG,</span>
+                                        Type.BOOLEAN,
+<span class="nc" id="L449">                                        true,</span>
+                                        Importance.LOW,
+                                        ENABLE_IDEMPOTENCE_DOC)
+<span class="nc" id="L452">                                .define(TRANSACTION_TIMEOUT_CONFIG,</span>
+                                        Type.INT,
+<span class="nc" id="L454">                                        60000,</span>
+                                        Importance.LOW,
+                                        TRANSACTION_TIMEOUT_DOC)
+<span class="nc" id="L457">                                .define(TRANSACTIONAL_ID_CONFIG,</span>
+                                        Type.STRING,
+                                        null,
+                                        new ConfigDef.NonEmptyString(),
+                                        Importance.LOW,
+                                        TRANSACTIONAL_ID_DOC)
+<span class="nc" id="L463">                                .define(ALLOW_AUTO_CREATE_TOPICS_CONFIG,</span>
+                                        Type.BOOLEAN,
+<span class="nc" id="L465">                                        DEFAULT_ALLOW_AUTO_CREATE_TOPICS,</span>
+                                        Importance.MEDIUM,
+                                        ALLOW_AUTO_CREATE_TOPICS_DOC)
+<span class="nc" id="L468">                                .define(LEAST_LOADED_NODE_ALGORITHM_CONFIG,</span>
+                                        Type.STRING,
+                                        DEFAULT_LEAST_LOADED_NODE_ALGORITHM,
+                                        new EnumValueValidator&lt;&gt;(LeastLoadedNodeAlgorithm.class),
+                                        Importance.MEDIUM,
+                                        LEAST_LOADED_NODE_ALGORITHM_DOC);
+<span class="nc" id="L474">    }</span>
+
+    @Override
+    protected Map&lt;String, Object&gt; postProcessParsedConfig(final Map&lt;String, Object&gt; parsedValues) {
+<span class="nc" id="L478">        Map&lt;String, Object&gt; refinedConfigs = CommonClientConfigs.postProcessReconnectBackoffConfigs(this, parsedValues);</span>
+<span class="nc" id="L479">        maybeOverrideEnableIdempotence(refinedConfigs);</span>
+<span class="nc" id="L480">        maybeOverrideClientId(refinedConfigs);</span>
+<span class="nc" id="L481">        maybeOverrideAcksAndRetries(refinedConfigs);</span>
+<span class="nc" id="L482">        return refinedConfigs;</span>
+    }
+
+    private void maybeOverrideClientId(final Map&lt;String, Object&gt; configs) {
+        String refinedClientId;
+<span class="nc" id="L487">        boolean userConfiguredClientId = this.originals().containsKey(CLIENT_ID_CONFIG);</span>
+<span class="nc bnc" id="L488" title="All 2 branches missed.">        if (userConfiguredClientId) {</span>
+<span class="nc" id="L489">            refinedClientId = this.getString(CLIENT_ID_CONFIG);</span>
+        } else {
+<span class="nc" id="L491">            String transactionalId = this.getString(TRANSACTIONAL_ID_CONFIG);</span>
+<span class="nc bnc" id="L492" title="All 2 branches missed.">            refinedClientId = &quot;producer-&quot; + (transactionalId != null ? transactionalId : PRODUCER_CLIENT_ID_SEQUENCE.getAndIncrement());</span>
+        }
+<span class="nc" id="L494">        configs.put(CLIENT_ID_CONFIG, refinedClientId);</span>
+<span class="nc" id="L495">    }</span>
+
+    private void maybeOverrideEnableIdempotence(final Map&lt;String, Object&gt; configs) {
+<span class="nc" id="L498">        boolean userConfiguredIdempotence = this.originals().containsKey(ENABLE_IDEMPOTENCE_CONFIG);</span>
+<span class="nc" id="L499">        boolean userConfiguredTransactions = this.originals().containsKey(TRANSACTIONAL_ID_CONFIG);</span>
+
+<span class="nc bnc" id="L501" title="All 4 branches missed.">        if (userConfiguredTransactions &amp;&amp; !userConfiguredIdempotence) {</span>
+<span class="nc" id="L502">            configs.put(ENABLE_IDEMPOTENCE_CONFIG, true);</span>
+        }
+<span class="nc" id="L504">    }</span>
+
+    private void maybeOverrideAcksAndRetries(final Map&lt;String, Object&gt; configs) {
+<span class="nc" id="L507">        final String acksStr = parseAcks(this.getString(ACKS_CONFIG));</span>
+<span class="nc" id="L508">        configs.put(ACKS_CONFIG, acksStr);</span>
+        // For idempotence producers, values for `RETRIES_CONFIG` and `ACKS_CONFIG` might need to be overridden.
+<span class="nc bnc" id="L510" title="All 2 branches missed.">        if (idempotenceEnabled()) {</span>
+<span class="nc" id="L511">            boolean userConfiguredRetries = this.originals().containsKey(RETRIES_CONFIG);</span>
+<span class="nc bnc" id="L512" title="All 2 branches missed.">            if (this.getInt(RETRIES_CONFIG) == 0) {</span>
+<span class="nc" id="L513">                throw new ConfigException(&quot;Must set &quot; + ProducerConfig.RETRIES_CONFIG + &quot; to non-zero when using the idempotent producer.&quot;);</span>
+            }
+<span class="nc bnc" id="L515" title="All 2 branches missed.">            configs.put(RETRIES_CONFIG, userConfiguredRetries ? this.getInt(RETRIES_CONFIG) : Integer.MAX_VALUE);</span>
+
+<span class="nc" id="L517">            boolean userConfiguredAcks = this.originals().containsKey(ACKS_CONFIG);</span>
+<span class="nc" id="L518">            final short acks = Short.valueOf(acksStr);</span>
+<span class="nc bnc" id="L519" title="All 4 branches missed.">            if (userConfiguredAcks &amp;&amp; acks != (short) -1) {</span>
+<span class="nc" id="L520">                throw new ConfigException(&quot;Must set &quot; + ACKS_CONFIG + &quot; to all in order to use the idempotent &quot; +</span>
+                        &quot;producer. Otherwise we cannot guarantee idempotence.&quot;);
+            }
+<span class="nc" id="L523">            configs.put(ACKS_CONFIG, &quot;-1&quot;);</span>
+        }
+<span class="nc" id="L525">    }</span>
+
+    private static String parseAcks(String acksString) {
+        try {
+<span class="nc bnc" id="L529" title="All 2 branches missed.">            return acksString.trim().equalsIgnoreCase(&quot;all&quot;) ? &quot;-1&quot; : Short.parseShort(acksString.trim()) + &quot;&quot;;</span>
+<span class="nc" id="L530">        } catch (NumberFormatException e) {</span>
+<span class="nc" id="L531">            throw new ConfigException(&quot;Invalid configuration value for 'acks': &quot; + acksString);</span>
+        }
+    }
+
+    static Map&lt;String, Object&gt; appendSerializerToConfig(Map&lt;String, Object&gt; configs,
+            Serializer&lt;?&gt; keySerializer,
+            Serializer&lt;?&gt; valueSerializer) {
+<span class="nc" id="L538">        Map&lt;String, Object&gt; newConfigs = new HashMap&lt;&gt;(configs);</span>
+<span class="nc bnc" id="L539" title="All 2 branches missed.">        if (keySerializer != null)</span>
+<span class="nc" id="L540">            newConfigs.put(KEY_SERIALIZER_CLASS_CONFIG, keySerializer.getClass());</span>
+<span class="nc bnc" id="L541" title="All 2 branches missed.">        if (valueSerializer != null)</span>
+<span class="nc" id="L542">            newConfigs.put(VALUE_SERIALIZER_CLASS_CONFIG, valueSerializer.getClass());</span>
+<span class="nc" id="L543">        return newConfigs;</span>
+    }
+
+    public ProducerConfig(Properties props) {
+<span class="nc" id="L547">        super(CONFIG, props);</span>
+<span class="nc" id="L548">    }</span>
+
+    public ProducerConfig(Map&lt;String, Object&gt; props) {
+<span class="nc" id="L551">        super(CONFIG, props);</span>
+<span class="nc" id="L552">    }</span>
+
+    boolean idempotenceEnabled() {
+<span class="nc" id="L555">        boolean userConfiguredIdempotence = this.originals().containsKey(ENABLE_IDEMPOTENCE_CONFIG);</span>
+<span class="nc" id="L556">        boolean userConfiguredTransactions = this.originals().containsKey(TRANSACTIONAL_ID_CONFIG);</span>
+<span class="nc bnc" id="L557" title="All 4 branches missed.">        boolean idempotenceEnabled = userConfiguredIdempotence &amp;&amp; this.getBoolean(ENABLE_IDEMPOTENCE_CONFIG);</span>
+
+<span class="nc bnc" id="L559" title="All 6 branches missed.">        if (!idempotenceEnabled &amp;&amp; userConfiguredIdempotence &amp;&amp; userConfiguredTransactions)</span>
+<span class="nc" id="L560">            throw new ConfigException(&quot;Cannot set a &quot; + ProducerConfig.TRANSACTIONAL_ID_CONFIG + &quot; without also enabling idempotence.&quot;);</span>
+<span class="nc bnc" id="L561" title="All 4 branches missed.">        return userConfiguredTransactions || idempotenceEnabled;</span>
+    }
+
+    ProducerConfig(Map&lt;?, ?&gt; props, boolean doLog) {
+<span class="nc" id="L565">        super(CONFIG, props, doLog);</span>
+<span class="nc" id="L566">    }</span>
+
+    public static Set&lt;String&gt; configNames() {
+<span class="nc" id="L569">        return CONFIG.names();</span>
+    }
+
+    public static ConfigDef configDef() {
+<span class="nc" id="L573">        return new ConfigDef(CONFIG);</span>
+    }
+
+    public static void main(String[] args) {
+<span class="nc" id="L577">        System.out.println(CONFIG.toHtml(4, config -&gt; &quot;producerconfigs_&quot; + config));</span>
+<span class="nc" id="L578">    }</span>
+
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

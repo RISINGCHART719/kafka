@@ -1,0 +1,149 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>ConsumerGroupDescription.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.clients.admin</a> &gt; <span class="el_source">ConsumerGroupDescription.java</span></div><h1>ConsumerGroupDescription.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.kafka.clients.admin;
+
+import org.apache.kafka.common.ConsumerGroupState;
+import org.apache.kafka.common.Node;
+import org.apache.kafka.common.acl.AclOperation;
+import org.apache.kafka.common.utils.Utils;
+
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.Objects;
+import java.util.Set;
+
+/**
+ * A detailed description of a single consumer group in the cluster.
+ */
+public class ConsumerGroupDescription {
+    private final String groupId;
+    private final boolean isSimpleConsumerGroup;
+    private final Collection&lt;MemberDescription&gt; members;
+    private final String partitionAssignor;
+    private final ConsumerGroupState state;
+    private final Node coordinator;
+    private final Set&lt;AclOperation&gt; authorizedOperations;
+
+    public ConsumerGroupDescription(String groupId,
+                                    boolean isSimpleConsumerGroup,
+                                    Collection&lt;MemberDescription&gt; members,
+                                    String partitionAssignor,
+                                    ConsumerGroupState state,
+                                    Node coordinator) {
+<span class="nc" id="L49">        this(groupId, isSimpleConsumerGroup, members, partitionAssignor, state, coordinator, Collections.emptySet());</span>
+<span class="nc" id="L50">    }</span>
+
+    public ConsumerGroupDescription(String groupId,
+                                    boolean isSimpleConsumerGroup,
+                                    Collection&lt;MemberDescription&gt; members,
+                                    String partitionAssignor,
+                                    ConsumerGroupState state,
+                                    Node coordinator,
+<span class="nc" id="L58">                                    Set&lt;AclOperation&gt; authorizedOperations) {</span>
+<span class="nc bnc" id="L59" title="All 2 branches missed.">        this.groupId = groupId == null ? &quot;&quot; : groupId;</span>
+<span class="nc" id="L60">        this.isSimpleConsumerGroup = isSimpleConsumerGroup;</span>
+<span class="nc bnc" id="L61" title="All 2 branches missed.">        this.members = members == null ? Collections.emptyList() :</span>
+<span class="nc" id="L62">            Collections.unmodifiableList(new ArrayList&lt;&gt;(members));</span>
+<span class="nc bnc" id="L63" title="All 2 branches missed.">        this.partitionAssignor = partitionAssignor == null ? &quot;&quot; : partitionAssignor;</span>
+<span class="nc" id="L64">        this.state = state;</span>
+<span class="nc" id="L65">        this.coordinator = coordinator;</span>
+<span class="nc" id="L66">        this.authorizedOperations = authorizedOperations;</span>
+<span class="nc" id="L67">    }</span>
+
+    @Override
+    public boolean equals(final Object o) {
+<span class="nc bnc" id="L71" title="All 2 branches missed.">        if (this == o) return true;</span>
+<span class="nc bnc" id="L72" title="All 4 branches missed.">        if (o == null || getClass() != o.getClass()) return false;</span>
+<span class="nc" id="L73">        final ConsumerGroupDescription that = (ConsumerGroupDescription) o;</span>
+<span class="nc bnc" id="L74" title="All 2 branches missed.">        return isSimpleConsumerGroup == that.isSimpleConsumerGroup &amp;&amp;</span>
+<span class="nc bnc" id="L75" title="All 2 branches missed.">            Objects.equals(groupId, that.groupId) &amp;&amp;</span>
+<span class="nc bnc" id="L76" title="All 2 branches missed.">            Objects.equals(members, that.members) &amp;&amp;</span>
+<span class="nc bnc" id="L77" title="All 4 branches missed.">            Objects.equals(partitionAssignor, that.partitionAssignor) &amp;&amp;</span>
+            state == that.state &amp;&amp;
+<span class="nc bnc" id="L79" title="All 2 branches missed.">            Objects.equals(coordinator, that.coordinator) &amp;&amp;</span>
+<span class="nc bnc" id="L80" title="All 2 branches missed.">            Objects.equals(authorizedOperations, that.authorizedOperations);</span>
+    }
+
+    @Override
+    public int hashCode() {
+<span class="nc" id="L85">        return Objects.hash(groupId, isSimpleConsumerGroup, members, partitionAssignor, state, coordinator, authorizedOperations);</span>
+    }
+
+    /**
+     * The id of the consumer group.
+     */
+    public String groupId() {
+<span class="nc" id="L92">        return groupId;</span>
+    }
+
+    /**
+     * If consumer group is simple or not.
+     */
+    public boolean isSimpleConsumerGroup() {
+<span class="nc" id="L99">        return isSimpleConsumerGroup;</span>
+    }
+
+    /**
+     * A list of the members of the consumer group.
+     */
+    public Collection&lt;MemberDescription&gt; members() {
+<span class="nc" id="L106">        return members;</span>
+    }
+
+    /**
+     * The consumer group partition assignor.
+     */
+    public String partitionAssignor() {
+<span class="nc" id="L113">        return partitionAssignor;</span>
+    }
+
+    /**
+     * The consumer group state, or UNKNOWN if the state is too new for us to parse.
+     */
+    public ConsumerGroupState state() {
+<span class="nc" id="L120">        return state;</span>
+    }
+
+    /**
+     * The consumer group coordinator, or null if the coordinator is not known.
+     */
+    public Node coordinator() {
+<span class="nc" id="L127">        return coordinator;</span>
+    }
+
+    /**
+     * authorizedOperations for this group, or null if that information is not known.
+     */
+    public  Set&lt;AclOperation&gt; authorizedOperations() {
+<span class="nc" id="L134">        return authorizedOperations;</span>
+    }
+
+    @Override
+    public String toString() {
+<span class="nc" id="L139">        return &quot;(groupId=&quot; + groupId +</span>
+            &quot;, isSimpleConsumerGroup=&quot; + isSimpleConsumerGroup +
+<span class="nc" id="L141">            &quot;, members=&quot; + Utils.join(members, &quot;,&quot;) +</span>
+            &quot;, partitionAssignor=&quot; + partitionAssignor +
+            &quot;, state=&quot; + state +
+            &quot;, coordinator=&quot; + coordinator +
+            &quot;, authorizedOperations=&quot; + authorizedOperations +
+            &quot;)&quot;;
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

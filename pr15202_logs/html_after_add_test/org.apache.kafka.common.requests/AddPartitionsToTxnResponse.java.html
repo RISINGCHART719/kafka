@@ -1,0 +1,138 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>AddPartitionsToTxnResponse.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common.requests</a> &gt; <span class="el_source">AddPartitionsToTxnResponse.java</span></div><h1>AddPartitionsToTxnResponse.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.common.requests;
+
+import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.message.AddPartitionsToTxnResponseData;
+import org.apache.kafka.common.message.AddPartitionsToTxnResponseData.AddPartitionsToTxnPartitionResult;
+import org.apache.kafka.common.message.AddPartitionsToTxnResponseData.AddPartitionsToTxnPartitionResultCollection;
+import org.apache.kafka.common.message.AddPartitionsToTxnResponseData.AddPartitionsToTxnTopicResult;
+import org.apache.kafka.common.message.AddPartitionsToTxnResponseData.AddPartitionsToTxnTopicResultCollection;
+import org.apache.kafka.common.protocol.ApiKeys;
+import org.apache.kafka.common.protocol.ByteBufferAccessor;
+import org.apache.kafka.common.protocol.Errors;
+
+import java.nio.ByteBuffer;
+import java.util.HashMap;
+import java.util.Map;
+
+/**
+ * Possible error codes:
+ *
+ *   - {@link Errors#NOT_COORDINATOR}
+ *   - {@link Errors#COORDINATOR_NOT_AVAILABLE}
+ *   - {@link Errors#COORDINATOR_LOAD_IN_PROGRESS}
+ *   - {@link Errors#INVALID_TXN_STATE}
+ *   - {@link Errors#INVALID_PRODUCER_ID_MAPPING}
+ *   - {@link Errors#INVALID_PRODUCER_EPOCH} // for version &lt;=1
+ *   - {@link Errors#PRODUCER_FENCED}
+ *   - {@link Errors#TOPIC_AUTHORIZATION_FAILED}
+ *   - {@link Errors#TRANSACTIONAL_ID_AUTHORIZATION_FAILED}
+ *   - {@link Errors#UNKNOWN_TOPIC_OR_PARTITION}
+ */
+public class AddPartitionsToTxnResponse extends AbstractResponse {
+
+    private final AddPartitionsToTxnResponseData data;
+
+<span class="nc" id="L51">    private Map&lt;TopicPartition, Errors&gt; cachedErrorsMap = null;</span>
+
+    public AddPartitionsToTxnResponse(AddPartitionsToTxnResponseData data) {
+<span class="nc" id="L54">        super(ApiKeys.ADD_PARTITIONS_TO_TXN);</span>
+<span class="nc" id="L55">        this.data = data;</span>
+<span class="nc" id="L56">    }</span>
+
+    public AddPartitionsToTxnResponse(int throttleTimeMs, Map&lt;TopicPartition, Errors&gt; errors) {
+<span class="nc" id="L59">        super(ApiKeys.ADD_PARTITIONS_TO_TXN);</span>
+
+<span class="nc" id="L61">        Map&lt;String, AddPartitionsToTxnPartitionResultCollection&gt; resultMap = new HashMap&lt;&gt;();</span>
+
+<span class="nc bnc" id="L63" title="All 2 branches missed.">        for (Map.Entry&lt;TopicPartition, Errors&gt; entry : errors.entrySet()) {</span>
+<span class="nc" id="L64">            TopicPartition topicPartition = entry.getKey();</span>
+<span class="nc" id="L65">            String topicName = topicPartition.topic();</span>
+
+<span class="nc" id="L67">            AddPartitionsToTxnPartitionResult partitionResult =</span>
+                new AddPartitionsToTxnPartitionResult()
+<span class="nc" id="L69">                    .setErrorCode(entry.getValue().code())</span>
+<span class="nc" id="L70">                    .setPartitionIndex(topicPartition.partition());</span>
+
+<span class="nc" id="L72">            AddPartitionsToTxnPartitionResultCollection partitionResultCollection = resultMap.getOrDefault(</span>
+                topicName, new AddPartitionsToTxnPartitionResultCollection()
+            );
+
+<span class="nc" id="L76">            partitionResultCollection.add(partitionResult);</span>
+<span class="nc" id="L77">            resultMap.put(topicName, partitionResultCollection);</span>
+<span class="nc" id="L78">        }</span>
+
+<span class="nc" id="L80">        AddPartitionsToTxnTopicResultCollection topicCollection = new AddPartitionsToTxnTopicResultCollection();</span>
+<span class="nc bnc" id="L81" title="All 2 branches missed.">        for (Map.Entry&lt;String, AddPartitionsToTxnPartitionResultCollection&gt; entry : resultMap.entrySet()) {</span>
+<span class="nc" id="L82">            topicCollection.add(new AddPartitionsToTxnTopicResult()</span>
+<span class="nc" id="L83">                                    .setName(entry.getKey())</span>
+<span class="nc" id="L84">                                    .setResults(entry.getValue()));</span>
+<span class="nc" id="L85">        }</span>
+
+<span class="nc" id="L87">        this.data = new AddPartitionsToTxnResponseData()</span>
+<span class="nc" id="L88">                        .setThrottleTimeMs(throttleTimeMs)</span>
+<span class="nc" id="L89">                        .setResults(topicCollection);</span>
+<span class="nc" id="L90">    }</span>
+
+    @Override
+    public int throttleTimeMs() {
+<span class="nc" id="L94">        return data.throttleTimeMs();</span>
+    }
+
+    public Map&lt;TopicPartition, Errors&gt; errors() {
+<span class="nc bnc" id="L98" title="All 2 branches missed.">        if (cachedErrorsMap != null) {</span>
+<span class="nc" id="L99">            return cachedErrorsMap;</span>
+        }
+
+<span class="nc" id="L102">        cachedErrorsMap = new HashMap&lt;&gt;();</span>
+
+<span class="nc bnc" id="L104" title="All 2 branches missed.">        for (AddPartitionsToTxnTopicResult topicResult : this.data.results()) {</span>
+<span class="nc bnc" id="L105" title="All 2 branches missed.">            for (AddPartitionsToTxnPartitionResult partitionResult : topicResult.results()) {</span>
+<span class="nc" id="L106">                cachedErrorsMap.put(new TopicPartition(</span>
+<span class="nc" id="L107">                        topicResult.name(), partitionResult.partitionIndex()),</span>
+<span class="nc" id="L108">                    Errors.forCode(partitionResult.errorCode()));</span>
+<span class="nc" id="L109">            }</span>
+<span class="nc" id="L110">        }</span>
+<span class="nc" id="L111">        return cachedErrorsMap;</span>
+    }
+
+    @Override
+    public Map&lt;Errors, Integer&gt; errorCounts() {
+<span class="nc" id="L116">        return errorCounts(errors().values());</span>
+    }
+
+    @Override
+    public AddPartitionsToTxnResponseData data() {
+<span class="nc" id="L121">        return data;</span>
+    }
+
+    public static AddPartitionsToTxnResponse parse(ByteBuffer buffer, short version) {
+<span class="nc" id="L125">        return new AddPartitionsToTxnResponse(new AddPartitionsToTxnResponseData(new ByteBufferAccessor(buffer), version));</span>
+    }
+
+    @Override
+    public String toString() {
+<span class="nc" id="L130">        return data.toString();</span>
+    }
+
+    @Override
+    public boolean shouldClientThrottle(short version) {
+<span class="nc bnc" id="L135" title="All 2 branches missed.">        return version &gt;= 1;</span>
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

@@ -1,0 +1,188 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>MetadataRequest.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common.requests</a> &gt; <span class="el_source">MetadataRequest.java</span></div><h1>MetadataRequest.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.common.requests;
+
+import org.apache.kafka.common.Uuid;
+import org.apache.kafka.common.errors.UnsupportedVersionException;
+import org.apache.kafka.common.message.MetadataRequestData;
+import org.apache.kafka.common.message.MetadataRequestData.MetadataRequestTopic;
+import org.apache.kafka.common.message.MetadataResponseData;
+import org.apache.kafka.common.protocol.ApiKeys;
+import org.apache.kafka.common.protocol.ByteBufferAccessor;
+import org.apache.kafka.common.protocol.Errors;
+
+import java.nio.ByteBuffer;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.List;
+import java.util.stream.Collectors;
+
+public class MetadataRequest extends AbstractRequest {
+
+    public static class Builder extends AbstractRequest.Builder&lt;MetadataRequest&gt; {
+<span class="fc" id="L37">        private static final MetadataRequestData ALL_TOPICS_REQUEST_DATA = new MetadataRequestData().</span>
+<span class="fc" id="L38">            setTopics(null).setAllowAutoTopicCreation(true);</span>
+<span class="fc" id="L39">        private static final MetadataRequestData ALL_TOPICS_ONLY_REQUEST_DATA = new MetadataRequestData().</span>
+<span class="fc" id="L40">                setTopics(null).setAllowAutoTopicCreation(false).setExcludePartitions(true);</span>
+
+        private final MetadataRequestData data;
+
+        public Builder(MetadataRequestData data) {
+<span class="fc" id="L45">            super(ApiKeys.METADATA);</span>
+<span class="fc" id="L46">            this.data = data;</span>
+<span class="fc" id="L47">        }</span>
+
+        public Builder(List&lt;String&gt; topics, boolean allowAutoTopicCreation, short allowedVersion) {
+<span class="nc" id="L50">            this(topics, allowAutoTopicCreation, allowedVersion, allowedVersion);</span>
+<span class="nc" id="L51">        }</span>
+
+        public Builder(List&lt;String&gt; topics, boolean allowAutoTopicCreation, short minVersion, short maxVersion) {
+<span class="fc" id="L54">            super(ApiKeys.METADATA, minVersion, maxVersion);</span>
+<span class="fc" id="L55">            MetadataRequestData data = new MetadataRequestData();</span>
+<span class="pc bpc" id="L56" title="1 of 2 branches missed.">            if (topics == null)</span>
+<span class="nc" id="L57">                data.setTopics(null);</span>
+            else {
+<span class="fc" id="L59">                topics.forEach(topic -&gt; data.topics().add(new MetadataRequestTopic().setName(topic)));</span>
+            }
+
+<span class="fc" id="L62">            data.setAllowAutoTopicCreation(allowAutoTopicCreation);</span>
+<span class="fc" id="L63">            this.data = data;</span>
+<span class="fc" id="L64">        }</span>
+
+        public Builder(List&lt;String&gt; topics, boolean allowAutoTopicCreation) {
+<span class="fc" id="L67">            this(topics, allowAutoTopicCreation, ApiKeys.METADATA.oldestVersion(),  ApiKeys.METADATA.latestVersion());</span>
+<span class="fc" id="L68">        }</span>
+
+        public static Builder allTopics() {
+            // This never causes auto-creation, but we set the boolean to true because that is the default value when
+            // deserializing V2 and older. This way, the value is consistent after serialization and deserialization.
+<span class="fc" id="L73">            return new Builder(ALL_TOPICS_REQUEST_DATA);</span>
+        }
+
+        public static Builder allTopicsOnly() {
+<span class="nc" id="L77">            return new Builder(ALL_TOPICS_ONLY_REQUEST_DATA);</span>
+        }
+
+        public boolean emptyTopicList() {
+<span class="fc" id="L81">            return data.topics().isEmpty();</span>
+        }
+
+        public boolean isAllTopics() {
+<span class="fc bfc" id="L85" title="All 2 branches covered.">            return data.topics() == null;</span>
+        }
+
+        public List&lt;String&gt; topics() {
+<span class="fc" id="L89">            return data.topics()</span>
+<span class="fc" id="L90">                .stream()</span>
+<span class="fc" id="L91">                .map(MetadataRequestTopic::name)</span>
+<span class="fc" id="L92">                .collect(Collectors.toList());</span>
+        }
+
+        @Override
+        public MetadataRequest build(short version) {
+<span class="pc bpc" id="L97" title="1 of 2 branches missed.">            if (version &lt; 1)</span>
+<span class="nc" id="L98">                throw new UnsupportedVersionException(&quot;MetadataRequest versions older than 1 are not supported.&quot;);</span>
+<span class="pc bpc" id="L99" title="1 of 4 branches missed.">            if (!data.allowAutoTopicCreation() &amp;&amp; version &lt; 4)</span>
+<span class="nc" id="L100">                throw new UnsupportedVersionException(&quot;MetadataRequest versions older than 4 don't support the &quot; +</span>
+                        &quot;allowAutoTopicCreation field&quot;);
+<span class="fc bfc" id="L102" title="All 2 branches covered.">            if (data.topics() != null) {</span>
+<span class="fc" id="L103">                data.topics().forEach(topic -&gt; {</span>
+<span class="pc bpc" id="L104" title="1 of 2 branches missed.">                    if (topic.name() == null)</span>
+<span class="nc" id="L105">                        throw new UnsupportedVersionException(&quot;MetadataRequest version &quot; + version +</span>
+                                &quot; does not support null topic names.&quot;);
+<span class="pc bpc" id="L107" title="1 of 2 branches missed.">                    if (topic.topicId() != Uuid.ZERO_UUID)</span>
+<span class="nc" id="L108">                        throw new UnsupportedVersionException(&quot;MetadataRequest version &quot; + version +</span>
+                            &quot; does not support non-zero topic IDs.&quot;);
+<span class="fc" id="L110">                });</span>
+            }
+<span class="fc" id="L112">            return new MetadataRequest(data, version);</span>
+        }
+
+        @Override
+        public String toString() {
+<span class="nc" id="L117">            return data.toString();</span>
+        }
+    }
+
+    private final MetadataRequestData data;
+
+    public MetadataRequest(MetadataRequestData data, short version) {
+<span class="fc" id="L124">        super(ApiKeys.METADATA, version);</span>
+<span class="fc" id="L125">        this.data = data;</span>
+<span class="fc" id="L126">    }</span>
+
+    @Override
+    public MetadataRequestData data() {
+<span class="nc" id="L130">        return data;</span>
+    }
+
+    @Override
+    public AbstractResponse getErrorResponse(int throttleTimeMs, Throwable e) {
+<span class="nc" id="L135">        Errors error = Errors.forException(e);</span>
+<span class="nc" id="L136">        MetadataResponseData responseData = new MetadataResponseData();</span>
+<span class="nc bnc" id="L137" title="All 2 branches missed.">        if (data.topics() != null) {</span>
+<span class="nc bnc" id="L138" title="All 2 branches missed.">            for (MetadataRequestTopic topic : data.topics()) {</span>
+                // the response does not allow null, so convert to empty string if necessary
+<span class="nc bnc" id="L140" title="All 2 branches missed.">                String topicName = topic.name() == null ? &quot;&quot; : topic.name();</span>
+<span class="nc" id="L141">                responseData.topics().add(new MetadataResponseData.MetadataResponseTopic()</span>
+<span class="nc" id="L142">                    .setName(topicName)</span>
+<span class="nc" id="L143">                    .setTopicId(topic.topicId())</span>
+<span class="nc" id="L144">                    .setErrorCode(error.code())</span>
+<span class="nc" id="L145">                    .setIsInternal(false)</span>
+<span class="nc" id="L146">                    .setPartitions(Collections.emptyList()));</span>
+<span class="nc" id="L147">            }</span>
+        }
+
+<span class="nc" id="L150">        responseData.setThrottleTimeMs(throttleTimeMs);</span>
+<span class="nc" id="L151">        return new MetadataResponse(responseData, true);</span>
+    }
+
+    public boolean isAllTopics() {
+<span class="nc bnc" id="L155" title="All 2 branches missed.">        return (data.topics() == null) ||</span>
+<span class="nc bnc" id="L156" title="All 4 branches missed.">            (data.topics().isEmpty() &amp;&amp; version() == 0); //In version 0, an empty topic list indicates</span>
+                                                         // &quot;request metadata for all topics.&quot;
+    }
+
+    public List&lt;String&gt; topics() {
+<span class="nc bnc" id="L161" title="All 2 branches missed.">        if (isAllTopics()) //In version 0, we return null for empty topic list</span>
+<span class="nc" id="L162">            return null;</span>
+        else
+<span class="nc" id="L164">            return data.topics()</span>
+<span class="nc" id="L165">                .stream()</span>
+<span class="nc" id="L166">                .map(MetadataRequestTopic::name)</span>
+<span class="nc" id="L167">                .collect(Collectors.toList());</span>
+    }
+
+    public boolean allowAutoTopicCreation() {
+<span class="nc" id="L171">        return data.allowAutoTopicCreation();</span>
+    }
+
+    public boolean excludePartitions() {
+<span class="nc" id="L175">        return data.excludePartitions();</span>
+    }
+
+    public static MetadataRequest parse(ByteBuffer buffer, short version) {
+<span class="nc" id="L179">        return new MetadataRequest(new MetadataRequestData(new ByteBufferAccessor(buffer), version), version);</span>
+    }
+
+    public static List&lt;MetadataRequestTopic&gt; convertToMetadataRequestTopic(final Collection&lt;String&gt; topics) {
+<span class="nc" id="L183">        return topics.stream().map(topic -&gt; new MetadataRequestTopic()</span>
+<span class="nc" id="L184">            .setName(topic))</span>
+<span class="nc" id="L185">            .collect(Collectors.toList());</span>
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

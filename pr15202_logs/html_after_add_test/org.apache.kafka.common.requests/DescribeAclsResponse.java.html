@@ -1,0 +1,162 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>DescribeAclsResponse.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common.requests</a> &gt; <span class="el_source">DescribeAclsResponse.java</span></div><h1>DescribeAclsResponse.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.kafka.common.requests;
+
+import org.apache.kafka.common.acl.AccessControlEntry;
+import org.apache.kafka.common.acl.AclBinding;
+import org.apache.kafka.common.protocol.ApiKeys;
+import org.apache.kafka.common.protocol.ByteBufferAccessor;
+import org.apache.kafka.common.resource.PatternType;
+import org.apache.kafka.common.resource.ResourcePattern;
+import org.apache.kafka.common.errors.UnsupportedVersionException;
+import org.apache.kafka.common.protocol.Errors;
+
+import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Map.Entry;
+import java.util.Optional;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
+
+import org.apache.kafka.common.acl.AclOperation;
+import org.apache.kafka.common.acl.AclPermissionType;
+import org.apache.kafka.common.message.DescribeAclsResponseData;
+import org.apache.kafka.common.message.DescribeAclsResponseData.AclDescription;
+import org.apache.kafka.common.message.DescribeAclsResponseData.DescribeAclsResource;
+import org.apache.kafka.common.resource.ResourceType;
+
+public class DescribeAclsResponse extends AbstractResponse {
+
+    private final DescribeAclsResponseData data;
+
+    public DescribeAclsResponse(DescribeAclsResponseData data, short version) {
+<span class="nc" id="L52">        super(ApiKeys.DESCRIBE_ACLS);</span>
+<span class="nc" id="L53">        this.data = data;</span>
+<span class="nc" id="L54">        validate(Optional.of(version));</span>
+<span class="nc" id="L55">    }</span>
+
+    // Skips version validation, visible for testing
+    DescribeAclsResponse(DescribeAclsResponseData data) {
+<span class="nc" id="L59">        super(ApiKeys.DESCRIBE_ACLS);</span>
+<span class="nc" id="L60">        this.data = data;</span>
+<span class="nc" id="L61">        validate(Optional.empty());</span>
+<span class="nc" id="L62">    }</span>
+
+    @Override
+    public DescribeAclsResponseData data() {
+<span class="nc" id="L66">        return data;</span>
+    }
+
+    @Override
+    public int throttleTimeMs() {
+<span class="nc" id="L71">        return data.throttleTimeMs();</span>
+    }
+
+    public ApiError error() {
+<span class="nc" id="L75">        return new ApiError(Errors.forCode(data.errorCode()), data.errorMessage());</span>
+    }
+
+    @Override
+    public Map&lt;Errors, Integer&gt; errorCounts() {
+<span class="nc" id="L80">        return errorCounts(Errors.forCode(data.errorCode()));</span>
+    }
+
+    public List&lt;DescribeAclsResource&gt; acls() {
+<span class="nc" id="L84">        return data.resources();</span>
+    }
+
+    public static DescribeAclsResponse parse(ByteBuffer buffer, short version) {
+<span class="nc" id="L88">        return new DescribeAclsResponse(new DescribeAclsResponseData(new ByteBufferAccessor(buffer), version), version);</span>
+    }
+
+    @Override
+    public boolean shouldClientThrottle(short version) {
+<span class="nc bnc" id="L93" title="All 2 branches missed.">        return version &gt;= 1;</span>
+    }
+
+    private void validate(Optional&lt;Short&gt; version) {
+<span class="nc bnc" id="L97" title="All 4 branches missed.">        if (version.isPresent() &amp;&amp; version.get() == 0) {</span>
+<span class="nc" id="L98">            final boolean unsupported = acls().stream()</span>
+<span class="nc bnc" id="L99" title="All 2 branches missed.">                .anyMatch(acl -&gt; acl.patternType() != PatternType.LITERAL.code());</span>
+<span class="nc bnc" id="L100" title="All 2 branches missed.">            if (unsupported) {</span>
+<span class="nc" id="L101">                throw new UnsupportedVersionException(&quot;Version 0 only supports literal resource pattern types&quot;);</span>
+            }
+        }
+
+<span class="nc bnc" id="L105" title="All 2 branches missed.">        for (DescribeAclsResource resource : acls()) {</span>
+<span class="nc bnc" id="L106" title="All 4 branches missed.">            if (resource.patternType() == PatternType.UNKNOWN.code() || resource.resourceType() == ResourceType.UNKNOWN.code())</span>
+<span class="nc" id="L107">                throw new IllegalArgumentException(&quot;Contain UNKNOWN elements&quot;);</span>
+<span class="nc bnc" id="L108" title="All 2 branches missed.">            for (AclDescription acl : resource.acls()) {</span>
+<span class="nc bnc" id="L109" title="All 4 branches missed.">                if (acl.operation() == AclOperation.UNKNOWN.code() || acl.permissionType() == AclPermissionType.UNKNOWN.code()) {</span>
+<span class="nc" id="L110">                    throw new IllegalArgumentException(&quot;Contain UNKNOWN elements&quot;);</span>
+                }
+<span class="nc" id="L112">            }</span>
+<span class="nc" id="L113">        }</span>
+<span class="nc" id="L114">    }</span>
+
+    private static Stream&lt;AclBinding&gt; aclBindings(DescribeAclsResource resource) {
+<span class="nc" id="L117">        return resource.acls().stream().map(acl -&gt; {</span>
+<span class="nc" id="L118">            ResourcePattern pattern = new ResourcePattern(</span>
+<span class="nc" id="L119">                    ResourceType.fromCode(resource.resourceType()),</span>
+<span class="nc" id="L120">                    resource.resourceName(),</span>
+<span class="nc" id="L121">                    PatternType.fromCode(resource.patternType()));</span>
+<span class="nc" id="L122">            AccessControlEntry entry = new AccessControlEntry(</span>
+<span class="nc" id="L123">                    acl.principal(),</span>
+<span class="nc" id="L124">                    acl.host(),</span>
+<span class="nc" id="L125">                    AclOperation.fromCode(acl.operation()),</span>
+<span class="nc" id="L126">                    AclPermissionType.fromCode(acl.permissionType()));</span>
+<span class="nc" id="L127">            return new AclBinding(pattern, entry);</span>
+        });
+    }
+
+    public static List&lt;AclBinding&gt; aclBindings(List&lt;DescribeAclsResource&gt; resources) {
+<span class="nc" id="L132">        return resources.stream().flatMap(DescribeAclsResponse::aclBindings).collect(Collectors.toList());</span>
+    }
+
+    public static List&lt;DescribeAclsResource&gt; aclsResources(Collection&lt;AclBinding&gt; acls) {
+<span class="nc" id="L136">        Map&lt;ResourcePattern, List&lt;AccessControlEntry&gt;&gt; patternToEntries = new HashMap&lt;&gt;();</span>
+<span class="nc bnc" id="L137" title="All 2 branches missed.">        for (AclBinding acl : acls) {</span>
+<span class="nc" id="L138">            patternToEntries.computeIfAbsent(acl.pattern(), v -&gt; new ArrayList&lt;&gt;()).add(acl.entry());</span>
+<span class="nc" id="L139">        }</span>
+<span class="nc" id="L140">        List&lt;DescribeAclsResource&gt; resources = new ArrayList&lt;&gt;(patternToEntries.size());</span>
+<span class="nc bnc" id="L141" title="All 2 branches missed.">        for (Entry&lt;ResourcePattern, List&lt;AccessControlEntry&gt;&gt; entry : patternToEntries.entrySet()) {</span>
+<span class="nc" id="L142">            ResourcePattern key = entry.getKey();</span>
+<span class="nc" id="L143">            List&lt;AclDescription&gt; aclDescriptions = new ArrayList&lt;&gt;();</span>
+<span class="nc bnc" id="L144" title="All 2 branches missed.">            for (AccessControlEntry ace : entry.getValue()) {</span>
+<span class="nc" id="L145">                AclDescription ad = new AclDescription()</span>
+<span class="nc" id="L146">                    .setHost(ace.host())</span>
+<span class="nc" id="L147">                    .setOperation(ace.operation().code())</span>
+<span class="nc" id="L148">                    .setPermissionType(ace.permissionType().code())</span>
+<span class="nc" id="L149">                    .setPrincipal(ace.principal());</span>
+<span class="nc" id="L150">                aclDescriptions.add(ad);</span>
+<span class="nc" id="L151">            }</span>
+<span class="nc" id="L152">            DescribeAclsResource dar = new DescribeAclsResource()</span>
+<span class="nc" id="L153">                .setResourceName(key.name())</span>
+<span class="nc" id="L154">                .setPatternType(key.patternType().code())</span>
+<span class="nc" id="L155">                .setResourceType(key.resourceType().code())</span>
+<span class="nc" id="L156">                .setAcls(aclDescriptions);</span>
+<span class="nc" id="L157">            resources.add(dar);</span>
+<span class="nc" id="L158">        }</span>
+<span class="nc" id="L159">        return resources;</span>
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

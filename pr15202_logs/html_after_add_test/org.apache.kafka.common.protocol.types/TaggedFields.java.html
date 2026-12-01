@@ -1,0 +1,182 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>TaggedFields.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common.protocol.types</a> &gt; <span class="el_source">TaggedFields.java</span></div><h1>TaggedFields.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.common.protocol.types;
+
+import org.apache.kafka.common.protocol.types.Type.DocumentedType;
+import org.apache.kafka.common.utils.ByteUtils;
+
+import java.nio.ByteBuffer;
+import java.util.Collections;
+import java.util.Map;
+import java.util.NavigableMap;
+import java.util.TreeMap;
+
+/**
+ * Represents a tagged fields section.
+ */
+public class TaggedFields extends DocumentedType {
+    private static final String TAGGED_FIELDS_TYPE_NAME = &quot;TAGGED_FIELDS&quot;;
+
+    private final Map&lt;Integer, Field&gt; fields;
+
+    /**
+     * Create a new TaggedFields object with the given tags and fields.
+     *
+     * @param fields    This is an array containing Integer tags followed
+     *                  by associated Field objects.
+     * @return          The new {@link TaggedFields}
+     */
+    @SuppressWarnings(&quot;unchecked&quot;)
+    public static TaggedFields of(Object... fields) {
+<span class="pc bpc" id="L45" title="1 of 2 branches missed.">        if (fields.length % 2 != 0) {</span>
+<span class="nc" id="L46">            throw new RuntimeException(&quot;TaggedFields#of takes an even &quot; +</span>
+                &quot;number of parameters.&quot;);
+        }
+<span class="fc" id="L49">        TreeMap&lt;Integer, Field&gt; newFields = new TreeMap&lt;&gt;();</span>
+<span class="fc bfc" id="L50" title="All 2 branches covered.">        for (int i = 0; i &lt; fields.length; i += 2) {</span>
+<span class="fc" id="L51">            Integer tag = (Integer) fields[i];</span>
+<span class="fc" id="L52">            Field field = (Field) fields[i + 1];</span>
+<span class="fc" id="L53">            newFields.put(tag, field);</span>
+        }
+<span class="fc" id="L55">        return new TaggedFields(newFields);</span>
+    }
+
+<span class="fc" id="L58">    public TaggedFields(Map&lt;Integer, Field&gt; fields) {</span>
+<span class="fc" id="L59">        this.fields = fields;</span>
+<span class="fc" id="L60">    }</span>
+
+    @Override
+    public boolean isNullable() {
+<span class="nc" id="L64">        return false;</span>
+    }
+
+    @SuppressWarnings(&quot;unchecked&quot;)
+    @Override
+    public void write(ByteBuffer buffer, Object o) {
+<span class="nc" id="L70">        NavigableMap&lt;Integer, Object&gt; objects = (NavigableMap&lt;Integer, Object&gt;) o;</span>
+<span class="nc" id="L71">        ByteUtils.writeUnsignedVarint(objects.size(), buffer);</span>
+<span class="nc bnc" id="L72" title="All 2 branches missed.">        for (Map.Entry&lt;Integer, Object&gt; entry : objects.entrySet()) {</span>
+<span class="nc" id="L73">            Integer tag = entry.getKey();</span>
+<span class="nc" id="L74">            Field field = fields.get(tag);</span>
+<span class="nc" id="L75">            ByteUtils.writeUnsignedVarint(tag, buffer);</span>
+<span class="nc bnc" id="L76" title="All 2 branches missed.">            if (field == null) {</span>
+<span class="nc" id="L77">                RawTaggedField value = (RawTaggedField) entry.getValue();</span>
+<span class="nc" id="L78">                ByteUtils.writeUnsignedVarint(value.data().length, buffer);</span>
+<span class="nc" id="L79">                buffer.put(value.data());</span>
+<span class="nc" id="L80">            } else {</span>
+<span class="nc" id="L81">                ByteUtils.writeUnsignedVarint(field.type.sizeOf(entry.getValue()), buffer);</span>
+<span class="nc" id="L82">                field.type.write(buffer, entry.getValue());</span>
+            }
+<span class="nc" id="L84">        }</span>
+<span class="nc" id="L85">    }</span>
+
+    @SuppressWarnings(&quot;unchecked&quot;)
+    @Override
+    public NavigableMap&lt;Integer, Object&gt; read(ByteBuffer buffer) {
+<span class="nc" id="L90">        int numTaggedFields = ByteUtils.readUnsignedVarint(buffer);</span>
+<span class="nc bnc" id="L91" title="All 2 branches missed.">        if (numTaggedFields == 0) {</span>
+<span class="nc" id="L92">            return Collections.emptyNavigableMap();</span>
+        }
+<span class="nc" id="L94">        NavigableMap&lt;Integer, Object&gt; objects = new TreeMap&lt;&gt;();</span>
+<span class="nc" id="L95">        int prevTag = -1;</span>
+<span class="nc bnc" id="L96" title="All 2 branches missed.">        for (int i = 0; i &lt; numTaggedFields; i++) {</span>
+<span class="nc" id="L97">            int tag = ByteUtils.readUnsignedVarint(buffer);</span>
+<span class="nc bnc" id="L98" title="All 2 branches missed.">            if (tag &lt;= prevTag) {</span>
+<span class="nc" id="L99">                throw new RuntimeException(&quot;Invalid or out-of-order tag &quot; + tag);</span>
+            }
+<span class="nc" id="L101">            prevTag = tag;</span>
+<span class="nc" id="L102">            int size = ByteUtils.readUnsignedVarint(buffer);</span>
+<span class="nc" id="L103">            Field field = fields.get(tag);</span>
+<span class="nc bnc" id="L104" title="All 2 branches missed.">            if (field == null) {</span>
+<span class="nc" id="L105">                byte[] bytes = new byte[size];</span>
+<span class="nc" id="L106">                buffer.get(bytes);</span>
+<span class="nc" id="L107">                objects.put(tag, new RawTaggedField(tag, bytes));</span>
+<span class="nc" id="L108">            } else {</span>
+<span class="nc" id="L109">                objects.put(tag, field.type.read(buffer));</span>
+            }
+        }
+<span class="nc" id="L112">        return objects;</span>
+    }
+
+    @SuppressWarnings(&quot;unchecked&quot;)
+    @Override
+    public int sizeOf(Object o) {
+<span class="nc" id="L118">        int size = 0;</span>
+<span class="nc" id="L119">        NavigableMap&lt;Integer, Object&gt; objects = (NavigableMap&lt;Integer, Object&gt;) o;</span>
+<span class="nc" id="L120">        size += ByteUtils.sizeOfUnsignedVarint(objects.size());</span>
+<span class="nc bnc" id="L121" title="All 2 branches missed.">        for (Map.Entry&lt;Integer, Object&gt; entry : objects.entrySet()) {</span>
+<span class="nc" id="L122">            Integer tag = entry.getKey();</span>
+<span class="nc" id="L123">            size += ByteUtils.sizeOfUnsignedVarint(tag);</span>
+<span class="nc" id="L124">            Field field = fields.get(tag);</span>
+<span class="nc bnc" id="L125" title="All 2 branches missed.">            if (field == null) {</span>
+<span class="nc" id="L126">                RawTaggedField value = (RawTaggedField) entry.getValue();</span>
+<span class="nc" id="L127">                size += value.data().length + ByteUtils.sizeOfUnsignedVarint(value.data().length);</span>
+<span class="nc" id="L128">            } else {</span>
+<span class="nc" id="L129">                int valueSize = field.type.sizeOf(entry.getValue());</span>
+<span class="nc" id="L130">                size += valueSize + ByteUtils.sizeOfUnsignedVarint(valueSize);</span>
+            }
+<span class="nc" id="L132">        }</span>
+<span class="nc" id="L133">        return size;</span>
+    }
+
+    @Override
+    public String toString() {
+<span class="nc" id="L138">        StringBuilder bld = new StringBuilder(&quot;TAGGED_FIELDS_TYPE_NAME(&quot;);</span>
+<span class="nc" id="L139">        String prefix = &quot;&quot;;</span>
+<span class="nc bnc" id="L140" title="All 2 branches missed.">        for (Map.Entry&lt;Integer, Field&gt; field : fields.entrySet()) {</span>
+<span class="nc" id="L141">            bld.append(prefix);</span>
+<span class="nc" id="L142">            prefix = &quot;, &quot;;</span>
+<span class="nc" id="L143">            bld.append(field.getKey()).append(&quot; -&gt; &quot;).append(field.getValue().toString());</span>
+<span class="nc" id="L144">        }</span>
+<span class="nc" id="L145">        bld.append(&quot;)&quot;);</span>
+<span class="nc" id="L146">        return bld.toString();</span>
+    }
+
+    @SuppressWarnings(&quot;unchecked&quot;)
+    @Override
+    public Map&lt;Integer, Object&gt; validate(Object item) {
+        try {
+<span class="nc" id="L153">            NavigableMap&lt;Integer, Object&gt; objects = (NavigableMap&lt;Integer, Object&gt;) item;</span>
+<span class="nc bnc" id="L154" title="All 2 branches missed.">            for (Map.Entry&lt;Integer, Object&gt; entry : objects.entrySet()) {</span>
+<span class="nc" id="L155">                Integer tag = entry.getKey();</span>
+<span class="nc" id="L156">                Field field = fields.get(tag);</span>
+<span class="nc bnc" id="L157" title="All 2 branches missed.">                if (field == null) {</span>
+<span class="nc bnc" id="L158" title="All 2 branches missed.">                    if (!(entry.getValue() instanceof RawTaggedField)) {</span>
+<span class="nc" id="L159">                        throw new SchemaException(&quot;The value associated with tag &quot; + tag +</span>
+                            &quot; must be a RawTaggedField in this version of the software.&quot;);
+                    }
+                } else {
+<span class="nc" id="L163">                    field.type.validate(entry.getValue());</span>
+                }
+<span class="nc" id="L165">            }</span>
+<span class="nc" id="L166">            return objects;</span>
+<span class="nc" id="L167">        } catch (ClassCastException e) {</span>
+<span class="nc" id="L168">            throw new SchemaException(&quot;Not a NavigableMap.&quot;);</span>
+        }
+    }
+
+    @Override
+    public String typeName() {
+<span class="nc" id="L174">        return TAGGED_FIELDS_TYPE_NAME;</span>
+    }
+
+    @Override
+    public String documentation() {
+<span class="nc" id="L179">        return &quot;Represents a series of tagged fields.&quot;;</span>
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

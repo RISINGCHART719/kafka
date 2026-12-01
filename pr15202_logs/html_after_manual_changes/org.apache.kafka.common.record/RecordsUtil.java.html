@@ -1,0 +1,141 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>RecordsUtil.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common.record</a> &gt; <span class="el_source">RecordsUtil.java</span></div><h1>RecordsUtil.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.common.record;
+
+import org.apache.kafka.common.errors.UnsupportedCompressionTypeException;
+import org.apache.kafka.common.utils.Time;
+import org.apache.kafka.common.utils.Utils;
+
+import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.List;
+
+<span class="nc" id="L27">public class RecordsUtil {</span>
+    /**
+     * Down convert batches to the provided message format version. The first offset parameter is only relevant in the
+     * conversion from uncompressed v2 or higher to v1 or lower. The reason is that uncompressed records in v0 and v1
+     * are not batched (put another way, each batch always has 1 record).
+     *
+     * If a client requests records in v1 format starting from the middle of an uncompressed batch in v2 format, we
+     * need to drop records from the batch during the conversion. Some versions of librdkafka rely on this for
+     * correctness.
+     *
+     * The temporaryMemoryBytes computation assumes that the batches are not loaded into the heap
+     * (via classes like FileChannelRecordBatch) before this method is called. This is the case in the broker (we
+     * only load records into the heap when down converting), but it's not for the producer. However, down converting
+     * in the producer is very uncommon and the extra complexity to handle that case is not worth it.
+     */
+    protected static ConvertedRecords&lt;MemoryRecords&gt; downConvert(Iterable&lt;? extends RecordBatch&gt; batches, byte toMagic,
+                                                                 long firstOffset, Time time) {
+        // maintain the batch along with the decompressed records to avoid the need to decompress again
+<span class="nc" id="L45">        List&lt;RecordBatchAndRecords&gt; recordBatchAndRecordsList = new ArrayList&lt;&gt;();</span>
+<span class="nc" id="L46">        int totalSizeEstimate = 0;</span>
+<span class="nc" id="L47">        long startNanos = time.nanoseconds();</span>
+
+<span class="nc bnc" id="L49" title="All 2 branches missed.">        for (RecordBatch batch : batches) {</span>
+<span class="nc bnc" id="L50" title="All 2 branches missed.">            if (toMagic &lt; RecordBatch.MAGIC_VALUE_V2) {</span>
+<span class="nc bnc" id="L51" title="All 2 branches missed.">                if (batch.isControlBatch())</span>
+<span class="nc" id="L52">                    continue;</span>
+
+<span class="nc bnc" id="L54" title="All 2 branches missed.">                if (batch.compressionType() == CompressionType.ZSTD)</span>
+<span class="nc" id="L55">                    throw new UnsupportedCompressionTypeException(&quot;Down-conversion of zstandard-compressed batches &quot; +</span>
+                        &quot;is not supported&quot;);
+            }
+
+<span class="nc bnc" id="L59" title="All 2 branches missed.">            if (batch.magic() &lt;= toMagic) {</span>
+<span class="nc" id="L60">                totalSizeEstimate += batch.sizeInBytes();</span>
+<span class="nc" id="L61">                recordBatchAndRecordsList.add(new RecordBatchAndRecords(batch, null, null));</span>
+            } else {
+<span class="nc" id="L63">                List&lt;Record&gt; records = new ArrayList&lt;&gt;();</span>
+<span class="nc bnc" id="L64" title="All 2 branches missed.">                for (Record record : batch) {</span>
+                    // See the method javadoc for an explanation
+<span class="nc bnc" id="L66" title="All 6 branches missed.">                    if (toMagic &gt; RecordBatch.MAGIC_VALUE_V1 || batch.isCompressed() || record.offset() &gt;= firstOffset)</span>
+<span class="nc" id="L67">                        records.add(record);</span>
+<span class="nc" id="L68">                }</span>
+<span class="nc bnc" id="L69" title="All 2 branches missed.">                if (records.isEmpty())</span>
+<span class="nc" id="L70">                    continue;</span>
+                final long baseOffset;
+<span class="nc bnc" id="L72" title="All 4 branches missed.">                if (batch.magic() &gt;= RecordBatch.MAGIC_VALUE_V2 &amp;&amp; toMagic &gt;= RecordBatch.MAGIC_VALUE_V2)</span>
+<span class="nc" id="L73">                    baseOffset = batch.baseOffset();</span>
+                else
+<span class="nc" id="L75">                    baseOffset = records.get(0).offset();</span>
+<span class="nc" id="L76">                totalSizeEstimate += AbstractRecords.estimateSizeInBytes(toMagic, baseOffset, batch.compressionType(), records);</span>
+<span class="nc" id="L77">                recordBatchAndRecordsList.add(new RecordBatchAndRecords(batch, records, baseOffset));</span>
+            }
+<span class="nc" id="L79">        }</span>
+
+<span class="nc" id="L81">        ByteBuffer buffer = ByteBuffer.allocate(totalSizeEstimate);</span>
+<span class="nc" id="L82">        long temporaryMemoryBytes = 0;</span>
+<span class="nc" id="L83">        int numRecordsConverted = 0;</span>
+
+<span class="nc bnc" id="L85" title="All 2 branches missed.">        for (RecordBatchAndRecords recordBatchAndRecords : recordBatchAndRecordsList) {</span>
+<span class="nc" id="L86">            temporaryMemoryBytes += recordBatchAndRecords.batch.sizeInBytes();</span>
+<span class="nc bnc" id="L87" title="All 2 branches missed.">            if (recordBatchAndRecords.batch.magic() &lt;= toMagic) {</span>
+<span class="nc" id="L88">                buffer = Utils.ensureCapacity(buffer, buffer.position() + recordBatchAndRecords.batch.sizeInBytes());</span>
+<span class="nc" id="L89">                recordBatchAndRecords.batch.writeTo(buffer);</span>
+            } else {
+<span class="nc" id="L91">                MemoryRecordsBuilder builder = convertRecordBatch(toMagic, buffer, recordBatchAndRecords);</span>
+<span class="nc" id="L92">                buffer = builder.buffer();</span>
+<span class="nc" id="L93">                temporaryMemoryBytes += builder.uncompressedBytesWritten();</span>
+<span class="nc" id="L94">                numRecordsConverted += builder.numRecords();</span>
+            }
+<span class="nc" id="L96">        }</span>
+
+<span class="nc" id="L98">        buffer.flip();</span>
+<span class="nc" id="L99">        RecordConversionStats stats = new RecordConversionStats(temporaryMemoryBytes, numRecordsConverted,</span>
+<span class="nc" id="L100">                time.nanoseconds() - startNanos);</span>
+<span class="nc" id="L101">        return new ConvertedRecords&lt;&gt;(MemoryRecords.readableRecords(buffer), stats);</span>
+    }
+
+    /**
+     * Return a buffer containing the converted record batches. The returned buffer may not be the same as the received
+     * one (e.g. it may require expansion).
+     */
+    private static MemoryRecordsBuilder convertRecordBatch(byte magic, ByteBuffer buffer, RecordBatchAndRecords recordBatchAndRecords) {
+<span class="nc" id="L109">        RecordBatch batch = recordBatchAndRecords.batch;</span>
+<span class="nc" id="L110">        final TimestampType timestampType = batch.timestampType();</span>
+<span class="nc bnc" id="L111" title="All 2 branches missed.">        long logAppendTime = timestampType == TimestampType.LOG_APPEND_TIME ? batch.maxTimestamp() : RecordBatch.NO_TIMESTAMP;</span>
+
+<span class="nc" id="L113">        MemoryRecordsBuilder builder = MemoryRecords.builder(buffer, magic, batch.compressionType(),</span>
+<span class="nc" id="L114">                timestampType, recordBatchAndRecords.baseOffset, logAppendTime);</span>
+<span class="nc bnc" id="L115" title="All 2 branches missed.">        for (Record record : recordBatchAndRecords.records) {</span>
+            // Down-convert this record. Ignore headers when down-converting to V0 and V1 since they are not supported
+<span class="nc bnc" id="L117" title="All 2 branches missed.">            if (magic &gt; RecordBatch.MAGIC_VALUE_V1)</span>
+<span class="nc" id="L118">                builder.append(record);</span>
+            else
+<span class="nc" id="L120">                builder.appendWithOffset(record.offset(), record.timestamp(), record.key(), record.value());</span>
+<span class="nc" id="L121">        }</span>
+
+<span class="nc" id="L123">        builder.close();</span>
+<span class="nc" id="L124">        return builder;</span>
+    }
+
+
+    private static class RecordBatchAndRecords {
+        private final RecordBatch batch;
+        private final List&lt;Record&gt; records;
+        private final Long baseOffset;
+
+<span class="nc" id="L133">        private RecordBatchAndRecords(RecordBatch batch, List&lt;Record&gt; records, Long baseOffset) {</span>
+<span class="nc" id="L134">            this.batch = batch;</span>
+<span class="nc" id="L135">            this.records = records;</span>
+<span class="nc" id="L136">            this.baseOffset = baseOffset;</span>
+<span class="nc" id="L137">        }</span>
+    }
+
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

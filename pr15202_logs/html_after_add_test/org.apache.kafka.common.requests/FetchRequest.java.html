@@ -1,0 +1,355 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>FetchRequest.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common.requests</a> &gt; <span class="el_source">FetchRequest.java</span></div><h1>FetchRequest.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.common.requests;
+
+import org.apache.kafka.common.IsolationLevel;
+import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.message.FetchRequestData;
+import org.apache.kafka.common.message.FetchResponseData;
+import org.apache.kafka.common.protocol.ApiKeys;
+import org.apache.kafka.common.protocol.ByteBufferAccessor;
+import org.apache.kafka.common.protocol.Errors;
+import org.apache.kafka.common.record.RecordBatch;
+import org.apache.kafka.common.utils.Utils;
+
+import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.stream.Collectors;
+
+public class FetchRequest extends AbstractRequest {
+
+    public static final int CONSUMER_REPLICA_ID = -1;
+
+    // default values for older versions where a request level limit did not exist
+    public static final int DEFAULT_RESPONSE_MAX_BYTES = Integer.MAX_VALUE;
+    public static final long INVALID_LOG_START_OFFSET = -1L;
+
+    private final FetchRequestData data;
+
+    // These are immutable read-only structures derived from FetchRequestData
+    private final Map&lt;TopicPartition, PartitionData&gt; fetchData;
+    private final List&lt;TopicPartition&gt; toForget;
+    private final FetchMetadata metadata;
+
+    public static final class PartitionData {
+        public final long fetchOffset;
+        public final long logStartOffset;
+        public final int maxBytes;
+        public final Optional&lt;Integer&gt; currentLeaderEpoch;
+        public final Optional&lt;Integer&gt; lastFetchedEpoch;
+
+        public PartitionData(
+            long fetchOffset,
+            long logStartOffset,
+            int maxBytes,
+            Optional&lt;Integer&gt; currentLeaderEpoch
+        ) {
+<span class="nc" id="L67">            this(fetchOffset, logStartOffset, maxBytes, currentLeaderEpoch, Optional.empty());</span>
+<span class="nc" id="L68">        }</span>
+
+        public PartitionData(
+            long fetchOffset,
+            long logStartOffset,
+            int maxBytes,
+            Optional&lt;Integer&gt; currentLeaderEpoch,
+            Optional&lt;Integer&gt; lastFetchedEpoch
+<span class="fc" id="L76">        ) {</span>
+<span class="fc" id="L77">            this.fetchOffset = fetchOffset;</span>
+<span class="fc" id="L78">            this.logStartOffset = logStartOffset;</span>
+<span class="fc" id="L79">            this.maxBytes = maxBytes;</span>
+<span class="fc" id="L80">            this.currentLeaderEpoch = currentLeaderEpoch;</span>
+<span class="fc" id="L81">            this.lastFetchedEpoch = lastFetchedEpoch;</span>
+<span class="fc" id="L82">        }</span>
+
+        @Override
+        public boolean equals(Object o) {
+<span class="pc bpc" id="L86" title="1 of 2 branches missed.">            if (this == o) return true;</span>
+<span class="pc bpc" id="L87" title="2 of 4 branches missed.">            if (o == null || getClass() != o.getClass()) return false;</span>
+<span class="fc" id="L88">            PartitionData that = (PartitionData) o;</span>
+<span class="pc bpc" id="L89" title="2 of 6 branches missed.">            return fetchOffset == that.fetchOffset &amp;&amp;</span>
+                logStartOffset == that.logStartOffset &amp;&amp;
+                maxBytes == that.maxBytes &amp;&amp;
+<span class="pc bpc" id="L92" title="1 of 2 branches missed.">                Objects.equals(currentLeaderEpoch, that.currentLeaderEpoch) &amp;&amp;</span>
+<span class="pc bpc" id="L93" title="1 of 2 branches missed.">                Objects.equals(lastFetchedEpoch, that.lastFetchedEpoch);</span>
+        }
+
+        @Override
+        public int hashCode() {
+<span class="nc" id="L98">            return Objects.hash(fetchOffset, logStartOffset, maxBytes, currentLeaderEpoch, lastFetchedEpoch);</span>
+        }
+
+        @Override
+        public String toString() {
+<span class="nc" id="L103">            return &quot;PartitionData(&quot; +</span>
+                &quot;fetchOffset=&quot; + fetchOffset +
+                &quot;, logStartOffset=&quot; + logStartOffset +
+                &quot;, maxBytes=&quot; + maxBytes +
+                &quot;, currentLeaderEpoch=&quot; + currentLeaderEpoch +
+                &quot;, lastFetchedEpoch=&quot; + lastFetchedEpoch +
+                ')';
+        }
+    }
+
+    private Optional&lt;Integer&gt; optionalEpoch(int rawEpochValue) {
+<span class="fc bfc" id="L114" title="All 2 branches covered.">        if (rawEpochValue &lt; 0) {</span>
+<span class="fc" id="L115">            return Optional.empty();</span>
+        } else {
+<span class="fc" id="L117">            return Optional.of(rawEpochValue);</span>
+        }
+    }
+
+    private Map&lt;TopicPartition, PartitionData&gt; toPartitionDataMap(List&lt;FetchRequestData.FetchTopic&gt; fetchableTopics) {
+<span class="fc" id="L122">        Map&lt;TopicPartition, PartitionData&gt; result = new LinkedHashMap&lt;&gt;();</span>
+<span class="fc" id="L123">        fetchableTopics.forEach(fetchTopic -&gt; fetchTopic.partitions().forEach(fetchPartition -&gt; {</span>
+<span class="fc" id="L124">            result.put(new TopicPartition(fetchTopic.topic(), fetchPartition.partition()),</span>
+                new PartitionData(
+<span class="fc" id="L126">                    fetchPartition.fetchOffset(),</span>
+<span class="fc" id="L127">                    fetchPartition.logStartOffset(),</span>
+<span class="fc" id="L128">                    fetchPartition.partitionMaxBytes(),</span>
+<span class="fc" id="L129">                    optionalEpoch(fetchPartition.currentLeaderEpoch()),</span>
+<span class="fc" id="L130">                    optionalEpoch(fetchPartition.lastFetchedEpoch())</span>
+                ));
+<span class="fc" id="L132">        }));</span>
+<span class="fc" id="L133">        return Collections.unmodifiableMap(result);</span>
+    }
+
+    private List&lt;TopicPartition&gt; toForgottenTopicList(List&lt;FetchRequestData.ForgottenTopic&gt; forgottenTopics) {
+<span class="fc" id="L137">        List&lt;TopicPartition&gt; result = new ArrayList&lt;&gt;();</span>
+<span class="fc" id="L138">        forgottenTopics.forEach(forgottenTopic -&gt;</span>
+<span class="nc" id="L139">            forgottenTopic.partitions().forEach(partitionId -&gt;</span>
+<span class="nc" id="L140">                result.add(new TopicPartition(forgottenTopic.topic(), partitionId))</span>
+            )
+        );
+<span class="fc" id="L143">        return result;</span>
+    }
+
+    public static class Builder extends AbstractRequest.Builder&lt;FetchRequest&gt; {
+        private final int maxWait;
+        private final int minBytes;
+        private final int replicaId;
+        private final Map&lt;TopicPartition, PartitionData&gt; fetchData;
+<span class="fc" id="L151">        private IsolationLevel isolationLevel = IsolationLevel.READ_UNCOMMITTED;</span>
+<span class="fc" id="L152">        private int maxBytes = DEFAULT_RESPONSE_MAX_BYTES;</span>
+<span class="fc" id="L153">        private FetchMetadata metadata = FetchMetadata.LEGACY;</span>
+<span class="fc" id="L154">        private List&lt;TopicPartition&gt; toForget = Collections.emptyList();</span>
+<span class="fc" id="L155">        private String rackId = &quot;&quot;;</span>
+
+        public static Builder forConsumer(int maxWait, int minBytes, Map&lt;TopicPartition, PartitionData&gt; fetchData) {
+<span class="fc" id="L158">            return new Builder(ApiKeys.FETCH.oldestVersion(), ApiKeys.FETCH.latestVersion(),</span>
+                CONSUMER_REPLICA_ID, maxWait, minBytes, fetchData);
+        }
+
+        public static Builder forReplica(short allowedVersion, int replicaId, int maxWait, int minBytes,
+                                         Map&lt;TopicPartition, PartitionData&gt; fetchData) {
+<span class="nc" id="L164">            return new Builder(allowedVersion, allowedVersion, replicaId, maxWait, minBytes, fetchData);</span>
+        }
+
+        public Builder(short minVersion, short maxVersion, int replicaId, int maxWait, int minBytes,
+                        Map&lt;TopicPartition, PartitionData&gt; fetchData) {
+<span class="fc" id="L169">            super(ApiKeys.FETCH, minVersion, maxVersion);</span>
+<span class="fc" id="L170">            this.replicaId = replicaId;</span>
+<span class="fc" id="L171">            this.maxWait = maxWait;</span>
+<span class="fc" id="L172">            this.minBytes = minBytes;</span>
+<span class="fc" id="L173">            this.fetchData = fetchData;</span>
+<span class="fc" id="L174">        }</span>
+
+        public Builder isolationLevel(IsolationLevel isolationLevel) {
+<span class="fc" id="L177">            this.isolationLevel = isolationLevel;</span>
+<span class="fc" id="L178">            return this;</span>
+        }
+
+        public Builder metadata(FetchMetadata metadata) {
+<span class="fc" id="L182">            this.metadata = metadata;</span>
+<span class="fc" id="L183">            return this;</span>
+        }
+
+        public Builder rackId(String rackId) {
+<span class="fc" id="L187">            this.rackId = rackId;</span>
+<span class="fc" id="L188">            return this;</span>
+        }
+
+        public Map&lt;TopicPartition, PartitionData&gt; fetchData() {
+<span class="nc" id="L192">            return this.fetchData;</span>
+        }
+
+        public Builder setMaxBytes(int maxBytes) {
+<span class="fc" id="L196">            this.maxBytes = maxBytes;</span>
+<span class="fc" id="L197">            return this;</span>
+        }
+
+        public List&lt;TopicPartition&gt; toForget() {
+<span class="nc" id="L201">            return toForget;</span>
+        }
+
+        public Builder toForget(List&lt;TopicPartition&gt; toForget) {
+<span class="fc" id="L205">            this.toForget = toForget;</span>
+<span class="fc" id="L206">            return this;</span>
+        }
+
+        @Override
+        public FetchRequest build(short version) {
+<span class="fc bfc" id="L211" title="All 2 branches covered.">            if (version &lt; 3) {</span>
+<span class="fc" id="L212">                maxBytes = DEFAULT_RESPONSE_MAX_BYTES;</span>
+            }
+
+<span class="fc" id="L215">            FetchRequestData fetchRequestData = new FetchRequestData();</span>
+<span class="fc" id="L216">            fetchRequestData.setReplicaId(replicaId);</span>
+<span class="fc" id="L217">            fetchRequestData.setMaxWaitMs(maxWait);</span>
+<span class="fc" id="L218">            fetchRequestData.setMinBytes(minBytes);</span>
+<span class="fc" id="L219">            fetchRequestData.setMaxBytes(maxBytes);</span>
+<span class="fc" id="L220">            fetchRequestData.setIsolationLevel(isolationLevel.id());</span>
+<span class="fc" id="L221">            fetchRequestData.setForgottenTopicsData(new ArrayList&lt;&gt;());</span>
+<span class="fc" id="L222">            toForget.stream()</span>
+<span class="fc" id="L223">                .collect(Collectors.groupingBy(TopicPartition::topic, LinkedHashMap::new, Collectors.toList()))</span>
+<span class="fc" id="L224">                .forEach((topic, partitions) -&gt;</span>
+<span class="nc" id="L225">                    fetchRequestData.forgottenTopicsData().add(new FetchRequestData.ForgottenTopic()</span>
+<span class="nc" id="L226">                        .setTopic(topic)</span>
+<span class="nc" id="L227">                        .setPartitions(partitions.stream().map(TopicPartition::partition).collect(Collectors.toList())))</span>
+                );
+<span class="fc" id="L229">            fetchRequestData.setTopics(new ArrayList&lt;&gt;());</span>
+
+            // We collect the partitions in a single FetchTopic only if they appear sequentially in the fetchData
+<span class="fc" id="L232">            FetchRequestData.FetchTopic fetchTopic = null;</span>
+<span class="fc bfc" id="L233" title="All 2 branches covered.">            for (Map.Entry&lt;TopicPartition, PartitionData&gt; entry : fetchData.entrySet()) {</span>
+<span class="fc" id="L234">                TopicPartition topicPartition = entry.getKey();</span>
+<span class="fc" id="L235">                PartitionData partitionData = entry.getValue();</span>
+
+<span class="fc bfc" id="L237" title="All 4 branches covered.">                if (fetchTopic == null || !topicPartition.topic().equals(fetchTopic.topic())) {</span>
+<span class="fc" id="L238">                    fetchTopic = new FetchRequestData.FetchTopic()</span>
+<span class="fc" id="L239">                       .setTopic(topicPartition.topic())</span>
+<span class="fc" id="L240">                       .setPartitions(new ArrayList&lt;&gt;());</span>
+<span class="fc" id="L241">                    fetchRequestData.topics().add(fetchTopic);</span>
+                }
+
+<span class="fc" id="L244">                FetchRequestData.FetchPartition fetchPartition = new FetchRequestData.FetchPartition()</span>
+<span class="fc" id="L245">                    .setPartition(topicPartition.partition())</span>
+<span class="fc" id="L246">                    .setCurrentLeaderEpoch(partitionData.currentLeaderEpoch.orElse(RecordBatch.NO_PARTITION_LEADER_EPOCH))</span>
+<span class="fc" id="L247">                    .setLastFetchedEpoch(partitionData.lastFetchedEpoch.orElse(RecordBatch.NO_PARTITION_LEADER_EPOCH))</span>
+<span class="fc" id="L248">                    .setFetchOffset(partitionData.fetchOffset)</span>
+<span class="fc" id="L249">                    .setLogStartOffset(partitionData.logStartOffset)</span>
+<span class="fc" id="L250">                    .setPartitionMaxBytes(partitionData.maxBytes);</span>
+
+<span class="fc" id="L252">                fetchTopic.partitions().add(fetchPartition);</span>
+<span class="fc" id="L253">            }</span>
+
+<span class="pc bpc" id="L255" title="1 of 2 branches missed.">            if (metadata != null) {</span>
+<span class="fc" id="L256">                fetchRequestData.setSessionEpoch(metadata.epoch());</span>
+<span class="fc" id="L257">                fetchRequestData.setSessionId(metadata.sessionId());</span>
+            }
+<span class="fc" id="L259">            fetchRequestData.setRackId(rackId);</span>
+
+<span class="fc" id="L261">            return new FetchRequest(fetchRequestData, version);</span>
+        }
+
+        @Override
+        public String toString() {
+<span class="nc" id="L266">            StringBuilder bld = new StringBuilder();</span>
+<span class="nc" id="L267">            bld.append(&quot;(type=FetchRequest&quot;).</span>
+<span class="nc" id="L268">                    append(&quot;, replicaId=&quot;).append(replicaId).</span>
+<span class="nc" id="L269">                    append(&quot;, maxWait=&quot;).append(maxWait).</span>
+<span class="nc" id="L270">                    append(&quot;, minBytes=&quot;).append(minBytes).</span>
+<span class="nc" id="L271">                    append(&quot;, maxBytes=&quot;).append(maxBytes).</span>
+<span class="nc" id="L272">                    append(&quot;, fetchData=&quot;).append(fetchData).</span>
+<span class="nc" id="L273">                    append(&quot;, isolationLevel=&quot;).append(isolationLevel).</span>
+<span class="nc" id="L274">                    append(&quot;, toForget=&quot;).append(Utils.join(toForget, &quot;, &quot;)).</span>
+<span class="nc" id="L275">                    append(&quot;, metadata=&quot;).append(metadata).</span>
+<span class="nc" id="L276">                    append(&quot;, rackId=&quot;).append(rackId).</span>
+<span class="nc" id="L277">                    append(&quot;)&quot;);</span>
+<span class="nc" id="L278">            return bld.toString();</span>
+        }
+    }
+
+    public FetchRequest(FetchRequestData fetchRequestData, short version) {
+<span class="fc" id="L283">        super(ApiKeys.FETCH, version);</span>
+<span class="fc" id="L284">        this.data = fetchRequestData;</span>
+<span class="fc" id="L285">        this.fetchData = toPartitionDataMap(fetchRequestData.topics());</span>
+<span class="fc" id="L286">        this.toForget = toForgottenTopicList(fetchRequestData.forgottenTopicsData());</span>
+<span class="fc" id="L287">        this.metadata = new FetchMetadata(fetchRequestData.sessionId(), fetchRequestData.sessionEpoch());</span>
+<span class="fc" id="L288">    }</span>
+
+    @Override
+    public AbstractResponse getErrorResponse(int throttleTimeMs, Throwable e) {
+        // The error is indicated in two ways: by setting the same error code in all partitions, and by
+        // setting the top-level error code.  The form where we set the same error code in all partitions
+        // is needed in order to maintain backwards compatibility with older versions of the protocol
+        // in which there was no top-level error code. Note that for incremental fetch responses, there
+        // may not be any partitions at all in the response.  For this reason, the top-level error code
+        // is essential for them.
+<span class="nc" id="L298">        Errors error = Errors.forException(e);</span>
+<span class="nc" id="L299">        LinkedHashMap&lt;TopicPartition, FetchResponseData.PartitionData&gt; responseData = new LinkedHashMap&lt;&gt;();</span>
+<span class="nc bnc" id="L300" title="All 2 branches missed.">        for (Map.Entry&lt;TopicPartition, PartitionData&gt; entry : fetchData.entrySet()) {</span>
+<span class="nc" id="L301">            responseData.put(entry.getKey(), FetchResponse.partitionResponse(entry.getKey().partition(), error));</span>
+<span class="nc" id="L302">        }</span>
+<span class="nc" id="L303">        return FetchResponse.of(error, throttleTimeMs, data.sessionId(), responseData);</span>
+    }
+
+    public int replicaId() {
+<span class="nc" id="L307">        return data.replicaId();</span>
+    }
+
+    public int maxWait() {
+<span class="nc" id="L311">        return data.maxWaitMs();</span>
+    }
+
+    public int minBytes() {
+<span class="nc" id="L315">        return data.minBytes();</span>
+    }
+
+    public int maxBytes() {
+<span class="nc" id="L319">        return data.maxBytes();</span>
+    }
+
+    public Map&lt;TopicPartition, PartitionData&gt; fetchData() {
+<span class="fc" id="L323">        return fetchData;</span>
+    }
+
+    public List&lt;TopicPartition&gt; toForget() {
+<span class="nc" id="L327">        return toForget;</span>
+    }
+
+    public boolean isFromFollower() {
+<span class="nc bnc" id="L331" title="All 2 branches missed.">        return replicaId() &gt;= 0;</span>
+    }
+
+    public IsolationLevel isolationLevel() {
+<span class="fc" id="L335">        return IsolationLevel.forId(data.isolationLevel());</span>
+    }
+
+    public FetchMetadata metadata() {
+<span class="fc" id="L339">        return metadata;</span>
+    }
+
+    public String rackId() {
+<span class="nc" id="L343">        return data.rackId();</span>
+    }
+
+    public static FetchRequest parse(ByteBuffer buffer, short version) {
+<span class="nc" id="L347">        return new FetchRequest(new FetchRequestData(new ByteBufferAccessor(buffer), version), version);</span>
+    }
+
+    @Override
+    public FetchRequestData data() {
+<span class="fc" id="L352">        return data;</span>
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

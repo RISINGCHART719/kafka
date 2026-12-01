@@ -1,0 +1,89 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>ListGroupsRequest.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common.requests</a> &gt; <span class="el_source">ListGroupsRequest.java</span></div><h1>ListGroupsRequest.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.common.requests;
+
+import org.apache.kafka.common.errors.UnsupportedVersionException;
+import org.apache.kafka.common.message.ListGroupsRequestData;
+import org.apache.kafka.common.message.ListGroupsResponseData;
+import org.apache.kafka.common.protocol.ApiKeys;
+import org.apache.kafka.common.protocol.ByteBufferAccessor;
+import org.apache.kafka.common.protocol.Errors;
+
+import java.nio.ByteBuffer;
+import java.util.Collections;
+
+/**
+ * Possible error codes:
+ *
+ * COORDINATOR_LOAD_IN_PROGRESS (14)
+ * COORDINATOR_NOT_AVAILABLE (15)
+ * AUTHORIZATION_FAILED (29)
+ */
+public class ListGroupsRequest extends AbstractRequest {
+
+    public static class Builder extends AbstractRequest.Builder&lt;ListGroupsRequest&gt; {
+
+        private final ListGroupsRequestData data;
+
+        public Builder(ListGroupsRequestData data) {
+<span class="nc" id="L43">            super(ApiKeys.LIST_GROUPS);</span>
+<span class="nc" id="L44">            this.data = data;</span>
+<span class="nc" id="L45">        }</span>
+
+        @Override
+        public ListGroupsRequest build(short version) {
+<span class="nc bnc" id="L49" title="All 4 branches missed.">            if (!data.statesFilter().isEmpty() &amp;&amp; version &lt; 4) {</span>
+<span class="nc" id="L50">                throw new UnsupportedVersionException(&quot;The broker only supports ListGroups &quot; +</span>
+                        &quot;v&quot; + version + &quot;, but we need v4 or newer to request groups by states.&quot;);
+            }
+<span class="nc" id="L53">            return new ListGroupsRequest(data, version);</span>
+        }
+
+        @Override
+        public String toString() {
+<span class="nc" id="L58">            return data.toString();</span>
+        }
+    }
+
+    private final ListGroupsRequestData data;
+
+    public ListGroupsRequest(ListGroupsRequestData data, short version) {
+<span class="nc" id="L65">        super(ApiKeys.LIST_GROUPS, version);</span>
+<span class="nc" id="L66">        this.data = data;</span>
+<span class="nc" id="L67">    }</span>
+
+    @Override
+    public ListGroupsResponse getErrorResponse(int throttleTimeMs, Throwable e) {
+<span class="nc" id="L71">        ListGroupsResponseData listGroupsResponseData = new ListGroupsResponseData().</span>
+<span class="nc" id="L72">            setGroups(Collections.emptyList()).</span>
+<span class="nc" id="L73">            setErrorCode(Errors.forException(e).code());</span>
+<span class="nc bnc" id="L74" title="All 2 branches missed.">        if (version() &gt;= 1) {</span>
+<span class="nc" id="L75">            listGroupsResponseData.setThrottleTimeMs(throttleTimeMs);</span>
+        }
+<span class="nc" id="L77">        return new ListGroupsResponse(listGroupsResponseData);</span>
+    }
+
+    public static ListGroupsRequest parse(ByteBuffer buffer, short version) {
+<span class="nc" id="L81">        return new ListGroupsRequest(new ListGroupsRequestData(new ByteBufferAccessor(buffer), version), version);</span>
+    }
+
+    @Override
+    public ListGroupsRequestData data() {
+<span class="nc" id="L86">        return data;</span>
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

@@ -1,0 +1,207 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>LiCombinedControlTransformer.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common.utils</a> &gt; <span class="el_source">LiCombinedControlTransformer.java</span></div><h1>LiCombinedControlTransformer.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.kafka.common.utils;
+
+import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
+
+import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.message.LeaderAndIsrRequestData;
+import org.apache.kafka.common.message.LeaderAndIsrResponseData;
+import org.apache.kafka.common.message.LiCombinedControlRequestData;
+import org.apache.kafka.common.message.LiCombinedControlResponseData;
+import org.apache.kafka.common.message.StopReplicaRequestData;
+import org.apache.kafka.common.message.StopReplicaResponseData;
+import org.apache.kafka.common.message.UpdateMetadataRequestData;
+
+
+
+<span class="nc" id="L35">public class LiCombinedControlTransformer {</span>
+    /**
+     * the LeaderAndIsrPartitionState in the LiCombinedControlRequest has one more field
+     * than the LeaderAndIsrPartitionState in the LeaderAndIsr request, i.e. an extra broker epoch field.
+     * Since one LiCombinedControlRequest may contain LeaderAndIsr partition states scattered across
+     * multiple different broker epochs, we need to add the broker field to the partition level.
+     *
+     * @param partitionState the original partition state
+     * @param brokerEpoch    the broker epoch in the original LeaderAndIsr request
+     * @return the transformed partition state in the LiCombinedControlRequest
+     */
+    public static LiCombinedControlRequestData.LeaderAndIsrPartitionState transformLeaderAndIsrPartition(
+            LeaderAndIsrRequestData.LeaderAndIsrPartitionState partitionState, long brokerEpoch) {
+<span class="nc" id="L48">        return new LiCombinedControlRequestData.LeaderAndIsrPartitionState().setBrokerEpoch(brokerEpoch)</span>
+<span class="nc" id="L49">                .setTopicName(partitionState.topicName())</span>
+<span class="nc" id="L50">                .setPartitionIndex(partitionState.partitionIndex())</span>
+<span class="nc" id="L51">                .setControllerEpoch(partitionState.controllerEpoch())</span>
+<span class="nc" id="L52">                .setLeader(partitionState.leader())</span>
+<span class="nc" id="L53">                .setLeaderEpoch(partitionState.leaderEpoch())</span>
+<span class="nc" id="L54">                .setIsr(partitionState.isr())</span>
+<span class="nc" id="L55">                .setZkVersion(partitionState.zkVersion())</span>
+<span class="nc" id="L56">                .setReplicas(partitionState.replicas())</span>
+<span class="nc" id="L57">                .setAddingReplicas(partitionState.addingReplicas())</span>
+<span class="nc" id="L58">                .setRemovingReplicas(partitionState.removingReplicas())</span>
+<span class="nc" id="L59">                .setIsNew(partitionState.isNew());</span>
+    }
+
+    public static LeaderAndIsrRequestData.LeaderAndIsrPartitionState restoreLeaderAndIsrPartition(
+            LiCombinedControlRequestData.LeaderAndIsrPartitionState partitionState) {
+<span class="nc" id="L64">        return new LeaderAndIsrRequestData.LeaderAndIsrPartitionState().setTopicName(partitionState.topicName())</span>
+<span class="nc" id="L65">                .setPartitionIndex(partitionState.partitionIndex())</span>
+<span class="nc" id="L66">                .setControllerEpoch(partitionState.controllerEpoch())</span>
+<span class="nc" id="L67">                .setLeader(partitionState.leader())</span>
+<span class="nc" id="L68">                .setLeaderEpoch(partitionState.leaderEpoch())</span>
+<span class="nc" id="L69">                .setIsr(partitionState.isr())</span>
+<span class="nc" id="L70">                .setZkVersion(partitionState.zkVersion())</span>
+<span class="nc" id="L71">                .setReplicas(partitionState.replicas())</span>
+<span class="nc" id="L72">                .setAddingReplicas(partitionState.addingReplicas())</span>
+<span class="nc" id="L73">                .setRemovingReplicas(partitionState.removingReplicas())</span>
+<span class="nc" id="L74">                .setIsNew(partitionState.isNew());</span>
+    }
+
+    public static LiCombinedControlRequestData.UpdateMetadataPartitionState transformUpdateMetadataPartition(
+            UpdateMetadataRequestData.UpdateMetadataPartitionState partitionState) {
+<span class="nc" id="L79">        return new LiCombinedControlRequestData.UpdateMetadataPartitionState().setTopicName(partitionState.topicName())</span>
+<span class="nc" id="L80">                .setPartitionIndex(partitionState.partitionIndex())</span>
+<span class="nc" id="L81">                .setControllerEpoch(partitionState.controllerEpoch())</span>
+<span class="nc" id="L82">                .setLeader(partitionState.leader())</span>
+<span class="nc" id="L83">                .setLeaderEpoch(partitionState.leaderEpoch())</span>
+<span class="nc" id="L84">                .setIsr(partitionState.isr())</span>
+<span class="nc" id="L85">                .setZkVersion(partitionState.zkVersion())</span>
+<span class="nc" id="L86">                .setReplicas(partitionState.replicas())</span>
+<span class="nc" id="L87">                .setOfflineReplicas(partitionState.offlineReplicas());</span>
+    }
+
+    public static UpdateMetadataRequestData.UpdateMetadataPartitionState restoreUpdateMetadataPartition(
+            LiCombinedControlRequestData.UpdateMetadataPartitionState partitionState) {
+<span class="nc" id="L92">        return new UpdateMetadataRequestData.UpdateMetadataPartitionState().setTopicName(partitionState.topicName())</span>
+<span class="nc" id="L93">                .setPartitionIndex(partitionState.partitionIndex())</span>
+<span class="nc" id="L94">                .setControllerEpoch(partitionState.controllerEpoch())</span>
+<span class="nc" id="L95">                .setLeader(partitionState.leader())</span>
+<span class="nc" id="L96">                .setLeaderEpoch(partitionState.leaderEpoch())</span>
+<span class="nc" id="L97">                .setIsr(partitionState.isr())</span>
+<span class="nc" id="L98">                .setZkVersion(partitionState.zkVersion())</span>
+<span class="nc" id="L99">                .setReplicas(partitionState.replicas())</span>
+<span class="nc" id="L100">                .setOfflineReplicas(partitionState.offlineReplicas());</span>
+    }
+
+    public static LiCombinedControlRequestData.UpdateMetadataBroker transformUpdateMetadataBroker(UpdateMetadataRequestData.UpdateMetadataBroker broker) {
+<span class="nc" id="L104">        List&lt;LiCombinedControlRequestData.UpdateMetadataEndpoint&gt; endpoints = broker.endpoints()</span>
+<span class="nc" id="L105">                .stream().map(endpoint -&gt;</span>
+<span class="nc" id="L106">                        new LiCombinedControlRequestData.UpdateMetadataEndpoint().setHost(endpoint.host())</span>
+<span class="nc" id="L107">                                .setPort(endpoint.port())</span>
+<span class="nc" id="L108">                                .setListener(endpoint.listener())</span>
+<span class="nc" id="L109">                                .setSecurityProtocol(endpoint.securityProtocol())).collect(Collectors.toList());</span>
+
+<span class="nc" id="L111">        return new LiCombinedControlRequestData.UpdateMetadataBroker().setId(broker.id())</span>
+<span class="nc" id="L112">                .setEndpoints(endpoints)</span>
+<span class="nc" id="L113">                .setRack(broker.rack());</span>
+    }
+
+    public static UpdateMetadataRequestData.UpdateMetadataBroker restoreUpdateMetadataBroker(
+            LiCombinedControlRequestData.UpdateMetadataBroker broker) {
+<span class="nc" id="L118">        List&lt;UpdateMetadataRequestData.UpdateMetadataEndpoint&gt; endpoints = broker.endpoints()</span>
+<span class="nc" id="L119">                .stream().map(endpoint -&gt;</span>
+<span class="nc" id="L120">                        new UpdateMetadataRequestData.UpdateMetadataEndpoint().setHost(endpoint.host())</span>
+<span class="nc" id="L121">                                .setPort(endpoint.port())</span>
+<span class="nc" id="L122">                                .setListener(endpoint.listener())</span>
+<span class="nc" id="L123">                                .setSecurityProtocol(endpoint.securityProtocol())).collect(Collectors.toList());</span>
+
+<span class="nc" id="L125">        return new UpdateMetadataRequestData.UpdateMetadataBroker().setId(broker.id())</span>
+<span class="nc" id="L126">                .setEndpoints(endpoints)</span>
+<span class="nc" id="L127">                .setRack(broker.rack());</span>
+    }
+
+    public static List&lt;LiCombinedControlResponseData.LeaderAndIsrPartitionError&gt; transformLeaderAndIsrPartitionErrors(
+            List&lt;LeaderAndIsrResponseData.LeaderAndIsrPartitionError&gt; errors) {
+<span class="nc" id="L132">        return errors.stream().map(error -&gt;</span>
+<span class="nc" id="L133">                new LiCombinedControlResponseData.LeaderAndIsrPartitionError().setTopicName(error.topicName())</span>
+<span class="nc" id="L134">                        .setPartitionIndex(error.partitionIndex())</span>
+<span class="nc" id="L135">                        .setErrorCode(error.errorCode())).collect(Collectors.toList());</span>
+    }
+
+    public static LiCombinedControlResponseData.LeaderAndIsrTopicErrorCollection transformLeaderAndIsrTopicErrors(LeaderAndIsrResponseData.LeaderAndIsrTopicErrorCollection sourceTopicErrors) {
+<span class="nc" id="L139">        LiCombinedControlResponseData.LeaderAndIsrTopicErrorCollection transformedTopicErrors = new LiCombinedControlResponseData.LeaderAndIsrTopicErrorCollection();</span>
+
+<span class="nc" id="L141">        List&lt;LiCombinedControlResponseData.LeaderAndIsrTopicError&gt; topicErrorList = sourceTopicErrors.stream().map(topicError -&gt; {</span>
+<span class="nc" id="L142">            List&lt;LiCombinedControlResponseData.LeaderAndIsrPartitionError&gt; partitionErrors = topicError.partitionErrors().stream().map(partitionError -&gt;</span>
+<span class="nc" id="L143">                    new LiCombinedControlResponseData.LeaderAndIsrPartitionError().setTopicName(partitionError.topicName())</span>
+<span class="nc" id="L144">                            .setPartitionIndex(partitionError.partitionIndex())</span>
+<span class="nc" id="L145">                            .setErrorCode(partitionError.errorCode())).collect(Collectors.toList());</span>
+
+<span class="nc" id="L147">            return new LiCombinedControlResponseData.LeaderAndIsrTopicError().setTopicId(topicError.topicId())</span>
+<span class="nc" id="L148">                    .setPartitionErrors(partitionErrors);</span>
+<span class="nc" id="L149">        }).collect(Collectors.toList());</span>
+<span class="nc" id="L150">        transformedTopicErrors.addAll(topicErrorList);</span>
+<span class="nc" id="L151">        return transformedTopicErrors;</span>
+    }
+
+    public static List&lt;LeaderAndIsrResponseData.LeaderAndIsrPartitionError&gt; restoreLeaderAndIsrPartitionErrors(
+            List&lt;LiCombinedControlResponseData.LeaderAndIsrPartitionError&gt; errors) {
+<span class="nc" id="L156">        return errors.stream().map(error -&gt;</span>
+<span class="nc" id="L157">                new LeaderAndIsrResponseData.LeaderAndIsrPartitionError().setTopicName(error.topicName())</span>
+<span class="nc" id="L158">                        .setPartitionIndex(error.partitionIndex())</span>
+<span class="nc" id="L159">                        .setErrorCode(error.errorCode())).collect(Collectors.toList());</span>
+    }
+
+    public static LeaderAndIsrResponseData.LeaderAndIsrTopicErrorCollection restoreLeaderAndIsrTopicErrors(
+            LiCombinedControlResponseData.LeaderAndIsrTopicErrorCollection errors) {
+<span class="nc" id="L164">        LeaderAndIsrResponseData.LeaderAndIsrTopicErrorCollection topicErrors = new LeaderAndIsrResponseData.LeaderAndIsrTopicErrorCollection();</span>
+<span class="nc bnc" id="L165" title="All 2 branches missed.">        for (LiCombinedControlResponseData.LeaderAndIsrTopicError error : errors) {</span>
+<span class="nc" id="L166">            topicErrors.add(new LeaderAndIsrResponseData.LeaderAndIsrTopicError().setTopicId(error.topicId())</span>
+<span class="nc" id="L167">                    .setPartitionErrors(restoreLeaderAndIsrPartitionErrors(error.partitionErrors())));</span>
+<span class="nc" id="L168">        }</span>
+<span class="nc" id="L169">        return topicErrors;</span>
+    }
+
+    public static List&lt;LiCombinedControlResponseData.StopReplicaPartitionError&gt; transformStopReplicaPartitionErrors(
+        Map&lt;TopicPartition, StopReplicaRequestData.StopReplicaPartitionState&gt; partitionStates,
+        List&lt;StopReplicaResponseData.StopReplicaPartitionError&gt; errors, int liCombinedControlRequestVersion) {
+<span class="nc" id="L175">        return errors.stream().map(error -&gt; {</span>
+<span class="nc" id="L176">            LiCombinedControlResponseData.StopReplicaPartitionError stopReplicaPartitionError =</span>
+<span class="nc" id="L177">                new LiCombinedControlResponseData.StopReplicaPartitionError().setTopicName(error.topicName())</span>
+<span class="nc" id="L178">                    .setPartitionIndex(error.partitionIndex())</span>
+<span class="nc" id="L179">                    .setErrorCode(error.errorCode());</span>
+<span class="nc bnc" id="L180" title="All 2 branches missed.">            if (liCombinedControlRequestVersion &gt;= 1) {</span>
+<span class="nc" id="L181">                StopReplicaRequestData.StopReplicaPartitionState partitionState =</span>
+<span class="nc" id="L182">                    partitionStates.get(new TopicPartition(error.topicName(), error.partitionIndex()));</span>
+<span class="nc" id="L183">                boolean deletePartition = false;</span>
+<span class="nc bnc" id="L184" title="All 2 branches missed.">                if (partitionState != null) {</span>
+                    // Considering the partitions in the StopReplica response should always match that in
+                    // the StopReplica request, we expect the partition to be always present in the
+                    // partitionStates map and the partitionState variable to be always non-null.
+                    // The check against null is to guard against unexpected mis-behaviors.
+<span class="nc" id="L189">                    deletePartition = partitionState.deletePartition();</span>
+                }
+
+<span class="nc" id="L192">                stopReplicaPartitionError.setDeletePartition(deletePartition);</span>
+            }
+<span class="nc" id="L194">            return stopReplicaPartitionError;</span>
+<span class="nc" id="L195">        }).collect(Collectors.toList());</span>
+    }
+
+    public static List&lt;StopReplicaResponseData.StopReplicaPartitionError&gt; restoreStopReplicaPartitionErrors(
+            List&lt;LiCombinedControlResponseData.StopReplicaPartitionError&gt; errors) {
+<span class="nc" id="L200">        return errors.stream().map(error -&gt;</span>
+<span class="nc" id="L201">                new StopReplicaResponseData.StopReplicaPartitionError().setTopicName(error.topicName())</span>
+<span class="nc" id="L202">                        .setPartitionIndex(error.partitionIndex())</span>
+<span class="nc" id="L203">                        .setDeletePartition(error.deletePartition())</span>
+<span class="nc" id="L204">                        .setErrorCode(error.errorCode())).collect(Collectors.toList());</span>
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

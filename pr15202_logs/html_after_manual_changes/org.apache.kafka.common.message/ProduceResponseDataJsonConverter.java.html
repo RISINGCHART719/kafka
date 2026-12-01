@@ -1,0 +1,277 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>ProduceResponseDataJsonConverter.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common.message</a> &gt; <span class="el_source">ProduceResponseDataJsonConverter.java</span></div><h1>ProduceResponseDataJsonConverter.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+// THIS CODE IS AUTOMATICALLY GENERATED.  DO NOT EDIT.
+
+package org.apache.kafka.common.message;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.IntNode;
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+import com.fasterxml.jackson.databind.node.LongNode;
+import com.fasterxml.jackson.databind.node.NullNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.fasterxml.jackson.databind.node.ShortNode;
+import com.fasterxml.jackson.databind.node.TextNode;
+import java.util.ArrayList;
+import org.apache.kafka.common.errors.UnsupportedVersionException;
+import org.apache.kafka.common.protocol.MessageUtil;
+
+import static org.apache.kafka.common.message.ProduceResponseData.*;
+
+<span class="nc" id="L37">public class ProduceResponseDataJsonConverter {</span>
+    public static ProduceResponseData read(JsonNode _node, short _version) {
+<span class="nc" id="L39">        ProduceResponseData _object = new ProduceResponseData();</span>
+<span class="nc" id="L40">        JsonNode _responsesNode = _node.get(&quot;responses&quot;);</span>
+<span class="nc bnc" id="L41" title="All 2 branches missed.">        if (_responsesNode == null) {</span>
+<span class="nc" id="L42">            throw new RuntimeException(&quot;ProduceResponseData: unable to locate field 'responses', which is mandatory in version &quot; + _version);</span>
+        } else {
+<span class="nc bnc" id="L44" title="All 2 branches missed.">            if (!_responsesNode.isArray()) {</span>
+<span class="nc" id="L45">                throw new RuntimeException(&quot;ProduceResponseData expected a JSON array, but got &quot; + _node.getNodeType());</span>
+            }
+<span class="nc" id="L47">            TopicProduceResponseCollection _collection = new TopicProduceResponseCollection(_responsesNode.size());</span>
+<span class="nc" id="L48">            _object.responses = _collection;</span>
+<span class="nc bnc" id="L49" title="All 2 branches missed.">            for (JsonNode _element : _responsesNode) {</span>
+<span class="nc" id="L50">                _collection.add(TopicProduceResponseJsonConverter.read(_element, _version));</span>
+<span class="nc" id="L51">            }</span>
+        }
+<span class="nc" id="L53">        JsonNode _throttleTimeMsNode = _node.get(&quot;throttleTimeMs&quot;);</span>
+<span class="nc bnc" id="L54" title="All 2 branches missed.">        if (_throttleTimeMsNode == null) {</span>
+<span class="nc bnc" id="L55" title="All 2 branches missed.">            if (_version &gt;= 1) {</span>
+<span class="nc" id="L56">                throw new RuntimeException(&quot;ProduceResponseData: unable to locate field 'throttleTimeMs', which is mandatory in version &quot; + _version);</span>
+            } else {
+<span class="nc" id="L58">                _object.throttleTimeMs = 0;</span>
+            }
+        } else {
+<span class="nc" id="L61">            _object.throttleTimeMs = MessageUtil.jsonNodeToInt(_throttleTimeMsNode, &quot;ProduceResponseData&quot;);</span>
+        }
+<span class="nc" id="L63">        return _object;</span>
+    }
+    public static JsonNode write(ProduceResponseData _object, short _version, boolean _serializeRecords) {
+<span class="nc" id="L66">        ObjectNode _node = new ObjectNode(JsonNodeFactory.instance);</span>
+<span class="nc" id="L67">        ArrayNode _responsesArray = new ArrayNode(JsonNodeFactory.instance);</span>
+<span class="nc bnc" id="L68" title="All 2 branches missed.">        for (TopicProduceResponse _element : _object.responses) {</span>
+<span class="nc" id="L69">            _responsesArray.add(TopicProduceResponseJsonConverter.write(_element, _version, _serializeRecords));</span>
+<span class="nc" id="L70">        }</span>
+<span class="nc" id="L71">        _node.set(&quot;responses&quot;, _responsesArray);</span>
+<span class="nc bnc" id="L72" title="All 2 branches missed.">        if (_version &gt;= 1) {</span>
+<span class="nc" id="L73">            _node.set(&quot;throttleTimeMs&quot;, new IntNode(_object.throttleTimeMs));</span>
+        }
+<span class="nc" id="L75">        return _node;</span>
+    }
+    public static JsonNode write(ProduceResponseData _object, short _version) {
+<span class="nc" id="L78">        return write(_object, _version, true);</span>
+    }
+    
+<span class="nc" id="L81">    public static class BatchIndexAndErrorMessageJsonConverter {</span>
+        public static BatchIndexAndErrorMessage read(JsonNode _node, short _version) {
+<span class="nc" id="L83">            BatchIndexAndErrorMessage _object = new BatchIndexAndErrorMessage();</span>
+<span class="nc bnc" id="L84" title="All 2 branches missed.">            if (_version &lt; 8) {</span>
+<span class="nc" id="L85">                throw new UnsupportedVersionException(&quot;Can't read version &quot; + _version + &quot; of BatchIndexAndErrorMessage&quot;);</span>
+            }
+<span class="nc" id="L87">            JsonNode _batchIndexNode = _node.get(&quot;batchIndex&quot;);</span>
+<span class="nc bnc" id="L88" title="All 2 branches missed.">            if (_batchIndexNode == null) {</span>
+<span class="nc" id="L89">                throw new RuntimeException(&quot;BatchIndexAndErrorMessage: unable to locate field 'batchIndex', which is mandatory in version &quot; + _version);</span>
+            } else {
+<span class="nc" id="L91">                _object.batchIndex = MessageUtil.jsonNodeToInt(_batchIndexNode, &quot;BatchIndexAndErrorMessage&quot;);</span>
+            }
+<span class="nc" id="L93">            JsonNode _batchIndexErrorMessageNode = _node.get(&quot;batchIndexErrorMessage&quot;);</span>
+<span class="nc bnc" id="L94" title="All 2 branches missed.">            if (_batchIndexErrorMessageNode == null) {</span>
+<span class="nc" id="L95">                throw new RuntimeException(&quot;BatchIndexAndErrorMessage: unable to locate field 'batchIndexErrorMessage', which is mandatory in version &quot; + _version);</span>
+            } else {
+<span class="nc bnc" id="L97" title="All 2 branches missed.">                if (_batchIndexErrorMessageNode.isNull()) {</span>
+<span class="nc" id="L98">                    _object.batchIndexErrorMessage = null;</span>
+                } else {
+<span class="nc bnc" id="L100" title="All 2 branches missed.">                    if (!_batchIndexErrorMessageNode.isTextual()) {</span>
+<span class="nc" id="L101">                        throw new RuntimeException(&quot;BatchIndexAndErrorMessage expected a string type, but got &quot; + _node.getNodeType());</span>
+                    }
+<span class="nc" id="L103">                    _object.batchIndexErrorMessage = _batchIndexErrorMessageNode.asText();</span>
+                }
+            }
+<span class="nc" id="L106">            return _object;</span>
+        }
+        public static JsonNode write(BatchIndexAndErrorMessage _object, short _version, boolean _serializeRecords) {
+<span class="nc bnc" id="L109" title="All 2 branches missed.">            if (_version &lt; 8) {</span>
+<span class="nc" id="L110">                throw new UnsupportedVersionException(&quot;Can't write version &quot; + _version + &quot; of BatchIndexAndErrorMessage&quot;);</span>
+            }
+<span class="nc" id="L112">            ObjectNode _node = new ObjectNode(JsonNodeFactory.instance);</span>
+<span class="nc" id="L113">            _node.set(&quot;batchIndex&quot;, new IntNode(_object.batchIndex));</span>
+<span class="nc bnc" id="L114" title="All 2 branches missed.">            if (_object.batchIndexErrorMessage == null) {</span>
+<span class="nc" id="L115">                _node.set(&quot;batchIndexErrorMessage&quot;, NullNode.instance);</span>
+            } else {
+<span class="nc" id="L117">                _node.set(&quot;batchIndexErrorMessage&quot;, new TextNode(_object.batchIndexErrorMessage));</span>
+            }
+<span class="nc" id="L119">            return _node;</span>
+        }
+        public static JsonNode write(BatchIndexAndErrorMessage _object, short _version) {
+<span class="nc" id="L122">            return write(_object, _version, true);</span>
+        }
+    }
+    
+<span class="nc" id="L126">    public static class PartitionProduceResponseJsonConverter {</span>
+        public static PartitionProduceResponse read(JsonNode _node, short _version) {
+<span class="nc" id="L128">            PartitionProduceResponse _object = new PartitionProduceResponse();</span>
+<span class="nc" id="L129">            JsonNode _indexNode = _node.get(&quot;index&quot;);</span>
+<span class="nc bnc" id="L130" title="All 2 branches missed.">            if (_indexNode == null) {</span>
+<span class="nc" id="L131">                throw new RuntimeException(&quot;PartitionProduceResponse: unable to locate field 'index', which is mandatory in version &quot; + _version);</span>
+            } else {
+<span class="nc" id="L133">                _object.index = MessageUtil.jsonNodeToInt(_indexNode, &quot;PartitionProduceResponse&quot;);</span>
+            }
+<span class="nc" id="L135">            JsonNode _errorCodeNode = _node.get(&quot;errorCode&quot;);</span>
+<span class="nc bnc" id="L136" title="All 2 branches missed.">            if (_errorCodeNode == null) {</span>
+<span class="nc" id="L137">                throw new RuntimeException(&quot;PartitionProduceResponse: unable to locate field 'errorCode', which is mandatory in version &quot; + _version);</span>
+            } else {
+<span class="nc" id="L139">                _object.errorCode = MessageUtil.jsonNodeToShort(_errorCodeNode, &quot;PartitionProduceResponse&quot;);</span>
+            }
+<span class="nc" id="L141">            JsonNode _baseOffsetNode = _node.get(&quot;baseOffset&quot;);</span>
+<span class="nc bnc" id="L142" title="All 2 branches missed.">            if (_baseOffsetNode == null) {</span>
+<span class="nc" id="L143">                throw new RuntimeException(&quot;PartitionProduceResponse: unable to locate field 'baseOffset', which is mandatory in version &quot; + _version);</span>
+            } else {
+<span class="nc" id="L145">                _object.baseOffset = MessageUtil.jsonNodeToLong(_baseOffsetNode, &quot;PartitionProduceResponse&quot;);</span>
+            }
+<span class="nc" id="L147">            JsonNode _logAppendTimeMsNode = _node.get(&quot;logAppendTimeMs&quot;);</span>
+<span class="nc bnc" id="L148" title="All 2 branches missed.">            if (_logAppendTimeMsNode == null) {</span>
+<span class="nc bnc" id="L149" title="All 2 branches missed.">                if (_version &gt;= 2) {</span>
+<span class="nc" id="L150">                    throw new RuntimeException(&quot;PartitionProduceResponse: unable to locate field 'logAppendTimeMs', which is mandatory in version &quot; + _version);</span>
+                } else {
+<span class="nc" id="L152">                    _object.logAppendTimeMs = -1L;</span>
+                }
+            } else {
+<span class="nc" id="L155">                _object.logAppendTimeMs = MessageUtil.jsonNodeToLong(_logAppendTimeMsNode, &quot;PartitionProduceResponse&quot;);</span>
+            }
+<span class="nc" id="L157">            JsonNode _logStartOffsetNode = _node.get(&quot;logStartOffset&quot;);</span>
+<span class="nc bnc" id="L158" title="All 2 branches missed.">            if (_logStartOffsetNode == null) {</span>
+<span class="nc bnc" id="L159" title="All 2 branches missed.">                if (_version &gt;= 5) {</span>
+<span class="nc" id="L160">                    throw new RuntimeException(&quot;PartitionProduceResponse: unable to locate field 'logStartOffset', which is mandatory in version &quot; + _version);</span>
+                } else {
+<span class="nc" id="L162">                    _object.logStartOffset = -1L;</span>
+                }
+            } else {
+<span class="nc" id="L165">                _object.logStartOffset = MessageUtil.jsonNodeToLong(_logStartOffsetNode, &quot;PartitionProduceResponse&quot;);</span>
+            }
+<span class="nc" id="L167">            JsonNode _recordErrorsNode = _node.get(&quot;recordErrors&quot;);</span>
+<span class="nc bnc" id="L168" title="All 2 branches missed.">            if (_recordErrorsNode == null) {</span>
+<span class="nc bnc" id="L169" title="All 2 branches missed.">                if (_version &gt;= 8) {</span>
+<span class="nc" id="L170">                    throw new RuntimeException(&quot;PartitionProduceResponse: unable to locate field 'recordErrors', which is mandatory in version &quot; + _version);</span>
+                } else {
+<span class="nc" id="L172">                    _object.recordErrors = new ArrayList&lt;BatchIndexAndErrorMessage&gt;(0);</span>
+                }
+            } else {
+<span class="nc bnc" id="L175" title="All 2 branches missed.">                if (!_recordErrorsNode.isArray()) {</span>
+<span class="nc" id="L176">                    throw new RuntimeException(&quot;PartitionProduceResponse expected a JSON array, but got &quot; + _node.getNodeType());</span>
+                }
+<span class="nc" id="L178">                ArrayList&lt;BatchIndexAndErrorMessage&gt; _collection = new ArrayList&lt;BatchIndexAndErrorMessage&gt;(_recordErrorsNode.size());</span>
+<span class="nc" id="L179">                _object.recordErrors = _collection;</span>
+<span class="nc bnc" id="L180" title="All 2 branches missed.">                for (JsonNode _element : _recordErrorsNode) {</span>
+<span class="nc" id="L181">                    _collection.add(BatchIndexAndErrorMessageJsonConverter.read(_element, _version));</span>
+<span class="nc" id="L182">                }</span>
+            }
+<span class="nc" id="L184">            JsonNode _errorMessageNode = _node.get(&quot;errorMessage&quot;);</span>
+<span class="nc bnc" id="L185" title="All 2 branches missed.">            if (_errorMessageNode == null) {</span>
+<span class="nc bnc" id="L186" title="All 2 branches missed.">                if (_version &gt;= 8) {</span>
+<span class="nc" id="L187">                    throw new RuntimeException(&quot;PartitionProduceResponse: unable to locate field 'errorMessage', which is mandatory in version &quot; + _version);</span>
+                } else {
+<span class="nc" id="L189">                    _object.errorMessage = null;</span>
+                }
+            } else {
+<span class="nc bnc" id="L192" title="All 2 branches missed.">                if (_errorMessageNode.isNull()) {</span>
+<span class="nc" id="L193">                    _object.errorMessage = null;</span>
+                } else {
+<span class="nc bnc" id="L195" title="All 2 branches missed.">                    if (!_errorMessageNode.isTextual()) {</span>
+<span class="nc" id="L196">                        throw new RuntimeException(&quot;PartitionProduceResponse expected a string type, but got &quot; + _node.getNodeType());</span>
+                    }
+<span class="nc" id="L198">                    _object.errorMessage = _errorMessageNode.asText();</span>
+                }
+            }
+<span class="nc" id="L201">            return _object;</span>
+        }
+        public static JsonNode write(PartitionProduceResponse _object, short _version, boolean _serializeRecords) {
+<span class="nc" id="L204">            ObjectNode _node = new ObjectNode(JsonNodeFactory.instance);</span>
+<span class="nc" id="L205">            _node.set(&quot;index&quot;, new IntNode(_object.index));</span>
+<span class="nc" id="L206">            _node.set(&quot;errorCode&quot;, new ShortNode(_object.errorCode));</span>
+<span class="nc" id="L207">            _node.set(&quot;baseOffset&quot;, new LongNode(_object.baseOffset));</span>
+<span class="nc bnc" id="L208" title="All 2 branches missed.">            if (_version &gt;= 2) {</span>
+<span class="nc" id="L209">                _node.set(&quot;logAppendTimeMs&quot;, new LongNode(_object.logAppendTimeMs));</span>
+            }
+<span class="nc bnc" id="L211" title="All 2 branches missed.">            if (_version &gt;= 5) {</span>
+<span class="nc" id="L212">                _node.set(&quot;logStartOffset&quot;, new LongNode(_object.logStartOffset));</span>
+            }
+<span class="nc bnc" id="L214" title="All 2 branches missed.">            if (_version &gt;= 8) {</span>
+<span class="nc" id="L215">                ArrayNode _recordErrorsArray = new ArrayNode(JsonNodeFactory.instance);</span>
+<span class="nc bnc" id="L216" title="All 2 branches missed.">                for (BatchIndexAndErrorMessage _element : _object.recordErrors) {</span>
+<span class="nc" id="L217">                    _recordErrorsArray.add(BatchIndexAndErrorMessageJsonConverter.write(_element, _version, _serializeRecords));</span>
+<span class="nc" id="L218">                }</span>
+<span class="nc" id="L219">                _node.set(&quot;recordErrors&quot;, _recordErrorsArray);</span>
+            }
+<span class="nc bnc" id="L221" title="All 2 branches missed.">            if (_version &gt;= 8) {</span>
+<span class="nc bnc" id="L222" title="All 2 branches missed.">                if (_object.errorMessage == null) {</span>
+<span class="nc" id="L223">                    _node.set(&quot;errorMessage&quot;, NullNode.instance);</span>
+                } else {
+<span class="nc" id="L225">                    _node.set(&quot;errorMessage&quot;, new TextNode(_object.errorMessage));</span>
+                }
+            }
+<span class="nc" id="L228">            return _node;</span>
+        }
+        public static JsonNode write(PartitionProduceResponse _object, short _version) {
+<span class="nc" id="L231">            return write(_object, _version, true);</span>
+        }
+    }
+    
+<span class="nc" id="L235">    public static class TopicProduceResponseJsonConverter {</span>
+        public static TopicProduceResponse read(JsonNode _node, short _version) {
+<span class="nc" id="L237">            TopicProduceResponse _object = new TopicProduceResponse();</span>
+<span class="nc" id="L238">            JsonNode _nameNode = _node.get(&quot;name&quot;);</span>
+<span class="nc bnc" id="L239" title="All 2 branches missed.">            if (_nameNode == null) {</span>
+<span class="nc" id="L240">                throw new RuntimeException(&quot;TopicProduceResponse: unable to locate field 'name', which is mandatory in version &quot; + _version);</span>
+            } else {
+<span class="nc bnc" id="L242" title="All 2 branches missed.">                if (!_nameNode.isTextual()) {</span>
+<span class="nc" id="L243">                    throw new RuntimeException(&quot;TopicProduceResponse expected a string type, but got &quot; + _node.getNodeType());</span>
+                }
+<span class="nc" id="L245">                _object.name = _nameNode.asText();</span>
+            }
+<span class="nc" id="L247">            JsonNode _partitionResponsesNode = _node.get(&quot;partitionResponses&quot;);</span>
+<span class="nc bnc" id="L248" title="All 2 branches missed.">            if (_partitionResponsesNode == null) {</span>
+<span class="nc" id="L249">                throw new RuntimeException(&quot;TopicProduceResponse: unable to locate field 'partitionResponses', which is mandatory in version &quot; + _version);</span>
+            } else {
+<span class="nc bnc" id="L251" title="All 2 branches missed.">                if (!_partitionResponsesNode.isArray()) {</span>
+<span class="nc" id="L252">                    throw new RuntimeException(&quot;TopicProduceResponse expected a JSON array, but got &quot; + _node.getNodeType());</span>
+                }
+<span class="nc" id="L254">                ArrayList&lt;PartitionProduceResponse&gt; _collection = new ArrayList&lt;PartitionProduceResponse&gt;(_partitionResponsesNode.size());</span>
+<span class="nc" id="L255">                _object.partitionResponses = _collection;</span>
+<span class="nc bnc" id="L256" title="All 2 branches missed.">                for (JsonNode _element : _partitionResponsesNode) {</span>
+<span class="nc" id="L257">                    _collection.add(PartitionProduceResponseJsonConverter.read(_element, _version));</span>
+<span class="nc" id="L258">                }</span>
+            }
+<span class="nc" id="L260">            return _object;</span>
+        }
+        public static JsonNode write(TopicProduceResponse _object, short _version, boolean _serializeRecords) {
+<span class="nc" id="L263">            ObjectNode _node = new ObjectNode(JsonNodeFactory.instance);</span>
+<span class="nc" id="L264">            _node.set(&quot;name&quot;, new TextNode(_object.name));</span>
+<span class="nc" id="L265">            ArrayNode _partitionResponsesArray = new ArrayNode(JsonNodeFactory.instance);</span>
+<span class="nc bnc" id="L266" title="All 2 branches missed.">            for (PartitionProduceResponse _element : _object.partitionResponses) {</span>
+<span class="nc" id="L267">                _partitionResponsesArray.add(PartitionProduceResponseJsonConverter.write(_element, _version, _serializeRecords));</span>
+<span class="nc" id="L268">            }</span>
+<span class="nc" id="L269">            _node.set(&quot;partitionResponses&quot;, _partitionResponsesArray);</span>
+<span class="nc" id="L270">            return _node;</span>
+        }
+        public static JsonNode write(TopicProduceResponse _object, short _version) {
+<span class="nc" id="L273">            return write(_object, _version, true);</span>
+        }
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

@@ -1,0 +1,175 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>VoteRequestDataJsonConverter.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common.message</a> &gt; <span class="el_source">VoteRequestDataJsonConverter.java</span></div><h1>VoteRequestDataJsonConverter.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+// THIS CODE IS AUTOMATICALLY GENERATED.  DO NOT EDIT.
+
+package org.apache.kafka.common.message;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.IntNode;
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+import com.fasterxml.jackson.databind.node.LongNode;
+import com.fasterxml.jackson.databind.node.NullNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.fasterxml.jackson.databind.node.TextNode;
+import java.util.ArrayList;
+import org.apache.kafka.common.protocol.MessageUtil;
+
+import static org.apache.kafka.common.message.VoteRequestData.*;
+
+<span class="nc" id="L35">public class VoteRequestDataJsonConverter {</span>
+    public static VoteRequestData read(JsonNode _node, short _version) {
+<span class="nc" id="L37">        VoteRequestData _object = new VoteRequestData();</span>
+<span class="nc" id="L38">        JsonNode _clusterIdNode = _node.get(&quot;clusterId&quot;);</span>
+<span class="nc bnc" id="L39" title="All 2 branches missed.">        if (_clusterIdNode == null) {</span>
+<span class="nc" id="L40">            throw new RuntimeException(&quot;VoteRequestData: unable to locate field 'clusterId', which is mandatory in version &quot; + _version);</span>
+        } else {
+<span class="nc bnc" id="L42" title="All 2 branches missed.">            if (_clusterIdNode.isNull()) {</span>
+<span class="nc" id="L43">                _object.clusterId = null;</span>
+            } else {
+<span class="nc bnc" id="L45" title="All 2 branches missed.">                if (!_clusterIdNode.isTextual()) {</span>
+<span class="nc" id="L46">                    throw new RuntimeException(&quot;VoteRequestData expected a string type, but got &quot; + _node.getNodeType());</span>
+                }
+<span class="nc" id="L48">                _object.clusterId = _clusterIdNode.asText();</span>
+            }
+        }
+<span class="nc" id="L51">        JsonNode _topicsNode = _node.get(&quot;topics&quot;);</span>
+<span class="nc bnc" id="L52" title="All 2 branches missed.">        if (_topicsNode == null) {</span>
+<span class="nc" id="L53">            throw new RuntimeException(&quot;VoteRequestData: unable to locate field 'topics', which is mandatory in version &quot; + _version);</span>
+        } else {
+<span class="nc bnc" id="L55" title="All 2 branches missed.">            if (!_topicsNode.isArray()) {</span>
+<span class="nc" id="L56">                throw new RuntimeException(&quot;VoteRequestData expected a JSON array, but got &quot; + _node.getNodeType());</span>
+            }
+<span class="nc" id="L58">            ArrayList&lt;TopicData&gt; _collection = new ArrayList&lt;TopicData&gt;(_topicsNode.size());</span>
+<span class="nc" id="L59">            _object.topics = _collection;</span>
+<span class="nc bnc" id="L60" title="All 2 branches missed.">            for (JsonNode _element : _topicsNode) {</span>
+<span class="nc" id="L61">                _collection.add(TopicDataJsonConverter.read(_element, _version));</span>
+<span class="nc" id="L62">            }</span>
+        }
+<span class="nc" id="L64">        return _object;</span>
+    }
+    public static JsonNode write(VoteRequestData _object, short _version, boolean _serializeRecords) {
+<span class="nc" id="L67">        ObjectNode _node = new ObjectNode(JsonNodeFactory.instance);</span>
+<span class="nc bnc" id="L68" title="All 2 branches missed.">        if (_object.clusterId == null) {</span>
+<span class="nc" id="L69">            _node.set(&quot;clusterId&quot;, NullNode.instance);</span>
+        } else {
+<span class="nc" id="L71">            _node.set(&quot;clusterId&quot;, new TextNode(_object.clusterId));</span>
+        }
+<span class="nc" id="L73">        ArrayNode _topicsArray = new ArrayNode(JsonNodeFactory.instance);</span>
+<span class="nc bnc" id="L74" title="All 2 branches missed.">        for (TopicData _element : _object.topics) {</span>
+<span class="nc" id="L75">            _topicsArray.add(TopicDataJsonConverter.write(_element, _version, _serializeRecords));</span>
+<span class="nc" id="L76">        }</span>
+<span class="nc" id="L77">        _node.set(&quot;topics&quot;, _topicsArray);</span>
+<span class="nc" id="L78">        return _node;</span>
+    }
+    public static JsonNode write(VoteRequestData _object, short _version) {
+<span class="nc" id="L81">        return write(_object, _version, true);</span>
+    }
+    
+<span class="nc" id="L84">    public static class PartitionDataJsonConverter {</span>
+        public static PartitionData read(JsonNode _node, short _version) {
+<span class="nc" id="L86">            PartitionData _object = new PartitionData();</span>
+<span class="nc" id="L87">            JsonNode _partitionIndexNode = _node.get(&quot;partitionIndex&quot;);</span>
+<span class="nc bnc" id="L88" title="All 2 branches missed.">            if (_partitionIndexNode == null) {</span>
+<span class="nc" id="L89">                throw new RuntimeException(&quot;PartitionData: unable to locate field 'partitionIndex', which is mandatory in version &quot; + _version);</span>
+            } else {
+<span class="nc" id="L91">                _object.partitionIndex = MessageUtil.jsonNodeToInt(_partitionIndexNode, &quot;PartitionData&quot;);</span>
+            }
+<span class="nc" id="L93">            JsonNode _candidateEpochNode = _node.get(&quot;candidateEpoch&quot;);</span>
+<span class="nc bnc" id="L94" title="All 2 branches missed.">            if (_candidateEpochNode == null) {</span>
+<span class="nc" id="L95">                throw new RuntimeException(&quot;PartitionData: unable to locate field 'candidateEpoch', which is mandatory in version &quot; + _version);</span>
+            } else {
+<span class="nc" id="L97">                _object.candidateEpoch = MessageUtil.jsonNodeToInt(_candidateEpochNode, &quot;PartitionData&quot;);</span>
+            }
+<span class="nc" id="L99">            JsonNode _candidateIdNode = _node.get(&quot;candidateId&quot;);</span>
+<span class="nc bnc" id="L100" title="All 2 branches missed.">            if (_candidateIdNode == null) {</span>
+<span class="nc" id="L101">                throw new RuntimeException(&quot;PartitionData: unable to locate field 'candidateId', which is mandatory in version &quot; + _version);</span>
+            } else {
+<span class="nc" id="L103">                _object.candidateId = MessageUtil.jsonNodeToInt(_candidateIdNode, &quot;PartitionData&quot;);</span>
+            }
+<span class="nc" id="L105">            JsonNode _lastOffsetEpochNode = _node.get(&quot;lastOffsetEpoch&quot;);</span>
+<span class="nc bnc" id="L106" title="All 2 branches missed.">            if (_lastOffsetEpochNode == null) {</span>
+<span class="nc" id="L107">                throw new RuntimeException(&quot;PartitionData: unable to locate field 'lastOffsetEpoch', which is mandatory in version &quot; + _version);</span>
+            } else {
+<span class="nc" id="L109">                _object.lastOffsetEpoch = MessageUtil.jsonNodeToInt(_lastOffsetEpochNode, &quot;PartitionData&quot;);</span>
+            }
+<span class="nc" id="L111">            JsonNode _lastOffsetNode = _node.get(&quot;lastOffset&quot;);</span>
+<span class="nc bnc" id="L112" title="All 2 branches missed.">            if (_lastOffsetNode == null) {</span>
+<span class="nc" id="L113">                throw new RuntimeException(&quot;PartitionData: unable to locate field 'lastOffset', which is mandatory in version &quot; + _version);</span>
+            } else {
+<span class="nc" id="L115">                _object.lastOffset = MessageUtil.jsonNodeToLong(_lastOffsetNode, &quot;PartitionData&quot;);</span>
+            }
+<span class="nc" id="L117">            return _object;</span>
+        }
+        public static JsonNode write(PartitionData _object, short _version, boolean _serializeRecords) {
+<span class="nc" id="L120">            ObjectNode _node = new ObjectNode(JsonNodeFactory.instance);</span>
+<span class="nc" id="L121">            _node.set(&quot;partitionIndex&quot;, new IntNode(_object.partitionIndex));</span>
+<span class="nc" id="L122">            _node.set(&quot;candidateEpoch&quot;, new IntNode(_object.candidateEpoch));</span>
+<span class="nc" id="L123">            _node.set(&quot;candidateId&quot;, new IntNode(_object.candidateId));</span>
+<span class="nc" id="L124">            _node.set(&quot;lastOffsetEpoch&quot;, new IntNode(_object.lastOffsetEpoch));</span>
+<span class="nc" id="L125">            _node.set(&quot;lastOffset&quot;, new LongNode(_object.lastOffset));</span>
+<span class="nc" id="L126">            return _node;</span>
+        }
+        public static JsonNode write(PartitionData _object, short _version) {
+<span class="nc" id="L129">            return write(_object, _version, true);</span>
+        }
+    }
+    
+<span class="nc" id="L133">    public static class TopicDataJsonConverter {</span>
+        public static TopicData read(JsonNode _node, short _version) {
+<span class="nc" id="L135">            TopicData _object = new TopicData();</span>
+<span class="nc" id="L136">            JsonNode _topicNameNode = _node.get(&quot;topicName&quot;);</span>
+<span class="nc bnc" id="L137" title="All 2 branches missed.">            if (_topicNameNode == null) {</span>
+<span class="nc" id="L138">                throw new RuntimeException(&quot;TopicData: unable to locate field 'topicName', which is mandatory in version &quot; + _version);</span>
+            } else {
+<span class="nc bnc" id="L140" title="All 2 branches missed.">                if (!_topicNameNode.isTextual()) {</span>
+<span class="nc" id="L141">                    throw new RuntimeException(&quot;TopicData expected a string type, but got &quot; + _node.getNodeType());</span>
+                }
+<span class="nc" id="L143">                _object.topicName = _topicNameNode.asText();</span>
+            }
+<span class="nc" id="L145">            JsonNode _partitionsNode = _node.get(&quot;partitions&quot;);</span>
+<span class="nc bnc" id="L146" title="All 2 branches missed.">            if (_partitionsNode == null) {</span>
+<span class="nc" id="L147">                throw new RuntimeException(&quot;TopicData: unable to locate field 'partitions', which is mandatory in version &quot; + _version);</span>
+            } else {
+<span class="nc bnc" id="L149" title="All 2 branches missed.">                if (!_partitionsNode.isArray()) {</span>
+<span class="nc" id="L150">                    throw new RuntimeException(&quot;TopicData expected a JSON array, but got &quot; + _node.getNodeType());</span>
+                }
+<span class="nc" id="L152">                ArrayList&lt;PartitionData&gt; _collection = new ArrayList&lt;PartitionData&gt;(_partitionsNode.size());</span>
+<span class="nc" id="L153">                _object.partitions = _collection;</span>
+<span class="nc bnc" id="L154" title="All 2 branches missed.">                for (JsonNode _element : _partitionsNode) {</span>
+<span class="nc" id="L155">                    _collection.add(PartitionDataJsonConverter.read(_element, _version));</span>
+<span class="nc" id="L156">                }</span>
+            }
+<span class="nc" id="L158">            return _object;</span>
+        }
+        public static JsonNode write(TopicData _object, short _version, boolean _serializeRecords) {
+<span class="nc" id="L161">            ObjectNode _node = new ObjectNode(JsonNodeFactory.instance);</span>
+<span class="nc" id="L162">            _node.set(&quot;topicName&quot;, new TextNode(_object.topicName));</span>
+<span class="nc" id="L163">            ArrayNode _partitionsArray = new ArrayNode(JsonNodeFactory.instance);</span>
+<span class="nc bnc" id="L164" title="All 2 branches missed.">            for (PartitionData _element : _object.partitions) {</span>
+<span class="nc" id="L165">                _partitionsArray.add(PartitionDataJsonConverter.write(_element, _version, _serializeRecords));</span>
+<span class="nc" id="L166">            }</span>
+<span class="nc" id="L167">            _node.set(&quot;partitions&quot;, _partitionsArray);</span>
+<span class="nc" id="L168">            return _node;</span>
+        }
+        public static JsonNode write(TopicData _object, short _version) {
+<span class="nc" id="L171">            return write(_object, _version, true);</span>
+        }
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

@@ -1,0 +1,93 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>BrokerSecurityConfigs.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common.config.internals</a> &gt; <span class="el_source">BrokerSecurityConfigs.java</span></div><h1>BrokerSecurityConfigs.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.common.config.internals;
+
+import org.apache.kafka.common.config.SaslConfigs;
+
+import java.util.Collections;
+import java.util.List;
+
+/**
+ * Common home for broker-side security configs which need to be accessible from the libraries shared
+ * between the broker and the client.
+ *
+ * Note this is an internal API and subject to change without notice.
+ */
+<span class="nc" id="L30">public class BrokerSecurityConfigs {</span>
+
+    public static final String PRINCIPAL_BUILDER_CLASS_CONFIG = &quot;principal.builder.class&quot;;
+    public static final String SASL_KERBEROS_PRINCIPAL_TO_LOCAL_RULES_CONFIG = &quot;sasl.kerberos.principal.to.local.rules&quot;;
+    public static final String SSL_CLIENT_AUTH_CONFIG = &quot;ssl.client.auth&quot;;
+    public static final String SASL_ENABLED_MECHANISMS_CONFIG = &quot;sasl.enabled.mechanisms&quot;;
+    public static final String SASL_SERVER_CALLBACK_HANDLER_CLASS = &quot;sasl.server.callback.handler.class&quot;;
+    public static final String SSL_PRINCIPAL_MAPPING_RULES_CONFIG = &quot;ssl.principal.mapping.rules&quot;;
+    public static final String CONNECTIONS_MAX_REAUTH_MS = &quot;connections.max.reauth.ms&quot;;
+
+    public static final String PRINCIPAL_BUILDER_CLASS_DOC = &quot;The fully qualified name of a class that implements the &quot; +
+            &quot;KafkaPrincipalBuilder interface, which is used to build the KafkaPrincipal object used during &quot; +
+            &quot;authorization. If no principal builder is defined, the default behavior depends &quot; +
+            &quot;on the security protocol in use. For SSL authentication,  the principal will be derived using the &quot; +
+            &quot;rules defined by &lt;code&gt;&quot; + SSL_PRINCIPAL_MAPPING_RULES_CONFIG + &quot;&lt;/code&gt; applied on the distinguished &quot; +
+            &quot;name from the client certificate if one is provided; otherwise, if client authentication is not required, &quot; +
+            &quot;the principal name will be ANONYMOUS. For SASL authentication, the principal will be derived using the &quot; +
+            &quot;rules defined by &lt;code&gt;&quot; + SASL_KERBEROS_PRINCIPAL_TO_LOCAL_RULES_CONFIG + &quot;&lt;/code&gt; if GSSAPI is in use, &quot; +
+            &quot;and the SASL authentication ID for other mechanisms. For PLAINTEXT, the principal will be ANONYMOUS.&quot;;
+
+    public static final String SSL_PRINCIPAL_MAPPING_RULES_DOC = &quot;A list of rules for mapping from distinguished name&quot; +
+            &quot; from the client certificate to short name. The rules are evaluated in order and the first rule that matches&quot; +
+            &quot; a principal name is used to map it to a short name. Any later rules in the list are ignored. By default,&quot; +
+            &quot; distinguished name of the X.500 certificate will be the principal. For more details on the format please&quot; +
+            &quot; see &lt;a href=\&quot;#security_authz\&quot;&gt; security authorization and acls&lt;/a&gt;. Note that this configuration is ignored&quot; +
+            &quot; if an extension of KafkaPrincipalBuilder is provided by the &lt;code&gt;&quot; + PRINCIPAL_BUILDER_CLASS_CONFIG + &quot;&lt;/code&gt;&quot; +
+           &quot; configuration.&quot;;
+    public static final String DEFAULT_SSL_PRINCIPAL_MAPPING_RULES = &quot;DEFAULT&quot;;
+
+    public static final String SASL_KERBEROS_PRINCIPAL_TO_LOCAL_RULES_DOC = &quot;A list of rules for mapping from principal &quot; +
+            &quot;names to short names (typically operating system usernames). The rules are evaluated in order and the &quot; +
+            &quot;first rule that matches a principal name is used to map it to a short name. Any later rules in the list are &quot; +
+            &quot;ignored. By default, principal names of the form {username}/{hostname}@{REALM} are mapped to {username}. &quot; +
+            &quot;For more details on the format please see &lt;a href=\&quot;#security_authz\&quot;&gt; security authorization and acls&lt;/a&gt;. &quot; +
+            &quot;Note that this configuration is ignored if an extension of KafkaPrincipalBuilder is provided by the &quot; +
+            &quot;&lt;code&gt;&quot; + PRINCIPAL_BUILDER_CLASS_CONFIG + &quot;&lt;/code&gt; configuration.&quot;;
+<span class="nc" id="L66">    public static final List&lt;String&gt; DEFAULT_SASL_KERBEROS_PRINCIPAL_TO_LOCAL_RULES = Collections.singletonList(&quot;DEFAULT&quot;);</span>
+
+    public static final String SSL_CLIENT_AUTH_DOC = &quot;Configures kafka broker to request client authentication.&quot;
+            + &quot; The following settings are common: &quot;
+            + &quot; &lt;ul&gt;&quot;
+            + &quot; &lt;li&gt;&lt;code&gt;ssl.client.auth=required&lt;/code&gt; If set to required client authentication is required.&quot;
+            + &quot; &lt;li&gt;&lt;code&gt;ssl.client.auth=requested&lt;/code&gt; This means client authentication is optional.&quot;
+            + &quot; unlike required, if this option is set client can choose not to provide authentication information about itself&quot;
+            + &quot; &lt;li&gt;&lt;code&gt;ssl.client.auth=none&lt;/code&gt; This means client authentication is not needed.&quot;
+            + &quot;&lt;/ul&gt;&quot;;
+
+    public static final String SASL_ENABLED_MECHANISMS_DOC = &quot;The list of SASL mechanisms enabled in the Kafka server. &quot;
+            + &quot;The list may contain any mechanism for which a security provider is available. &quot;
+            + &quot;Only GSSAPI is enabled by default.&quot;;
+<span class="nc" id="L80">    public static final List&lt;String&gt; DEFAULT_SASL_ENABLED_MECHANISMS = Collections.singletonList(SaslConfigs.GSSAPI_MECHANISM);</span>
+
+    public static final String SASL_SERVER_CALLBACK_HANDLER_CLASS_DOC = &quot;The fully qualified name of a SASL server callback handler &quot;
+            + &quot;class that implements the AuthenticateCallbackHandler interface. Server callback handlers must be prefixed with &quot;
+            + &quot;listener prefix and SASL mechanism name in lower-case. For example, &quot;
+            + &quot;listener.name.sasl_ssl.plain.sasl.server.callback.handler.class=com.example.CustomPlainCallbackHandler.&quot;;
+
+    public static final String CONNECTIONS_MAX_REAUTH_MS_DOC = &quot;When explicitly set to a positive number (the default is 0, not a positive number), &quot;
+            + &quot;a session lifetime that will not exceed the configured value will be communicated to v2.2.0 or later clients when they authenticate. &quot;
+            + &quot;The broker will disconnect any such connection that is not re-authenticated within the session lifetime and that is then subsequently &quot;
+            + &quot;used for any purpose other than re-authentication. Configuration names can optionally be prefixed with listener prefix and SASL &quot;
+            + &quot;mechanism name in lower-case. For example, listener.name.sasl_ssl.oauthbearer.connections.max.reauth.ms=3600000&quot;;
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

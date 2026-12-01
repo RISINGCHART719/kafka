@@ -1,0 +1,348 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>OffsetFetchResponse.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common.requests</a> &gt; <span class="el_source">OffsetFetchResponse.java</span></div><h1>OffsetFetchResponse.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.common.requests;
+
+import java.util.Map.Entry;
+import java.util.stream.Collectors;
+import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.message.OffsetFetchResponseData;
+import org.apache.kafka.common.message.OffsetFetchResponseData.OffsetFetchResponseGroup;
+import org.apache.kafka.common.message.OffsetFetchResponseData.OffsetFetchResponsePartition;
+import org.apache.kafka.common.message.OffsetFetchResponseData.OffsetFetchResponsePartitions;
+import org.apache.kafka.common.message.OffsetFetchResponseData.OffsetFetchResponseTopic;
+import org.apache.kafka.common.message.OffsetFetchResponseData.OffsetFetchResponseTopics;
+import org.apache.kafka.common.protocol.ApiKeys;
+import org.apache.kafka.common.protocol.ByteBufferAccessor;
+import org.apache.kafka.common.protocol.Errors;
+
+import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+
+import static org.apache.kafka.common.record.RecordBatch.NO_PARTITION_LEADER_EPOCH;
+
+/**
+ * Possible error codes:
+ *
+ * - Partition errors:
+ *   - {@link Errors#UNKNOWN_TOPIC_OR_PARTITION}
+ *   - {@link Errors#TOPIC_AUTHORIZATION_FAILED}
+ *   - {@link Errors#UNSTABLE_OFFSET_COMMIT}
+ *
+ * - Group or coordinator errors:
+ *   - {@link Errors#COORDINATOR_LOAD_IN_PROGRESS}
+ *   - {@link Errors#COORDINATOR_NOT_AVAILABLE}
+ *   - {@link Errors#NOT_COORDINATOR}
+ *   - {@link Errors#GROUP_AUTHORIZATION_FAILED}
+ */
+public class OffsetFetchResponse extends AbstractResponse {
+    public static final long INVALID_OFFSET = -1L;
+    public static final String NO_METADATA = &quot;&quot;;
+<span class="fc" id="L60">    public static final PartitionData UNKNOWN_PARTITION = new PartitionData(INVALID_OFFSET,</span>
+<span class="fc" id="L61">                                                                            Optional.empty(),</span>
+                                                                            NO_METADATA,
+                                                                            Errors.UNKNOWN_TOPIC_OR_PARTITION);
+<span class="fc" id="L64">    public static final PartitionData UNAUTHORIZED_PARTITION = new PartitionData(INVALID_OFFSET,</span>
+<span class="fc" id="L65">                                                                                 Optional.empty(),</span>
+                                                                                 NO_METADATA,
+                                                                                 Errors.TOPIC_AUTHORIZATION_FAILED);
+<span class="fc" id="L68">    private static final List&lt;Errors&gt; PARTITION_ERRORS = Arrays.asList(</span>
+        Errors.UNKNOWN_TOPIC_OR_PARTITION, Errors.TOPIC_AUTHORIZATION_FAILED);
+
+    private final OffsetFetchResponseData data;
+    private final Errors error;
+<span class="pc" id="L73">    private final Map&lt;String, Errors&gt; groupLevelErrors = new HashMap&lt;&gt;();</span>
+
+    public static final class PartitionData {
+        public final long offset;
+        public final String metadata;
+        public final Errors error;
+        public final Optional&lt;Integer&gt; leaderEpoch;
+
+        public PartitionData(long offset,
+                             Optional&lt;Integer&gt; leaderEpoch,
+                             String metadata,
+<span class="fc" id="L84">                             Errors error) {</span>
+<span class="fc" id="L85">            this.offset = offset;</span>
+<span class="fc" id="L86">            this.leaderEpoch = leaderEpoch;</span>
+<span class="fc" id="L87">            this.metadata = metadata;</span>
+<span class="fc" id="L88">            this.error = error;</span>
+<span class="fc" id="L89">        }</span>
+
+        public boolean hasError() {
+<span class="fc bfc" id="L92" title="All 2 branches covered.">            return this.error != Errors.NONE;</span>
+        }
+
+        @Override
+        public boolean equals(Object other) {
+<span class="nc bnc" id="L97" title="All 2 branches missed.">            if (!(other instanceof PartitionData))</span>
+<span class="nc" id="L98">                return false;</span>
+<span class="nc" id="L99">            PartitionData otherPartition = (PartitionData) other;</span>
+<span class="nc bnc" id="L100" title="All 2 branches missed.">            return Objects.equals(this.offset, otherPartition.offset)</span>
+<span class="nc bnc" id="L101" title="All 2 branches missed.">                   &amp;&amp; Objects.equals(this.leaderEpoch, otherPartition.leaderEpoch)</span>
+<span class="nc bnc" id="L102" title="All 2 branches missed.">                   &amp;&amp; Objects.equals(this.metadata, otherPartition.metadata)</span>
+<span class="nc bnc" id="L103" title="All 2 branches missed.">                   &amp;&amp; Objects.equals(this.error, otherPartition.error);</span>
+        }
+
+        @Override
+        public String toString() {
+<span class="nc" id="L108">            return &quot;PartitionData(&quot;</span>
+                       + &quot;offset=&quot; + offset
+<span class="nc" id="L110">                       + &quot;, leaderEpoch=&quot; + leaderEpoch.orElse(NO_PARTITION_LEADER_EPOCH)</span>
+                       + &quot;, metadata=&quot; + metadata
+<span class="nc" id="L112">                       + &quot;, error='&quot; + error.toString()</span>
+                       + &quot;)&quot;;
+        }
+
+        @Override
+        public int hashCode() {
+<span class="nc" id="L118">            return Objects.hash(offset, leaderEpoch, metadata, error);</span>
+        }
+    }
+
+    public OffsetFetchResponse(OffsetFetchResponseData data) {
+<span class="nc" id="L123">        super(ApiKeys.OFFSET_FETCH);</span>
+<span class="nc" id="L124">        this.data = data;</span>
+<span class="nc" id="L125">        this.error = null;</span>
+<span class="nc" id="L126">    }</span>
+
+    /**
+     * Constructor without throttle time.
+     * @param error Potential coordinator or group level error code (for api version 2 and later)
+     * @param responseData Fetched offset information grouped by topic-partition
+     */
+    public OffsetFetchResponse(Errors error, Map&lt;TopicPartition, PartitionData&gt; responseData) {
+<span class="fc" id="L134">        this(DEFAULT_THROTTLE_TIME, error, responseData);</span>
+<span class="fc" id="L135">    }</span>
+
+    /**
+     * Constructor with throttle time for version 0 to 7
+     * @param throttleTimeMs The time in milliseconds that this response was throttled
+     * @param error Potential coordinator or group level error code (for api version 2 and later)
+     * @param responseData Fetched offset information grouped by topic-partition
+     */
+    public OffsetFetchResponse(int throttleTimeMs, Errors error, Map&lt;TopicPartition, PartitionData&gt; responseData) {
+<span class="fc" id="L144">        super(ApiKeys.OFFSET_FETCH);</span>
+<span class="fc" id="L145">        Map&lt;String, OffsetFetchResponseTopic&gt; offsetFetchResponseTopicMap = new HashMap&lt;&gt;();</span>
+<span class="fc bfc" id="L146" title="All 2 branches covered.">        for (Map.Entry&lt;TopicPartition, PartitionData&gt; entry : responseData.entrySet()) {</span>
+<span class="fc" id="L147">            String topicName = entry.getKey().topic();</span>
+<span class="fc" id="L148">            OffsetFetchResponseTopic topic = offsetFetchResponseTopicMap.getOrDefault(</span>
+<span class="fc" id="L149">                topicName, new OffsetFetchResponseTopic().setName(topicName));</span>
+<span class="fc" id="L150">            PartitionData partitionData = entry.getValue();</span>
+<span class="fc" id="L151">            topic.partitions().add(new OffsetFetchResponsePartition()</span>
+<span class="fc" id="L152">                                       .setPartitionIndex(entry.getKey().partition())</span>
+<span class="fc" id="L153">                                       .setErrorCode(partitionData.error.code())</span>
+<span class="fc" id="L154">                                       .setCommittedOffset(partitionData.offset)</span>
+<span class="fc" id="L155">                                       .setCommittedLeaderEpoch(</span>
+<span class="fc" id="L156">                                           partitionData.leaderEpoch.orElse(NO_PARTITION_LEADER_EPOCH))</span>
+<span class="fc" id="L157">                                       .setMetadata(partitionData.metadata)</span>
+            );
+<span class="fc" id="L159">            offsetFetchResponseTopicMap.put(topicName, topic);</span>
+<span class="fc" id="L160">        }</span>
+
+<span class="fc" id="L162">        this.data = new OffsetFetchResponseData()</span>
+<span class="fc" id="L163">            .setTopics(new ArrayList&lt;&gt;(offsetFetchResponseTopicMap.values()))</span>
+<span class="fc" id="L164">            .setErrorCode(error.code())</span>
+<span class="fc" id="L165">            .setThrottleTimeMs(throttleTimeMs);</span>
+<span class="fc" id="L166">        this.error = error;</span>
+<span class="fc" id="L167">    }</span>
+
+    /**
+     * Constructor with throttle time for version 8 and above.
+     * @param throttleTimeMs The time in milliseconds that this response was throttled
+     * @param errors Potential coordinator or group level error code
+     * @param responseData Fetched offset information grouped by topic-partition and by group
+     */
+    public OffsetFetchResponse(int throttleTimeMs,
+                               Map&lt;String, Errors&gt; errors, Map&lt;String,
+                               Map&lt;TopicPartition, PartitionData&gt;&gt; responseData) {
+<span class="nc" id="L178">        super(ApiKeys.OFFSET_FETCH);</span>
+<span class="nc" id="L179">        List&lt;OffsetFetchResponseGroup&gt; groupList = new ArrayList&lt;&gt;();</span>
+<span class="nc bnc" id="L180" title="All 2 branches missed.">        for (Entry&lt;String, Map&lt;TopicPartition, PartitionData&gt;&gt; entry : responseData.entrySet()) {</span>
+<span class="nc" id="L181">            String groupName = entry.getKey();</span>
+<span class="nc" id="L182">            Map&lt;TopicPartition, PartitionData&gt; partitionDataMap = entry.getValue();</span>
+<span class="nc" id="L183">            Map&lt;String, OffsetFetchResponseTopics&gt; offsetFetchResponseTopicsMap = new HashMap&lt;&gt;();</span>
+<span class="nc bnc" id="L184" title="All 2 branches missed.">            for (Entry&lt;TopicPartition, PartitionData&gt; partitionEntry : partitionDataMap.entrySet()) {</span>
+<span class="nc" id="L185">                String topicName = partitionEntry.getKey().topic();</span>
+<span class="nc" id="L186">                OffsetFetchResponseTopics topic =</span>
+<span class="nc" id="L187">                    offsetFetchResponseTopicsMap.getOrDefault(topicName,</span>
+<span class="nc" id="L188">                        new OffsetFetchResponseTopics().setName(topicName));</span>
+<span class="nc" id="L189">                PartitionData partitionData = partitionEntry.getValue();</span>
+<span class="nc" id="L190">                topic.partitions().add(new OffsetFetchResponsePartitions()</span>
+<span class="nc" id="L191">                    .setPartitionIndex(partitionEntry.getKey().partition())</span>
+<span class="nc" id="L192">                    .setErrorCode(partitionData.error.code())</span>
+<span class="nc" id="L193">                    .setCommittedOffset(partitionData.offset)</span>
+<span class="nc" id="L194">                    .setCommittedLeaderEpoch(</span>
+<span class="nc" id="L195">                        partitionData.leaderEpoch.orElse(NO_PARTITION_LEADER_EPOCH))</span>
+<span class="nc" id="L196">                    .setMetadata(partitionData.metadata));</span>
+<span class="nc" id="L197">                offsetFetchResponseTopicsMap.put(topicName, topic);</span>
+<span class="nc" id="L198">            }</span>
+<span class="nc" id="L199">            groupList.add(new OffsetFetchResponseGroup()</span>
+<span class="nc" id="L200">                .setGroupId(groupName)</span>
+<span class="nc" id="L201">                .setTopics(new ArrayList&lt;&gt;(offsetFetchResponseTopicsMap.values()))</span>
+<span class="nc" id="L202">                .setErrorCode(errors.get(groupName).code()));</span>
+<span class="nc" id="L203">            groupLevelErrors.put(groupName, errors.get(groupName));</span>
+<span class="nc" id="L204">        }</span>
+<span class="nc" id="L205">        this.data = new OffsetFetchResponseData()</span>
+<span class="nc" id="L206">            .setGroups(groupList)</span>
+<span class="nc" id="L207">            .setThrottleTimeMs(throttleTimeMs);</span>
+<span class="nc" id="L208">        this.error = null;</span>
+<span class="nc" id="L209">    }</span>
+
+    public OffsetFetchResponse(OffsetFetchResponseData data, short version) {
+<span class="nc" id="L212">        super(ApiKeys.OFFSET_FETCH);</span>
+<span class="nc" id="L213">        this.data = data;</span>
+        // for version 2 and later use the top-level error code (in ERROR_CODE_KEY_NAME) from the response.
+        // for older versions there is no top-level error in the response and all errors are partition errors,
+        // so if there is a group or coordinator error at the partition level use that as the top-level error.
+        // this way clients can depend on the top-level error regardless of the offset fetch version.
+        // we return the error differently starting with version 8, so we will only populate the
+        // error field if we are between version 2 and 7. if we are in version 8 or greater, then
+        // we will populate the map of group id to error codes.
+<span class="nc bnc" id="L221" title="All 2 branches missed.">        if (version &lt; 8) {</span>
+<span class="nc bnc" id="L222" title="All 2 branches missed.">            this.error = version &gt;= 2 ? Errors.forCode(data.errorCode()) : topLevelError(data);</span>
+        } else {
+<span class="nc bnc" id="L224" title="All 2 branches missed.">            for (OffsetFetchResponseGroup group : data.groups()) {</span>
+<span class="nc" id="L225">                this.groupLevelErrors.put(group.groupId(), Errors.forCode(group.errorCode()));</span>
+<span class="nc" id="L226">            }</span>
+<span class="nc" id="L227">            this.error = null;</span>
+        }
+<span class="nc" id="L229">    }</span>
+
+    private static Errors topLevelError(OffsetFetchResponseData data) {
+<span class="nc bnc" id="L232" title="All 2 branches missed.">        for (OffsetFetchResponseTopic topic : data.topics()) {</span>
+<span class="nc bnc" id="L233" title="All 2 branches missed.">            for (OffsetFetchResponsePartition partition : topic.partitions()) {</span>
+<span class="nc" id="L234">                Errors partitionError = Errors.forCode(partition.errorCode());</span>
+<span class="nc bnc" id="L235" title="All 4 branches missed.">                if (partitionError != Errors.NONE &amp;&amp; !PARTITION_ERRORS.contains(partitionError)) {</span>
+<span class="nc" id="L236">                    return partitionError;</span>
+                }
+<span class="nc" id="L238">            }</span>
+<span class="nc" id="L239">        }</span>
+<span class="nc" id="L240">        return Errors.NONE;</span>
+    }
+
+    @Override
+    public int throttleTimeMs() {
+<span class="nc" id="L245">        return data.throttleTimeMs();</span>
+    }
+
+    public boolean hasError() {
+<span class="nc bnc" id="L249" title="All 2 branches missed.">        return error != Errors.NONE;</span>
+    }
+
+    public boolean groupHasError(String groupId) {
+<span class="nc bnc" id="L253" title="All 2 branches missed.">        return groupLevelErrors.get(groupId) != Errors.NONE;</span>
+    }
+
+    public Errors error() {
+<span class="nc" id="L257">        return error;</span>
+    }
+
+    public Errors groupLevelError(String groupId) {
+<span class="pc bpc" id="L261" title="1 of 2 branches missed.">        if (error != null) {</span>
+<span class="fc" id="L262">            return error;</span>
+        }
+<span class="nc" id="L264">        return groupLevelErrors.get(groupId);</span>
+    }
+
+    @Override
+    public Map&lt;Errors, Integer&gt; errorCounts() {
+<span class="nc" id="L269">        Map&lt;Errors, Integer&gt; counts = new HashMap&lt;&gt;();</span>
+<span class="nc bnc" id="L270" title="All 2 branches missed.">        if (!groupLevelErrors.isEmpty()) {</span>
+            // built response with v8 or above
+<span class="nc bnc" id="L272" title="All 2 branches missed.">            for (Map.Entry&lt;String, Errors&gt; entry : groupLevelErrors.entrySet()) {</span>
+<span class="nc" id="L273">                updateErrorCounts(counts, entry.getValue());</span>
+<span class="nc" id="L274">            }</span>
+<span class="nc bnc" id="L275" title="All 2 branches missed.">            for (OffsetFetchResponseGroup group : data.groups()) {</span>
+<span class="nc" id="L276">                group.topics().forEach(topic -&gt;</span>
+<span class="nc" id="L277">                    topic.partitions().forEach(partition -&gt;</span>
+<span class="nc" id="L278">                        updateErrorCounts(counts, Errors.forCode(partition.errorCode()))));</span>
+<span class="nc" id="L279">            }</span>
+        } else {
+            // built response with v0-v7
+<span class="nc" id="L282">            updateErrorCounts(counts, error);</span>
+<span class="nc" id="L283">            data.topics().forEach(topic -&gt;</span>
+<span class="nc" id="L284">                topic.partitions().forEach(partition -&gt;</span>
+<span class="nc" id="L285">                    updateErrorCounts(counts, Errors.forCode(partition.errorCode()))));</span>
+        }
+<span class="nc" id="L287">        return counts;</span>
+    }
+
+    // package-private for testing purposes
+    Map&lt;TopicPartition, PartitionData&gt; responseDataV0ToV7() {
+<span class="fc" id="L292">        Map&lt;TopicPartition, PartitionData&gt; responseData = new HashMap&lt;&gt;();</span>
+<span class="fc bfc" id="L293" title="All 2 branches covered.">        for (OffsetFetchResponseTopic topic : data.topics()) {</span>
+<span class="fc bfc" id="L294" title="All 2 branches covered.">            for (OffsetFetchResponsePartition partition : topic.partitions()) {</span>
+<span class="fc" id="L295">                responseData.put(new TopicPartition(topic.name(), partition.partitionIndex()),</span>
+<span class="fc" id="L296">                                 new PartitionData(partition.committedOffset(),</span>
+<span class="fc" id="L297">                                                   RequestUtils.getLeaderEpoch(partition.committedLeaderEpoch()),</span>
+<span class="fc" id="L298">                                                   partition.metadata(),</span>
+<span class="fc" id="L299">                                                   Errors.forCode(partition.errorCode()))</span>
+                );
+<span class="fc" id="L301">            }</span>
+<span class="fc" id="L302">        }</span>
+<span class="fc" id="L303">        return responseData;</span>
+    }
+
+    private Map&lt;TopicPartition, PartitionData&gt; buildResponseData(String groupId) {
+<span class="nc" id="L307">        Map&lt;TopicPartition, PartitionData&gt; responseData = new HashMap&lt;&gt;();</span>
+<span class="nc" id="L308">        OffsetFetchResponseGroup group = data</span>
+<span class="nc" id="L309">            .groups()</span>
+<span class="nc" id="L310">            .stream()</span>
+<span class="nc" id="L311">            .filter(g -&gt; g.groupId().equals(groupId))</span>
+<span class="nc" id="L312">            .collect(Collectors.toList())</span>
+<span class="nc" id="L313">            .get(0);</span>
+<span class="nc bnc" id="L314" title="All 2 branches missed.">        for (OffsetFetchResponseTopics topic : group.topics()) {</span>
+<span class="nc bnc" id="L315" title="All 2 branches missed.">            for (OffsetFetchResponsePartitions partition : topic.partitions()) {</span>
+<span class="nc" id="L316">                responseData.put(new TopicPartition(topic.name(), partition.partitionIndex()),</span>
+<span class="nc" id="L317">                    new PartitionData(partition.committedOffset(),</span>
+<span class="nc" id="L318">                        RequestUtils.getLeaderEpoch(partition.committedLeaderEpoch()),</span>
+<span class="nc" id="L319">                        partition.metadata(),</span>
+<span class="nc" id="L320">                        Errors.forCode(partition.errorCode()))</span>
+                );
+<span class="nc" id="L322">            }</span>
+<span class="nc" id="L323">        }</span>
+<span class="nc" id="L324">        return responseData;</span>
+    }
+
+    public Map&lt;TopicPartition, PartitionData&gt; partitionDataMap(String groupId) {
+<span class="pc bpc" id="L328" title="1 of 2 branches missed.">        if (groupLevelErrors.isEmpty()) {</span>
+<span class="fc" id="L329">            return responseDataV0ToV7();</span>
+        }
+<span class="nc" id="L331">        return buildResponseData(groupId);</span>
+    }
+
+    public static OffsetFetchResponse parse(ByteBuffer buffer, short version) {
+<span class="nc" id="L335">        return new OffsetFetchResponse(new OffsetFetchResponseData(new ByteBufferAccessor(buffer), version), version);</span>
+    }
+
+    @Override
+    public OffsetFetchResponseData data() {
+<span class="nc" id="L340">        return data;</span>
+    }
+
+    @Override
+    public boolean shouldClientThrottle(short version) {
+<span class="nc bnc" id="L345" title="All 2 branches missed.">        return version &gt;= 4;</span>
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

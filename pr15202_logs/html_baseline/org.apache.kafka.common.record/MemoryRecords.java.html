@@ -1,0 +1,740 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>MemoryRecords.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common.record</a> &gt; <span class="el_source">MemoryRecords.java</span></div><h1>MemoryRecords.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.common.record;
+
+import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.errors.CorruptRecordException;
+import org.apache.kafka.common.message.LeaderChangeMessage;
+import org.apache.kafka.common.message.SnapshotHeaderRecord;
+import org.apache.kafka.common.message.SnapshotFooterRecord;
+import org.apache.kafka.common.network.TransferableChannel;
+import org.apache.kafka.common.record.MemoryRecords.RecordFilter.BatchRetention;
+import org.apache.kafka.common.utils.AbstractIterator;
+import org.apache.kafka.common.utils.BufferSupplier;
+import org.apache.kafka.common.utils.ByteBufferOutputStream;
+import org.apache.kafka.common.utils.CloseableIterator;
+import org.apache.kafka.common.utils.Time;
+
+import org.apache.kafka.common.utils.Utils;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.channels.GatheringByteChannel;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Objects;
+
+/**
+ * A {@link Records} implementation backed by a ByteBuffer. This is used only for reading or
+ * modifying in-place an existing buffer of record batches. To create a new buffer see {@link MemoryRecordsBuilder},
+ * or one of the {@link #builder(ByteBuffer, byte, CompressionType, TimestampType, long)} variants.
+ */
+public class MemoryRecords extends AbstractRecords {
+<span class="fc" id="L50">    private static final Logger log = LoggerFactory.getLogger(MemoryRecords.class);</span>
+<span class="fc" id="L51">    public static final MemoryRecords EMPTY = MemoryRecords.readableRecords(ByteBuffer.allocate(0));</span>
+
+    private final ByteBuffer buffer;
+
+<span class="fc" id="L55">    private final Iterable&lt;MutableRecordBatch&gt; batches = this::batchIterator;</span>
+
+<span class="fc" id="L57">    private int validBytes = -1;</span>
+
+    // Construct a writable memory records
+<span class="fc" id="L60">    private MemoryRecords(ByteBuffer buffer) {</span>
+<span class="fc" id="L61">        Objects.requireNonNull(buffer, &quot;buffer should not be null&quot;);</span>
+<span class="fc" id="L62">        this.buffer = buffer;</span>
+<span class="fc" id="L63">    }</span>
+
+    @Override
+    public int sizeInBytes() {
+<span class="fc" id="L67">        return buffer.limit();</span>
+    }
+
+    @Override
+    public long writeTo(TransferableChannel channel, long position, int length) throws IOException {
+<span class="nc bnc" id="L72" title="All 2 branches missed.">        if (position &gt; Integer.MAX_VALUE)</span>
+<span class="nc" id="L73">            throw new IllegalArgumentException(&quot;position should not be greater than Integer.MAX_VALUE: &quot; + position);</span>
+<span class="nc bnc" id="L74" title="All 2 branches missed.">        if (position + length &gt; buffer.limit())</span>
+<span class="nc" id="L75">            throw new IllegalArgumentException(&quot;position+length should not be greater than buffer.limit(), position: &quot;</span>
+<span class="nc" id="L76">                    + position + &quot;, length: &quot; + length + &quot;, buffer.limit(): &quot; + buffer.limit());</span>
+
+<span class="nc" id="L78">        return Utils.tryWriteTo(channel, (int) position, length, buffer);</span>
+    }
+
+    /**
+     * Write all records to the given channel (including partial records).
+     * @param channel The channel to write to
+     * @return The number of bytes written
+     * @throws IOException For any IO errors writing to the channel
+     */
+    public int writeFullyTo(GatheringByteChannel channel) throws IOException {
+<span class="nc" id="L88">        buffer.mark();</span>
+<span class="nc" id="L89">        int written = 0;</span>
+<span class="nc bnc" id="L90" title="All 2 branches missed.">        while (written &lt; sizeInBytes())</span>
+<span class="nc" id="L91">            written += channel.write(buffer);</span>
+<span class="nc" id="L92">        buffer.reset();</span>
+<span class="nc" id="L93">        return written;</span>
+    }
+
+    /**
+     * The total number of bytes in this message set not including any partial, trailing messages. This
+     * may be smaller than what is returned by {@link #sizeInBytes()}.
+     * @return The number of valid bytes
+     */
+    public int validBytes() {
+<span class="nc bnc" id="L102" title="All 2 branches missed.">        if (validBytes &gt;= 0)</span>
+<span class="nc" id="L103">            return validBytes;</span>
+
+<span class="nc" id="L105">        int bytes = 0;</span>
+<span class="nc bnc" id="L106" title="All 2 branches missed.">        for (RecordBatch batch : batches())</span>
+<span class="nc" id="L107">            bytes += batch.sizeInBytes();</span>
+
+<span class="nc" id="L109">        this.validBytes = bytes;</span>
+<span class="nc" id="L110">        return bytes;</span>
+    }
+
+    @Override
+    public ConvertedRecords&lt;MemoryRecords&gt; downConvert(byte toMagic, long firstOffset, Time time) {
+<span class="nc" id="L115">        return RecordsUtil.downConvert(batches(), toMagic, firstOffset, time);</span>
+    }
+
+    @Override
+    public AbstractIterator&lt;MutableRecordBatch&gt; batchIterator() {
+<span class="fc" id="L120">        return new RecordBatchIterator&lt;&gt;(new ByteBufferLogInputStream(buffer.duplicate(), Integer.MAX_VALUE));</span>
+    }
+
+    /**
+     * Validates the header of the first batch and returns batch size.
+     * @return first batch size including LOG_OVERHEAD if buffer contains header up to
+     *         magic byte, null otherwise
+     * @throws CorruptRecordException if record size or magic is invalid
+     */
+    public Integer firstBatchSize() {
+<span class="nc bnc" id="L130" title="All 2 branches missed.">        if (buffer.remaining() &lt; HEADER_SIZE_UP_TO_MAGIC)</span>
+<span class="nc" id="L131">            return null;</span>
+<span class="nc" id="L132">        return new ByteBufferLogInputStream(buffer, Integer.MAX_VALUE).nextBatchSize();</span>
+    }
+
+    /**
+     * Filter the records into the provided ByteBuffer.
+     *
+     * @param partition                   The partition that is filtered (used only for logging)
+     * @param filter                      The filter function
+     * @param destinationBuffer           The byte buffer to write the filtered records to
+     * @param maxRecordBatchSize          The maximum record batch size. Note this is not a hard limit: if a batch
+     *                                    exceeds this after filtering, we log a warning, but the batch will still be
+     *                                    created.
+     * @param decompressionBufferSupplier The supplier of ByteBuffer(s) used for decompression if supported. For small
+     *                                    record batches, allocating a potentially large buffer (64 KB for LZ4) will
+     *                                    dominate the cost of decompressing and iterating over the records in the
+     *                                    batch. As such, a supplier that reuses buffers will have a significant
+     *                                    performance impact.
+     * @return A FilterResult with a summary of the output (for metrics) and potentially an overflow buffer
+     */
+    public FilterResult filterTo(TopicPartition partition, RecordFilter filter, ByteBuffer destinationBuffer,
+                                 int maxRecordBatchSize, BufferSupplier decompressionBufferSupplier) {
+<span class="fc" id="L153">        return filterTo(partition, batches(), filter, destinationBuffer, maxRecordBatchSize, decompressionBufferSupplier);</span>
+    }
+
+    private static FilterResult filterTo(TopicPartition partition, Iterable&lt;MutableRecordBatch&gt; batches,
+                                         RecordFilter filter, ByteBuffer destinationBuffer, int maxRecordBatchSize,
+                                         BufferSupplier decompressionBufferSupplier) {
+<span class="fc" id="L159">        FilterResult filterResult = new FilterResult(destinationBuffer);</span>
+<span class="fc" id="L160">        ByteBufferOutputStream bufferOutputStream = new ByteBufferOutputStream(destinationBuffer);</span>
+
+<span class="fc bfc" id="L162" title="All 2 branches covered.">        for (MutableRecordBatch batch : batches) {</span>
+<span class="fc" id="L163">            long maxOffset = -1L;</span>
+<span class="fc" id="L164">            BatchRetention batchRetention = filter.checkBatchRetention(batch);</span>
+<span class="fc" id="L165">            filterResult.bytesRead += batch.sizeInBytes();</span>
+
+<span class="pc bpc" id="L167" title="1 of 2 branches missed.">            if (batchRetention == BatchRetention.DELETE)</span>
+<span class="nc" id="L168">                continue;</span>
+
+            // We use the absolute offset to decide whether to retain the message or not. Due to KAFKA-4298, we have to
+            // allow for the possibility that a previous version corrupted the log by writing a compressed record batch
+            // with a magic value not matching the magic of the records (magic &lt; 2). This will be fixed as we
+            // recopy the messages to the destination buffer.
+
+<span class="fc" id="L175">            byte batchMagic = batch.magic();</span>
+<span class="fc" id="L176">            boolean writeOriginalBatch = true;</span>
+<span class="fc" id="L177">            List&lt;Record&gt; retainedRecords = new ArrayList&lt;&gt;();</span>
+
+<span class="fc" id="L179">            try (final CloseableIterator&lt;Record&gt; iterator = batch.streamingIterator(decompressionBufferSupplier)) {</span>
+<span class="fc bfc" id="L180" title="All 2 branches covered.">                while (iterator.hasNext()) {</span>
+<span class="fc" id="L181">                    Record record = iterator.next();</span>
+<span class="fc" id="L182">                    filterResult.messagesRead += 1;</span>
+
+<span class="fc bfc" id="L184" title="All 2 branches covered.">                    if (filter.shouldRetainRecord(batch, record)) {</span>
+                        // Check for log corruption due to KAFKA-4298. If we find it, make sure that we overwrite
+                        // the corrupted batch with correct data.
+<span class="pc bpc" id="L187" title="1 of 2 branches missed.">                        if (!record.hasMagic(batchMagic))</span>
+<span class="nc" id="L188">                            writeOriginalBatch = false;</span>
+
+<span class="pc bpc" id="L190" title="1 of 2 branches missed.">                        if (record.offset() &gt; maxOffset)</span>
+<span class="fc" id="L191">                            maxOffset = record.offset();</span>
+
+<span class="fc" id="L193">                        retainedRecords.add(record);</span>
+                    } else {
+<span class="fc" id="L195">                        writeOriginalBatch = false;</span>
+                    }
+<span class="fc" id="L197">                }</span>
+            }
+
+<span class="pc bpc" id="L200" title="1 of 2 branches missed.">            if (!retainedRecords.isEmpty()) {</span>
+<span class="pc bpc" id="L201" title="1 of 2 branches missed.">                if (writeOriginalBatch) {</span>
+<span class="nc" id="L202">                    batch.writeTo(bufferOutputStream);</span>
+<span class="nc" id="L203">                    filterResult.updateRetainedBatchMetadata(batch, retainedRecords.size(), false);</span>
+                } else {
+<span class="fc" id="L205">                    MemoryRecordsBuilder builder = buildRetainedRecordsInto(batch, retainedRecords, bufferOutputStream);</span>
+<span class="fc" id="L206">                    MemoryRecords records = builder.build();</span>
+<span class="fc" id="L207">                    int filteredBatchSize = records.sizeInBytes();</span>
+<span class="pc bpc" id="L208" title="3 of 4 branches missed.">                    if (filteredBatchSize &gt; batch.sizeInBytes() &amp;&amp; filteredBatchSize &gt; maxRecordBatchSize)</span>
+<span class="nc" id="L209">                        log.warn(&quot;Record batch from {} with last offset {} exceeded max record batch size {} after cleaning &quot; +</span>
+                                        &quot;(new size is {}). Consumers with version earlier than 0.10.1.0 may need to &quot; +
+                                        &quot;increase their fetch sizes.&quot;,
+<span class="nc" id="L212">                                partition, batch.lastOffset(), maxRecordBatchSize, filteredBatchSize);</span>
+
+<span class="fc" id="L214">                    MemoryRecordsBuilder.RecordsInfo info = builder.info();</span>
+<span class="fc" id="L215">                    filterResult.updateRetainedBatchMetadata(info.maxTimestamp, info.shallowOffsetOfMaxTimestamp,</span>
+<span class="fc" id="L216">                            maxOffset, retainedRecords.size(), filteredBatchSize);</span>
+<span class="fc" id="L217">                }</span>
+<span class="nc bnc" id="L218" title="All 2 branches missed.">            } else if (batchRetention == BatchRetention.RETAIN_EMPTY) {</span>
+<span class="nc bnc" id="L219" title="All 2 branches missed.">                if (batchMagic &lt; RecordBatch.MAGIC_VALUE_V2)</span>
+<span class="nc" id="L220">                    throw new IllegalStateException(&quot;Empty batches are only supported for magic v2 and above&quot;);</span>
+
+<span class="nc" id="L222">                bufferOutputStream.ensureRemaining(DefaultRecordBatch.RECORD_BATCH_OVERHEAD);</span>
+<span class="nc" id="L223">                DefaultRecordBatch.writeEmptyHeader(bufferOutputStream.buffer(), batchMagic, batch.producerId(),</span>
+<span class="nc" id="L224">                        batch.producerEpoch(), batch.baseSequence(), batch.baseOffset(), batch.lastOffset(),</span>
+<span class="nc" id="L225">                        batch.partitionLeaderEpoch(), batch.timestampType(), batch.maxTimestamp(),</span>
+<span class="nc" id="L226">                        batch.isTransactional(), batch.isControlBatch());</span>
+<span class="nc" id="L227">                filterResult.updateRetainedBatchMetadata(batch, 0, true);</span>
+            }
+
+            // If we had to allocate a new buffer to fit the filtered buffer (see KAFKA-5316), return early to
+            // avoid the need for additional allocations.
+<span class="fc" id="L232">            ByteBuffer outputBuffer = bufferOutputStream.buffer();</span>
+<span class="pc bpc" id="L233" title="1 of 2 branches missed.">            if (outputBuffer != destinationBuffer) {</span>
+<span class="nc" id="L234">                filterResult.outputBuffer = outputBuffer;</span>
+<span class="nc" id="L235">                return filterResult;</span>
+            }
+<span class="fc" id="L237">        }</span>
+
+<span class="fc" id="L239">        return filterResult;</span>
+    }
+
+    private static MemoryRecordsBuilder buildRetainedRecordsInto(RecordBatch originalBatch,
+                                                                 List&lt;Record&gt; retainedRecords,
+                                                                 ByteBufferOutputStream bufferOutputStream) {
+<span class="fc" id="L245">        byte magic = originalBatch.magic();</span>
+<span class="fc" id="L246">        TimestampType timestampType = originalBatch.timestampType();</span>
+<span class="pc bpc" id="L247" title="1 of 2 branches missed.">        long logAppendTime = timestampType == TimestampType.LOG_APPEND_TIME ?</span>
+<span class="pc" id="L248">                originalBatch.maxTimestamp() : RecordBatch.NO_TIMESTAMP;</span>
+<span class="pc bpc" id="L249" title="1 of 2 branches missed.">        long baseOffset = magic &gt;= RecordBatch.MAGIC_VALUE_V2 ?</span>
+<span class="pc" id="L250">                originalBatch.baseOffset() : retainedRecords.get(0).offset();</span>
+
+<span class="fc" id="L252">        MemoryRecordsBuilder builder = new MemoryRecordsBuilder(bufferOutputStream, magic,</span>
+<span class="fc" id="L253">                originalBatch.compressionType(), timestampType, baseOffset, logAppendTime, originalBatch.producerId(),</span>
+<span class="fc" id="L254">                originalBatch.producerEpoch(), originalBatch.baseSequence(), originalBatch.isTransactional(),</span>
+<span class="fc" id="L255">                originalBatch.isControlBatch(), originalBatch.partitionLeaderEpoch(), bufferOutputStream.limit());</span>
+
+<span class="fc bfc" id="L257" title="All 2 branches covered.">        for (Record record : retainedRecords)</span>
+<span class="fc" id="L258">            builder.append(record);</span>
+
+<span class="pc bpc" id="L260" title="1 of 2 branches missed.">        if (magic &gt;= RecordBatch.MAGIC_VALUE_V2)</span>
+            // we must preserve the last offset from the initial batch in order to ensure that the
+            // last sequence number from the batch remains even after compaction. Otherwise, the producer
+            // could incorrectly see an out of sequence error.
+<span class="fc" id="L264">            builder.overrideLastOffset(originalBatch.lastOffset());</span>
+
+<span class="fc" id="L266">        return builder;</span>
+    }
+
+    /**
+     * Get the byte buffer that backs this instance for reading.
+     */
+    public ByteBuffer buffer() {
+<span class="fc" id="L273">        return buffer.duplicate();</span>
+    }
+
+    @Override
+    public Iterable&lt;MutableRecordBatch&gt; batches() {
+<span class="fc" id="L278">        return batches;</span>
+    }
+
+    @Override
+    public String toString() {
+<span class="nc" id="L283">        return &quot;MemoryRecords(size=&quot; + sizeInBytes() +</span>
+                &quot;, buffer=&quot; + buffer +
+                &quot;)&quot;;
+    }
+
+    @Override
+    public boolean equals(Object o) {
+<span class="nc bnc" id="L290" title="All 2 branches missed.">        if (this == o)</span>
+<span class="nc" id="L291">            return true;</span>
+<span class="nc bnc" id="L292" title="All 4 branches missed.">        if (o == null || getClass() != o.getClass())</span>
+<span class="nc" id="L293">            return false;</span>
+
+<span class="nc" id="L295">        MemoryRecords that = (MemoryRecords) o;</span>
+
+<span class="nc" id="L297">        return buffer.equals(that.buffer);</span>
+    }
+
+    @Override
+    public int hashCode() {
+<span class="nc" id="L302">        return buffer.hashCode();</span>
+    }
+
+<span class="fc" id="L305">    public static abstract class RecordFilter {</span>
+<span class="fc" id="L306">        public enum BatchRetention {</span>
+<span class="fc" id="L307">            DELETE, // Delete the batch without inspecting records</span>
+<span class="fc" id="L308">            RETAIN_EMPTY, // Retain the batch even if it is empty</span>
+<span class="fc" id="L309">            DELETE_EMPTY  // Delete the batch if it is empty</span>
+        }
+
+        /**
+         * Check whether the full batch can be discarded (i.e. whether we even need to
+         * check the records individually).
+         */
+        protected abstract BatchRetention checkBatchRetention(RecordBatch batch);
+
+        /**
+         * Check whether a record should be retained in the log. Note that {@link #checkBatchRetention(RecordBatch)}
+         * is used prior to checking individual record retention. Only records from batches which were not
+         * explicitly discarded with {@link BatchRetention#DELETE} will be considered.
+         */
+        protected abstract boolean shouldRetainRecord(RecordBatch recordBatch, Record record);
+    }
+
+    public static class FilterResult {
+        private ByteBuffer outputBuffer;
+<span class="fc" id="L328">        private int messagesRead = 0;</span>
+        // Note that `bytesRead` should contain only bytes from batches that have been processed, i.e. bytes from
+        // `messagesRead` and any discarded batches.
+<span class="fc" id="L331">        private int bytesRead = 0;</span>
+<span class="fc" id="L332">        private int messagesRetained = 0;</span>
+<span class="fc" id="L333">        private int bytesRetained = 0;</span>
+<span class="fc" id="L334">        private long maxOffset = -1L;</span>
+<span class="fc" id="L335">        private long maxTimestamp = RecordBatch.NO_TIMESTAMP;</span>
+<span class="fc" id="L336">        private long shallowOffsetOfMaxTimestamp = -1L;</span>
+
+<span class="fc" id="L338">        private FilterResult(ByteBuffer outputBuffer) {</span>
+<span class="fc" id="L339">            this.outputBuffer = outputBuffer;</span>
+<span class="fc" id="L340">        }</span>
+
+        private void updateRetainedBatchMetadata(MutableRecordBatch retainedBatch, int numMessagesInBatch, boolean headerOnly) {
+<span class="nc bnc" id="L343" title="All 2 branches missed.">            int bytesRetained = headerOnly ? DefaultRecordBatch.RECORD_BATCH_OVERHEAD : retainedBatch.sizeInBytes();</span>
+<span class="nc" id="L344">            updateRetainedBatchMetadata(retainedBatch.maxTimestamp(), retainedBatch.lastOffset(),</span>
+<span class="nc" id="L345">                    retainedBatch.lastOffset(), numMessagesInBatch, bytesRetained);</span>
+<span class="nc" id="L346">        }</span>
+
+        private void updateRetainedBatchMetadata(long maxTimestamp, long shallowOffsetOfMaxTimestamp, long maxOffset,
+                                                int messagesRetained, int bytesRetained) {
+<span class="fc" id="L350">            validateBatchMetadata(maxTimestamp, shallowOffsetOfMaxTimestamp, maxOffset);</span>
+<span class="pc bpc" id="L351" title="1 of 2 branches missed.">            if (maxTimestamp &gt; this.maxTimestamp) {</span>
+<span class="nc" id="L352">                this.maxTimestamp = maxTimestamp;</span>
+<span class="nc" id="L353">                this.shallowOffsetOfMaxTimestamp = shallowOffsetOfMaxTimestamp;</span>
+            }
+<span class="fc" id="L355">            this.maxOffset = Math.max(maxOffset, this.maxOffset);</span>
+<span class="fc" id="L356">            this.messagesRetained += messagesRetained;</span>
+<span class="fc" id="L357">            this.bytesRetained += bytesRetained;</span>
+<span class="fc" id="L358">        }</span>
+
+        private void validateBatchMetadata(long maxTimestamp, long shallowOffsetOfMaxTimestamp, long maxOffset) {
+<span class="pc bpc" id="L361" title="3 of 4 branches missed.">            if (maxTimestamp != RecordBatch.NO_TIMESTAMP &amp;&amp; shallowOffsetOfMaxTimestamp &lt; 0)</span>
+<span class="nc" id="L362">                throw new IllegalArgumentException(&quot;shallowOffset undefined for maximum timestamp &quot; + maxTimestamp);</span>
+<span class="pc bpc" id="L363" title="1 of 2 branches missed.">            if (maxOffset &lt; 0)</span>
+<span class="nc" id="L364">                throw new IllegalArgumentException(&quot;maxOffset undefined&quot;);</span>
+<span class="fc" id="L365">        }</span>
+
+        public ByteBuffer outputBuffer() {
+<span class="fc" id="L368">            return outputBuffer;</span>
+        }
+
+        public int messagesRead() {
+<span class="nc" id="L372">            return messagesRead;</span>
+        }
+
+        public int bytesRead() {
+<span class="nc" id="L376">            return bytesRead;</span>
+        }
+
+        public int messagesRetained() {
+<span class="nc" id="L380">            return messagesRetained;</span>
+        }
+
+        public int bytesRetained() {
+<span class="nc" id="L384">            return bytesRetained;</span>
+        }
+
+        public long maxOffset() {
+<span class="nc" id="L388">            return maxOffset;</span>
+        }
+
+        public long maxTimestamp() {
+<span class="nc" id="L392">            return maxTimestamp;</span>
+        }
+
+        public long shallowOffsetOfMaxTimestamp() {
+<span class="nc" id="L396">            return shallowOffsetOfMaxTimestamp;</span>
+        }
+    }
+
+    public static MemoryRecords readableRecords(ByteBuffer buffer) {
+<span class="fc" id="L401">        return new MemoryRecords(buffer);</span>
+    }
+
+    public static MemoryRecordsBuilder builder(ByteBuffer buffer,
+                                               CompressionType compressionType,
+                                               TimestampType timestampType,
+                                               long baseOffset) {
+<span class="fc" id="L408">        return builder(buffer, RecordBatch.CURRENT_MAGIC_VALUE, compressionType, timestampType, baseOffset);</span>
+    }
+
+    public static MemoryRecordsBuilder builder(ByteBuffer buffer,
+                                               CompressionType compressionType,
+                                               TimestampType timestampType,
+                                               long baseOffset,
+                                               int maxSize) {
+<span class="nc" id="L416">        long logAppendTime = RecordBatch.NO_TIMESTAMP;</span>
+<span class="nc bnc" id="L417" title="All 2 branches missed.">        if (timestampType == TimestampType.LOG_APPEND_TIME)</span>
+<span class="nc" id="L418">            logAppendTime = System.currentTimeMillis();</span>
+
+<span class="nc" id="L420">        return new MemoryRecordsBuilder(buffer, RecordBatch.CURRENT_MAGIC_VALUE, compressionType, timestampType, baseOffset,</span>
+            logAppendTime, RecordBatch.NO_PRODUCER_ID, RecordBatch.NO_PRODUCER_EPOCH, RecordBatch.NO_SEQUENCE,
+            false, false, RecordBatch.NO_PARTITION_LEADER_EPOCH, maxSize);
+    }
+
+    public static MemoryRecordsBuilder idempotentBuilder(ByteBuffer buffer,
+                                                         CompressionType compressionType,
+                                                         long baseOffset,
+                                                         long producerId,
+                                                         short producerEpoch,
+                                                         int baseSequence) {
+<span class="fc" id="L431">        return builder(buffer, RecordBatch.CURRENT_MAGIC_VALUE, compressionType, TimestampType.CREATE_TIME,</span>
+<span class="fc" id="L432">                baseOffset, System.currentTimeMillis(), producerId, producerEpoch, baseSequence);</span>
+    }
+
+    public static MemoryRecordsBuilder builder(ByteBuffer buffer,
+                                               byte magic,
+                                               CompressionType compressionType,
+                                               TimestampType timestampType,
+                                               long baseOffset,
+                                               long logAppendTime) {
+<span class="nc" id="L441">        return builder(buffer, magic, compressionType, timestampType, baseOffset, logAppendTime,</span>
+                RecordBatch.NO_PRODUCER_ID, RecordBatch.NO_PRODUCER_EPOCH, RecordBatch.NO_SEQUENCE, false,
+                RecordBatch.NO_PARTITION_LEADER_EPOCH);
+    }
+
+    public static MemoryRecordsBuilder builder(ByteBuffer buffer,
+                                               byte magic,
+                                               CompressionType compressionType,
+                                               TimestampType timestampType,
+                                               long baseOffset) {
+<span class="fc" id="L451">        long logAppendTime = RecordBatch.NO_TIMESTAMP;</span>
+<span class="pc bpc" id="L452" title="1 of 2 branches missed.">        if (timestampType == TimestampType.LOG_APPEND_TIME)</span>
+<span class="nc" id="L453">            logAppendTime = System.currentTimeMillis();</span>
+<span class="fc" id="L454">        return builder(buffer, magic, compressionType, timestampType, baseOffset, logAppendTime,</span>
+                RecordBatch.NO_PRODUCER_ID, RecordBatch.NO_PRODUCER_EPOCH, RecordBatch.NO_SEQUENCE, false,
+                RecordBatch.NO_PARTITION_LEADER_EPOCH);
+    }
+
+    public static MemoryRecordsBuilder builder(ByteBuffer buffer,
+                                               byte magic,
+                                               CompressionType compressionType,
+                                               TimestampType timestampType,
+                                               long baseOffset,
+                                               long logAppendTime,
+                                               int partitionLeaderEpoch) {
+<span class="fc" id="L466">        return builder(buffer, magic, compressionType, timestampType, baseOffset, logAppendTime,</span>
+                RecordBatch.NO_PRODUCER_ID, RecordBatch.NO_PRODUCER_EPOCH, RecordBatch.NO_SEQUENCE, false, partitionLeaderEpoch);
+    }
+
+    public static MemoryRecordsBuilder builder(ByteBuffer buffer,
+                                               CompressionType compressionType,
+                                               long baseOffset,
+                                               long producerId,
+                                               short producerEpoch,
+                                               int baseSequence,
+                                               boolean isTransactional) {
+<span class="nc" id="L477">        return builder(buffer, RecordBatch.CURRENT_MAGIC_VALUE, compressionType, TimestampType.CREATE_TIME, baseOffset,</span>
+                RecordBatch.NO_TIMESTAMP, producerId, producerEpoch, baseSequence, isTransactional,
+                RecordBatch.NO_PARTITION_LEADER_EPOCH);
+    }
+
+    public static MemoryRecordsBuilder builder(ByteBuffer buffer,
+                                               byte magic,
+                                               CompressionType compressionType,
+                                               TimestampType timestampType,
+                                               long baseOffset,
+                                               long logAppendTime,
+                                               long producerId,
+                                               short producerEpoch,
+                                               int baseSequence) {
+<span class="fc" id="L491">        return builder(buffer, magic, compressionType, timestampType, baseOffset, logAppendTime,</span>
+                producerId, producerEpoch, baseSequence, false, RecordBatch.NO_PARTITION_LEADER_EPOCH);
+    }
+
+    public static MemoryRecordsBuilder builder(ByteBuffer buffer,
+                                               byte magic,
+                                               CompressionType compressionType,
+                                               TimestampType timestampType,
+                                               long baseOffset,
+                                               long logAppendTime,
+                                               long producerId,
+                                               short producerEpoch,
+                                               int baseSequence,
+                                               boolean isTransactional,
+                                               int partitionLeaderEpoch) {
+<span class="fc" id="L506">        return builder(buffer, magic, compressionType, timestampType, baseOffset,</span>
+                logAppendTime, producerId, producerEpoch, baseSequence, isTransactional, false, partitionLeaderEpoch);
+    }
+
+    public static MemoryRecordsBuilder builder(ByteBuffer buffer,
+                                               byte magic,
+                                               CompressionType compressionType,
+                                               TimestampType timestampType,
+                                               long baseOffset,
+                                               long logAppendTime,
+                                               long producerId,
+                                               short producerEpoch,
+                                               int baseSequence,
+                                               boolean isTransactional,
+                                               boolean isControlBatch,
+                                               int partitionLeaderEpoch) {
+<span class="fc" id="L522">        return new MemoryRecordsBuilder(buffer, magic, compressionType, timestampType, baseOffset,</span>
+                logAppendTime, producerId, producerEpoch, baseSequence, isTransactional, isControlBatch, partitionLeaderEpoch,
+<span class="fc" id="L524">                buffer.remaining());</span>
+    }
+
+    public static MemoryRecords withRecords(CompressionType compressionType, SimpleRecord... records) {
+<span class="fc" id="L528">        return withRecords(RecordBatch.CURRENT_MAGIC_VALUE, compressionType, records);</span>
+    }
+
+    public static MemoryRecords withRecords(CompressionType compressionType, int partitionLeaderEpoch, SimpleRecord... records) {
+<span class="nc" id="L532">        return withRecords(RecordBatch.CURRENT_MAGIC_VALUE, 0L, compressionType, TimestampType.CREATE_TIME,</span>
+                RecordBatch.NO_PRODUCER_ID, RecordBatch.NO_PRODUCER_EPOCH, RecordBatch.NO_SEQUENCE,
+                partitionLeaderEpoch, false, records);
+    }
+
+    public static MemoryRecords withRecords(byte magic, CompressionType compressionType, SimpleRecord... records) {
+<span class="fc" id="L538">        return withRecords(magic, 0L, compressionType, TimestampType.CREATE_TIME, records);</span>
+    }
+
+    public static MemoryRecords withRecords(long initialOffset, CompressionType compressionType, SimpleRecord... records) {
+<span class="nc" id="L542">        return withRecords(RecordBatch.CURRENT_MAGIC_VALUE, initialOffset, compressionType, TimestampType.CREATE_TIME,</span>
+                records);
+    }
+
+    public static MemoryRecords withRecords(byte magic, long initialOffset, CompressionType compressionType, SimpleRecord... records) {
+<span class="nc" id="L547">        return withRecords(magic, initialOffset, compressionType, TimestampType.CREATE_TIME, records);</span>
+    }
+
+    public static MemoryRecords withRecords(long initialOffset, CompressionType compressionType, Integer partitionLeaderEpoch, SimpleRecord... records) {
+<span class="nc" id="L551">        return withRecords(RecordBatch.CURRENT_MAGIC_VALUE, initialOffset, compressionType, TimestampType.CREATE_TIME, RecordBatch.NO_PRODUCER_ID,</span>
+<span class="nc" id="L552">                RecordBatch.NO_PRODUCER_EPOCH, RecordBatch.NO_SEQUENCE, partitionLeaderEpoch, false, records);</span>
+    }
+
+    public static MemoryRecords withIdempotentRecords(CompressionType compressionType, long producerId,
+                                                      short producerEpoch, int baseSequence, SimpleRecord... records) {
+<span class="nc" id="L557">        return withRecords(RecordBatch.CURRENT_MAGIC_VALUE, 0L, compressionType, TimestampType.CREATE_TIME, producerId, producerEpoch,</span>
+                baseSequence, RecordBatch.NO_PARTITION_LEADER_EPOCH, false, records);
+    }
+
+    public static MemoryRecords withIdempotentRecords(byte magic, long initialOffset, CompressionType compressionType,
+                                                      long producerId, short producerEpoch, int baseSequence,
+                                                      int partitionLeaderEpoch, SimpleRecord... records) {
+<span class="nc" id="L564">        return withRecords(magic, initialOffset, compressionType, TimestampType.CREATE_TIME, producerId, producerEpoch,</span>
+                baseSequence, partitionLeaderEpoch, false, records);
+    }
+
+    public static MemoryRecords withIdempotentRecords(long initialOffset, CompressionType compressionType, long producerId,
+                                                      short producerEpoch, int baseSequence, int partitionLeaderEpoch,
+                                                      SimpleRecord... records) {
+<span class="nc" id="L571">        return withRecords(RecordBatch.CURRENT_MAGIC_VALUE, initialOffset, compressionType, TimestampType.CREATE_TIME,</span>
+                producerId, producerEpoch, baseSequence, partitionLeaderEpoch, false, records);
+    }
+
+    public static MemoryRecords withTransactionalRecords(CompressionType compressionType, long producerId,
+                                                         short producerEpoch, int baseSequence, SimpleRecord... records) {
+<span class="nc" id="L577">        return withRecords(RecordBatch.CURRENT_MAGIC_VALUE, 0L, compressionType, TimestampType.CREATE_TIME,</span>
+                producerId, producerEpoch, baseSequence, RecordBatch.NO_PARTITION_LEADER_EPOCH, true, records);
+    }
+
+    public static MemoryRecords withTransactionalRecords(byte magic, long initialOffset, CompressionType compressionType,
+                                                         long producerId, short producerEpoch, int baseSequence,
+                                                         int partitionLeaderEpoch, SimpleRecord... records) {
+<span class="nc" id="L584">        return withRecords(magic, initialOffset, compressionType, TimestampType.CREATE_TIME, producerId, producerEpoch,</span>
+                baseSequence, partitionLeaderEpoch, true, records);
+    }
+
+    public static MemoryRecords withTransactionalRecords(long initialOffset, CompressionType compressionType, long producerId,
+                                                         short producerEpoch, int baseSequence, int partitionLeaderEpoch,
+                                                         SimpleRecord... records) {
+<span class="nc" id="L591">        return withTransactionalRecords(RecordBatch.CURRENT_MAGIC_VALUE, initialOffset, compressionType,</span>
+                producerId, producerEpoch, baseSequence, partitionLeaderEpoch, records);
+    }
+
+    public static MemoryRecords withRecords(byte magic, long initialOffset, CompressionType compressionType,
+                                            TimestampType timestampType, SimpleRecord... records) {
+<span class="fc" id="L597">        return withRecords(magic, initialOffset, compressionType, timestampType, RecordBatch.NO_PRODUCER_ID,</span>
+                RecordBatch.NO_PRODUCER_EPOCH, RecordBatch.NO_SEQUENCE, RecordBatch.NO_PARTITION_LEADER_EPOCH,
+                false, records);
+    }
+
+    public static MemoryRecords withRecords(byte magic, long initialOffset, CompressionType compressionType,
+                                            TimestampType timestampType, long producerId, short producerEpoch,
+                                            int baseSequence, int partitionLeaderEpoch, boolean isTransactional,
+                                            SimpleRecord... records) {
+<span class="pc bpc" id="L606" title="1 of 2 branches missed.">        if (records.length == 0)</span>
+<span class="nc" id="L607">            return MemoryRecords.EMPTY;</span>
+<span class="fc" id="L608">        int sizeEstimate = AbstractRecords.estimateSizeInBytes(magic, compressionType, Arrays.asList(records));</span>
+<span class="fc" id="L609">        ByteBufferOutputStream bufferStream = new ByteBufferOutputStream(sizeEstimate);</span>
+<span class="fc" id="L610">        long logAppendTime = RecordBatch.NO_TIMESTAMP;</span>
+<span class="pc bpc" id="L611" title="1 of 2 branches missed.">        if (timestampType == TimestampType.LOG_APPEND_TIME)</span>
+<span class="nc" id="L612">            logAppendTime = System.currentTimeMillis();</span>
+<span class="fc" id="L613">        MemoryRecordsBuilder builder = new MemoryRecordsBuilder(bufferStream, magic, compressionType, timestampType,</span>
+                initialOffset, logAppendTime, producerId, producerEpoch, baseSequence, isTransactional, false,
+                partitionLeaderEpoch, sizeEstimate);
+<span class="fc bfc" id="L616" title="All 2 branches covered.">        for (SimpleRecord record : records)</span>
+<span class="fc" id="L617">            builder.append(record);</span>
+<span class="fc" id="L618">        return builder.build();</span>
+    }
+
+    public static MemoryRecords withEndTransactionMarker(long producerId, short producerEpoch, EndTransactionMarker marker) {
+<span class="nc" id="L622">        return withEndTransactionMarker(0L, System.currentTimeMillis(), RecordBatch.NO_PARTITION_LEADER_EPOCH,</span>
+                producerId, producerEpoch, marker);
+    }
+
+    public static MemoryRecords withEndTransactionMarker(long timestamp, long producerId, short producerEpoch,
+                                                         EndTransactionMarker marker) {
+<span class="nc" id="L628">        return withEndTransactionMarker(0L, timestamp, RecordBatch.NO_PARTITION_LEADER_EPOCH, producerId,</span>
+                producerEpoch, marker);
+    }
+
+    public static MemoryRecords withEndTransactionMarker(long initialOffset, long timestamp, int partitionLeaderEpoch,
+                                                         long producerId, short producerEpoch,
+                                                         EndTransactionMarker marker) {
+<span class="nc" id="L635">        int endTxnMarkerBatchSize = DefaultRecordBatch.RECORD_BATCH_OVERHEAD +</span>
+                EndTransactionMarker.CURRENT_END_TXN_SCHEMA_RECORD_SIZE;
+<span class="nc" id="L637">        ByteBuffer buffer = ByteBuffer.allocate(endTxnMarkerBatchSize);</span>
+<span class="nc" id="L638">        writeEndTransactionalMarker(buffer, initialOffset, timestamp, partitionLeaderEpoch, producerId,</span>
+                producerEpoch, marker);
+<span class="nc" id="L640">        buffer.flip();</span>
+<span class="nc" id="L641">        return MemoryRecords.readableRecords(buffer);</span>
+    }
+
+    public static void writeEndTransactionalMarker(ByteBuffer buffer, long initialOffset, long timestamp,
+                                                   int partitionLeaderEpoch, long producerId, short producerEpoch,
+                                                   EndTransactionMarker marker) {
+<span class="fc" id="L647">        boolean isTransactional = true;</span>
+<span class="fc" id="L648">        try (MemoryRecordsBuilder builder = new MemoryRecordsBuilder(buffer, RecordBatch.CURRENT_MAGIC_VALUE, CompressionType.NONE,</span>
+                TimestampType.CREATE_TIME, initialOffset, timestamp, producerId, producerEpoch,
+                RecordBatch.NO_SEQUENCE, isTransactional, true, partitionLeaderEpoch,
+<span class="fc" id="L651">                buffer.capacity())</span>
+        ) {
+<span class="fc" id="L653">            builder.appendEndTxnMarker(timestamp, marker);</span>
+        }
+<span class="fc" id="L655">    }</span>
+
+    public static MemoryRecords withLeaderChangeMessage(
+        long initialOffset,
+        long timestamp,
+        int leaderEpoch,
+        ByteBuffer buffer,
+        LeaderChangeMessage leaderChangeMessage
+    ) {
+<span class="nc" id="L664">        writeLeaderChangeMessage(buffer, initialOffset, timestamp, leaderEpoch, leaderChangeMessage);</span>
+<span class="nc" id="L665">        buffer.flip();</span>
+<span class="nc" id="L666">        return MemoryRecords.readableRecords(buffer);</span>
+    }
+
+    private static void writeLeaderChangeMessage(ByteBuffer buffer,
+                                                 long initialOffset,
+                                                 long timestamp,
+                                                 int leaderEpoch,
+                                                 LeaderChangeMessage leaderChangeMessage) {
+<span class="nc" id="L674">        try (MemoryRecordsBuilder builder = new MemoryRecordsBuilder(</span>
+            buffer, RecordBatch.CURRENT_MAGIC_VALUE, CompressionType.NONE,
+            TimestampType.CREATE_TIME, initialOffset, timestamp,
+            RecordBatch.NO_PRODUCER_ID, RecordBatch.NO_PRODUCER_EPOCH, RecordBatch.NO_SEQUENCE,
+<span class="nc" id="L678">            false, true, leaderEpoch, buffer.capacity())</span>
+        ) {
+<span class="nc" id="L680">            builder.appendLeaderChangeMessage(timestamp, leaderChangeMessage);</span>
+        }
+<span class="nc" id="L682">    }</span>
+
+    public static MemoryRecords withSnapshotHeaderRecord(
+        long initialOffset,
+        long timestamp,
+        int leaderEpoch,
+        ByteBuffer buffer,
+        SnapshotHeaderRecord snapshotHeaderRecord
+    ) {
+<span class="nc" id="L691">        writeSnapshotHeaderRecord(buffer, initialOffset, timestamp, leaderEpoch, snapshotHeaderRecord);</span>
+<span class="nc" id="L692">        buffer.flip();</span>
+<span class="nc" id="L693">        return MemoryRecords.readableRecords(buffer);</span>
+    }
+
+    private static void writeSnapshotHeaderRecord(ByteBuffer buffer,
+        long initialOffset,
+        long timestamp,
+        int leaderEpoch,
+        SnapshotHeaderRecord snapshotHeaderRecord
+    ) {
+<span class="nc" id="L702">        try (MemoryRecordsBuilder builder = new MemoryRecordsBuilder(</span>
+            buffer, RecordBatch.CURRENT_MAGIC_VALUE, CompressionType.NONE,
+            TimestampType.CREATE_TIME, initialOffset, timestamp,
+            RecordBatch.NO_PRODUCER_ID, RecordBatch.NO_PRODUCER_EPOCH, RecordBatch.NO_SEQUENCE,
+<span class="nc" id="L706">            false, true, leaderEpoch, buffer.capacity())</span>
+        ) {
+<span class="nc" id="L708">            builder.appendSnapshotHeaderMessage(timestamp, snapshotHeaderRecord);</span>
+        }
+<span class="nc" id="L710">    }</span>
+
+    public static MemoryRecords withSnapshotFooterRecord(
+        long initialOffset,
+        long timestamp,
+        int leaderEpoch,
+        ByteBuffer buffer,
+        SnapshotFooterRecord snapshotFooterRecord
+    ) {
+<span class="nc" id="L719">        writeSnapshotFooterRecord(buffer, initialOffset, timestamp, leaderEpoch, snapshotFooterRecord);</span>
+<span class="nc" id="L720">        buffer.flip();</span>
+<span class="nc" id="L721">        return MemoryRecords.readableRecords(buffer);</span>
+    }
+
+    private static void writeSnapshotFooterRecord(ByteBuffer buffer,
+        long initialOffset,
+        long timestamp,
+        int leaderEpoch,
+        SnapshotFooterRecord snapshotFooterRecord
+    ) {
+<span class="nc" id="L730">        try (MemoryRecordsBuilder builder = new MemoryRecordsBuilder(</span>
+            buffer, RecordBatch.CURRENT_MAGIC_VALUE, CompressionType.NONE,
+            TimestampType.CREATE_TIME, initialOffset, timestamp,
+            RecordBatch.NO_PRODUCER_ID, RecordBatch.NO_PRODUCER_EPOCH, RecordBatch.NO_SEQUENCE,
+<span class="nc" id="L734">            false, true, leaderEpoch, buffer.capacity())</span>
+        ) {
+<span class="nc" id="L736">            builder.appendSnapshotFooterMessage(timestamp, snapshotFooterRecord);</span>
+        }
+<span class="nc" id="L738">    }</span>
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

@@ -1,0 +1,277 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>ProduceRequest.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common.requests</a> &gt; <span class="el_source">ProduceRequest.java</span></div><h1>ProduceRequest.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.common.requests;
+
+import org.apache.kafka.common.InvalidRecordException;
+import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.errors.UnsupportedCompressionTypeException;
+import org.apache.kafka.common.message.ProduceRequestData;
+import org.apache.kafka.common.message.ProduceResponseData;
+import org.apache.kafka.common.protocol.ApiKeys;
+import org.apache.kafka.common.protocol.ByteBufferAccessor;
+import org.apache.kafka.common.protocol.Errors;
+import org.apache.kafka.common.record.BaseRecords;
+import org.apache.kafka.common.record.CompressionType;
+import org.apache.kafka.common.record.RecordBatch;
+import org.apache.kafka.common.record.Records;
+import org.apache.kafka.common.utils.Utils;
+
+import java.nio.ByteBuffer;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.Iterator;
+import java.util.Map;
+import java.util.stream.Collectors;
+
+import static org.apache.kafka.common.requests.ProduceResponse.INVALID_OFFSET;
+
+public class ProduceRequest extends AbstractRequest {
+
+    public static Builder forMagic(byte magic, ProduceRequestData data) {
+        // Message format upgrades correspond with a bump in the produce request version. Older
+        // message format versions are generally not supported by the produce request versions
+        // following the bump.
+
+        final short minVersion;
+        final short maxVersion;
+<span class="nc bnc" id="L51" title="All 2 branches missed.">        if (magic &lt; RecordBatch.MAGIC_VALUE_V2) {</span>
+<span class="nc" id="L52">            minVersion = 2;</span>
+<span class="nc" id="L53">            maxVersion = 2;</span>
+        } else {
+<span class="nc" id="L55">            minVersion = 3;</span>
+<span class="nc" id="L56">            maxVersion = ApiKeys.PRODUCE.latestVersion();</span>
+        }
+<span class="nc" id="L58">        return new Builder(minVersion, maxVersion, data);</span>
+    }
+
+    public static Builder forCurrentMagic(ProduceRequestData data) {
+<span class="nc" id="L62">        return forMagic(RecordBatch.CURRENT_MAGIC_VALUE, data);</span>
+    }
+
+    public static class Builder extends AbstractRequest.Builder&lt;ProduceRequest&gt; {
+        private final ProduceRequestData data;
+
+        public Builder(short minVersion,
+                       short maxVersion,
+                       ProduceRequestData data) {
+<span class="nc" id="L71">            super(ApiKeys.PRODUCE, minVersion, maxVersion);</span>
+<span class="nc" id="L72">            this.data = data;</span>
+<span class="nc" id="L73">        }</span>
+
+        @Override
+        public ProduceRequest build(short version) {
+<span class="nc" id="L77">            return build(version, true);</span>
+        }
+
+        // Visible for testing only
+        public ProduceRequest buildUnsafe(short version) {
+<span class="nc" id="L82">            return build(version, false);</span>
+        }
+
+        private ProduceRequest build(short version, boolean validate) {
+<span class="nc bnc" id="L86" title="All 2 branches missed.">            if (validate) {</span>
+                // Validate the given records first
+<span class="nc" id="L88">                data.topicData().forEach(tpd -&gt;</span>
+<span class="nc" id="L89">                        tpd.partitionData().forEach(partitionProduceData -&gt;</span>
+<span class="nc" id="L90">                                ProduceRequest.validateRecords(version, partitionProduceData.records())));</span>
+            }
+<span class="nc" id="L92">            return new ProduceRequest(data, version);</span>
+        }
+
+        @Override
+        public String toString() {
+<span class="nc" id="L97">            StringBuilder bld = new StringBuilder();</span>
+<span class="nc" id="L98">            bld.append(&quot;(type=ProduceRequest&quot;)</span>
+<span class="nc" id="L99">                    .append(&quot;, acks=&quot;).append(data.acks())</span>
+<span class="nc" id="L100">                    .append(&quot;, timeout=&quot;).append(data.timeoutMs())</span>
+<span class="nc" id="L101">                    .append(&quot;, partitionRecords=(&quot;).append(data.topicData().stream().flatMap(d -&gt; d.partitionData().stream()).collect(Collectors.toList()))</span>
+<span class="nc bnc" id="L102" title="All 2 branches missed.">                    .append(&quot;), transactionalId='&quot;).append(data.transactionalId() != null ? data.transactionalId() : &quot;&quot;)</span>
+<span class="nc" id="L103">                    .append(&quot;'&quot;);</span>
+<span class="nc" id="L104">            return bld.toString();</span>
+        }
+    }
+
+    /**
+     * We have to copy acks, timeout, transactionalId and partitionSizes from data since data maybe reset to eliminate
+     * the reference to ByteBuffer but those metadata are still useful.
+     */
+    private final short acks;
+    private final int timeout;
+    private final String transactionalId;
+    // This is set to null by `clearPartitionRecords` to prevent unnecessary memory retention when a produce request is
+    // put in the purgatory (due to client throttling, it can take a while before the response is sent).
+    // Care should be taken in methods that use this field.
+    private volatile ProduceRequestData data;
+    // the partitionSizes is lazily initialized since it is used by server-side in production.
+    private volatile Map&lt;TopicPartition, Integer&gt; partitionSizes;
+
+    public ProduceRequest(ProduceRequestData produceRequestData, short version) {
+<span class="nc" id="L123">        super(ApiKeys.PRODUCE, version);</span>
+<span class="nc" id="L124">        this.data = produceRequestData;</span>
+<span class="nc" id="L125">        this.acks = data.acks();</span>
+<span class="nc" id="L126">        this.timeout = data.timeoutMs();</span>
+<span class="nc" id="L127">        this.transactionalId = data.transactionalId();</span>
+<span class="nc" id="L128">    }</span>
+
+    // visible for testing
+    Map&lt;TopicPartition, Integer&gt; partitionSizes() {
+<span class="nc bnc" id="L132" title="All 2 branches missed.">        if (partitionSizes == null) {</span>
+            // this method may be called by different thread (see the comment on data)
+<span class="nc" id="L134">            synchronized (this) {</span>
+<span class="nc bnc" id="L135" title="All 2 branches missed.">                if (partitionSizes == null) {</span>
+<span class="nc" id="L136">                    partitionSizes = new HashMap&lt;&gt;();</span>
+<span class="nc" id="L137">                    data.topicData().forEach(topicData -&gt;</span>
+<span class="nc" id="L138">                        topicData.partitionData().forEach(partitionData -&gt;</span>
+<span class="nc" id="L139">                            partitionSizes.compute(new TopicPartition(topicData.name(), partitionData.index()),</span>
+                                (ignored, previousValue) -&gt;
+<span class="nc bnc" id="L141" title="All 2 branches missed.">                                    partitionData.records().sizeInBytes() + (previousValue == null ? 0 : previousValue))</span>
+                        )
+                    );
+                }
+<span class="nc" id="L145">            }</span>
+        }
+<span class="nc" id="L147">        return partitionSizes;</span>
+    }
+
+    /**
+     * @return data or IllegalStateException if the data is removed (to prevent unnecessary memory retention).
+     */
+    @Override
+    public ProduceRequestData data() {
+        // Store it in a local variable to protect against concurrent updates
+<span class="nc" id="L156">        ProduceRequestData tmp = data;</span>
+<span class="nc bnc" id="L157" title="All 2 branches missed.">        if (tmp == null)</span>
+<span class="nc" id="L158">            throw new IllegalStateException(&quot;The partition records are no longer available because clearPartitionRecords() has been invoked.&quot;);</span>
+<span class="nc" id="L159">        return tmp;</span>
+    }
+
+    @Override
+    public String toString(boolean verbose) {
+        // Use the same format as `Struct.toString()`
+<span class="nc" id="L165">        StringBuilder bld = new StringBuilder();</span>
+<span class="nc" id="L166">        bld.append(&quot;{acks=&quot;).append(acks)</span>
+<span class="nc" id="L167">                .append(&quot;,timeout=&quot;).append(timeout);</span>
+
+<span class="nc bnc" id="L169" title="All 2 branches missed.">        if (verbose)</span>
+<span class="nc" id="L170">            bld.append(&quot;,partitionSizes=&quot;).append(Utils.mkString(partitionSizes(), &quot;[&quot;, &quot;]&quot;, &quot;=&quot;, &quot;,&quot;));</span>
+        else
+<span class="nc" id="L172">            bld.append(&quot;,numPartitions=&quot;).append(partitionSizes().size());</span>
+
+<span class="nc" id="L174">        bld.append(&quot;}&quot;);</span>
+<span class="nc" id="L175">        return bld.toString();</span>
+    }
+
+    @Override
+    public ProduceResponse getErrorResponse(int throttleTimeMs, Throwable e) {
+        /* In case the producer doesn't actually want any response */
+<span class="nc bnc" id="L181" title="All 2 branches missed.">        if (acks == 0) return null;</span>
+<span class="nc" id="L182">        ApiError apiError = ApiError.fromThrowable(e);</span>
+<span class="nc" id="L183">        ProduceResponseData data = new ProduceResponseData().setThrottleTimeMs(throttleTimeMs);</span>
+<span class="nc" id="L184">        partitionSizes().forEach((tp, ignored) -&gt; {</span>
+<span class="nc" id="L185">            ProduceResponseData.TopicProduceResponse tpr = data.responses().find(tp.topic());</span>
+<span class="nc bnc" id="L186" title="All 2 branches missed.">            if (tpr == null) {</span>
+<span class="nc" id="L187">                tpr = new ProduceResponseData.TopicProduceResponse().setName(tp.topic());</span>
+<span class="nc" id="L188">                data.responses().add(tpr);</span>
+            }
+<span class="nc" id="L190">            tpr.partitionResponses().add(new ProduceResponseData.PartitionProduceResponse()</span>
+<span class="nc" id="L191">                    .setIndex(tp.partition())</span>
+<span class="nc" id="L192">                    .setRecordErrors(Collections.emptyList())</span>
+<span class="nc" id="L193">                    .setBaseOffset(INVALID_OFFSET)</span>
+<span class="nc" id="L194">                    .setLogAppendTimeMs(RecordBatch.NO_TIMESTAMP)</span>
+<span class="nc" id="L195">                    .setLogStartOffset(INVALID_OFFSET)</span>
+<span class="nc" id="L196">                    .setErrorMessage(apiError.message())</span>
+<span class="nc" id="L197">                    .setErrorCode(apiError.error().code()));</span>
+<span class="nc" id="L198">        });</span>
+<span class="nc" id="L199">        return new ProduceResponse(data);</span>
+    }
+
+    @Override
+    public Map&lt;Errors, Integer&gt; errorCounts(Throwable e) {
+<span class="nc" id="L204">        Errors error = Errors.forException(e);</span>
+<span class="nc" id="L205">        return Collections.singletonMap(error, partitionSizes().size());</span>
+    }
+
+    public short acks() {
+<span class="nc" id="L209">        return acks;</span>
+    }
+
+    public int timeout() {
+<span class="nc" id="L213">        return timeout;</span>
+    }
+
+    public String transactionalId() {
+<span class="nc" id="L217">        return transactionalId;</span>
+    }
+
+    public void clearPartitionRecords() {
+        // lazily initialize partitionSizes.
+<span class="nc" id="L222">        partitionSizes();</span>
+<span class="nc" id="L223">        data = null;</span>
+<span class="nc" id="L224">    }</span>
+
+    public static void validateRecords(short version, BaseRecords baseRecords) {
+<span class="nc bnc" id="L227" title="All 2 branches missed.">        if (version &gt;= 3) {</span>
+<span class="nc bnc" id="L228" title="All 2 branches missed.">            if (baseRecords instanceof Records) {</span>
+<span class="nc" id="L229">                Records records = (Records) baseRecords;</span>
+<span class="nc" id="L230">                Iterator&lt;? extends RecordBatch&gt; iterator = records.batches().iterator();</span>
+<span class="nc bnc" id="L231" title="All 2 branches missed.">                if (!iterator.hasNext())</span>
+<span class="nc" id="L232">                    throw new InvalidRecordException(&quot;Produce requests with version &quot; + version + &quot; must have at least &quot; +</span>
+                            &quot;one record batch&quot;);
+
+<span class="nc" id="L235">                RecordBatch entry = iterator.next();</span>
+<span class="nc bnc" id="L236" title="All 2 branches missed.">                if (entry.magic() != RecordBatch.MAGIC_VALUE_V2)</span>
+<span class="nc" id="L237">                    throw new InvalidRecordException(&quot;Produce requests with version &quot; + version + &quot; are only allowed to &quot; +</span>
+                            &quot;contain record batches with magic version 2&quot;);
+<span class="nc bnc" id="L239" title="All 4 branches missed.">                if (version &lt; 7 &amp;&amp; entry.compressionType() == CompressionType.ZSTD) {</span>
+<span class="nc" id="L240">                    throw new UnsupportedCompressionTypeException(&quot;Produce requests with version &quot; + version + &quot; are not allowed to &quot; +</span>
+                            &quot;use ZStandard compression&quot;);
+                }
+
+<span class="nc bnc" id="L244" title="All 2 branches missed.">                if (iterator.hasNext())</span>
+<span class="nc" id="L245">                    throw new InvalidRecordException(&quot;Produce requests with version &quot; + version + &quot; are only allowed to &quot; +</span>
+                            &quot;contain exactly one record batch&quot;);
+            }
+        }
+
+        // Note that we do not do similar validation for older versions to ensure compatibility with
+        // clients which send the wrong magic version in the wrong version of the produce request. The broker
+        // did not do this validation before, so we maintain that behavior here.
+<span class="nc" id="L253">    }</span>
+
+    public static ProduceRequest parse(ByteBuffer buffer, short version) {
+<span class="nc" id="L256">        return new ProduceRequest(new ProduceRequestData(new ByteBufferAccessor(buffer), version), version);</span>
+    }
+
+    public static byte requiredMagicForVersion(short produceRequestVersion) {
+<span class="pc bpc" id="L260" title="2 of 4 branches missed.">        if (produceRequestVersion &lt; ApiKeys.PRODUCE.oldestVersion() || produceRequestVersion &gt; ApiKeys.PRODUCE.latestVersion())</span>
+<span class="nc" id="L261">            throw new IllegalArgumentException(&quot;Magic value to use for produce request version &quot; +</span>
+                    produceRequestVersion + &quot; is not known&quot;);
+
+<span class="pc bpc" id="L264" title="2 of 3 branches missed.">        switch (produceRequestVersion) {</span>
+            case 0:
+            case 1:
+<span class="nc" id="L267">                return RecordBatch.MAGIC_VALUE_V0;</span>
+
+            case 2:
+<span class="nc" id="L270">                return RecordBatch.MAGIC_VALUE_V1;</span>
+
+            default:
+<span class="fc" id="L273">                return RecordBatch.MAGIC_VALUE_V2;</span>
+        }
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

@@ -1,0 +1,977 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>AlterConfigsRequestData.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common.message</a> &gt; <span class="el_source">AlterConfigsRequestData.java</span></div><h1>AlterConfigsRequestData.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+// THIS CODE IS AUTOMATICALLY GENERATED.  DO NOT EDIT.
+
+package org.apache.kafka.common.message;
+
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Iterator;
+import java.util.List;
+import org.apache.kafka.common.errors.UnsupportedVersionException;
+import org.apache.kafka.common.protocol.ApiMessage;
+import org.apache.kafka.common.protocol.Message;
+import org.apache.kafka.common.protocol.MessageSizeAccumulator;
+import org.apache.kafka.common.protocol.MessageUtil;
+import org.apache.kafka.common.protocol.ObjectSerializationCache;
+import org.apache.kafka.common.protocol.Readable;
+import org.apache.kafka.common.protocol.Writable;
+import org.apache.kafka.common.protocol.types.ArrayOf;
+import org.apache.kafka.common.protocol.types.CompactArrayOf;
+import org.apache.kafka.common.protocol.types.Field;
+import org.apache.kafka.common.protocol.types.RawTaggedField;
+import org.apache.kafka.common.protocol.types.RawTaggedFieldWriter;
+import org.apache.kafka.common.protocol.types.Schema;
+import org.apache.kafka.common.protocol.types.Type;
+import org.apache.kafka.common.utils.ByteUtils;
+import org.apache.kafka.common.utils.ImplicitLinkedHashCollection;
+import org.apache.kafka.common.utils.ImplicitLinkedHashMultiCollection;
+
+import static org.apache.kafka.common.protocol.types.Field.TaggedFieldsSection;
+
+
+public class AlterConfigsRequestData implements ApiMessage {
+    AlterConfigsResourceCollection resources;
+    boolean validateOnly;
+    private List&lt;RawTaggedField&gt; _unknownTaggedFields;
+    
+<span class="fc" id="L53">    public static final Schema SCHEMA_0 =</span>
+        new Schema(
+            new Field(&quot;resources&quot;, new ArrayOf(AlterConfigsResource.SCHEMA_0), &quot;The updates for each resource.&quot;),
+            new Field(&quot;validate_only&quot;, Type.BOOLEAN, &quot;True if we should validate the request, but not change the configurations.&quot;)
+        );
+    
+<span class="fc" id="L59">    public static final Schema SCHEMA_1 = SCHEMA_0;</span>
+    
+<span class="fc" id="L61">    public static final Schema SCHEMA_2 =</span>
+        new Schema(
+            new Field(&quot;resources&quot;, new CompactArrayOf(AlterConfigsResource.SCHEMA_2), &quot;The updates for each resource.&quot;),
+            new Field(&quot;validate_only&quot;, Type.BOOLEAN, &quot;True if we should validate the request, but not change the configurations.&quot;),
+<span class="fc" id="L65">            TaggedFieldsSection.of(</span>
+            )
+        );
+    
+<span class="fc" id="L69">    public static final Schema[] SCHEMAS = new Schema[] {</span>
+        SCHEMA_0,
+        SCHEMA_1,
+        SCHEMA_2
+    };
+    
+    public static final short LOWEST_SUPPORTED_VERSION = 0;
+    public static final short HIGHEST_SUPPORTED_VERSION = 2;
+    
+<span class="nc" id="L78">    public AlterConfigsRequestData(Readable _readable, short _version) {</span>
+<span class="nc" id="L79">        read(_readable, _version);</span>
+<span class="nc" id="L80">    }</span>
+    
+<span class="nc" id="L82">    public AlterConfigsRequestData() {</span>
+<span class="nc" id="L83">        this.resources = new AlterConfigsResourceCollection(0);</span>
+<span class="nc" id="L84">        this.validateOnly = false;</span>
+<span class="nc" id="L85">    }</span>
+    
+    @Override
+    public short apiKey() {
+<span class="nc" id="L89">        return 33;</span>
+    }
+    
+    @Override
+    public short lowestSupportedVersion() {
+<span class="nc" id="L94">        return 0;</span>
+    }
+    
+    @Override
+    public short highestSupportedVersion() {
+<span class="nc" id="L99">        return 2;</span>
+    }
+    
+    @Override
+    public void read(Readable _readable, short _version) {
+        {
+<span class="nc bnc" id="L105" title="All 2 branches missed.">            if (_version &gt;= 2) {</span>
+                int arrayLength;
+<span class="nc" id="L107">                arrayLength = _readable.readUnsignedVarint() - 1;</span>
+<span class="nc bnc" id="L108" title="All 2 branches missed.">                if (arrayLength &lt; 0) {</span>
+<span class="nc" id="L109">                    throw new RuntimeException(&quot;non-nullable field resources was serialized as null&quot;);</span>
+                } else {
+<span class="nc" id="L111">                    AlterConfigsResourceCollection newCollection = new AlterConfigsResourceCollection(arrayLength);</span>
+<span class="nc bnc" id="L112" title="All 2 branches missed.">                    for (int i = 0; i &lt; arrayLength; i++) {</span>
+<span class="nc" id="L113">                        newCollection.add(new AlterConfigsResource(_readable, _version));</span>
+                    }
+<span class="nc" id="L115">                    this.resources = newCollection;</span>
+                }
+<span class="nc" id="L117">            } else {</span>
+                int arrayLength;
+<span class="nc" id="L119">                arrayLength = _readable.readInt();</span>
+<span class="nc bnc" id="L120" title="All 2 branches missed.">                if (arrayLength &lt; 0) {</span>
+<span class="nc" id="L121">                    throw new RuntimeException(&quot;non-nullable field resources was serialized as null&quot;);</span>
+                } else {
+<span class="nc" id="L123">                    AlterConfigsResourceCollection newCollection = new AlterConfigsResourceCollection(arrayLength);</span>
+<span class="nc bnc" id="L124" title="All 2 branches missed.">                    for (int i = 0; i &lt; arrayLength; i++) {</span>
+<span class="nc" id="L125">                        newCollection.add(new AlterConfigsResource(_readable, _version));</span>
+                    }
+<span class="nc" id="L127">                    this.resources = newCollection;</span>
+                }
+            }
+        }
+<span class="nc bnc" id="L131" title="All 2 branches missed.">        this.validateOnly = _readable.readByte() != 0;</span>
+<span class="nc" id="L132">        this._unknownTaggedFields = null;</span>
+<span class="nc bnc" id="L133" title="All 2 branches missed.">        if (_version &gt;= 2) {</span>
+<span class="nc" id="L134">            int _numTaggedFields = _readable.readUnsignedVarint();</span>
+<span class="nc bnc" id="L135" title="All 2 branches missed.">            for (int _i = 0; _i &lt; _numTaggedFields; _i++) {</span>
+<span class="nc" id="L136">                int _tag = _readable.readUnsignedVarint();</span>
+<span class="nc" id="L137">                int _size = _readable.readUnsignedVarint();</span>
+<span class="nc" id="L138">                switch (_tag) {</span>
+                    default:
+<span class="nc" id="L140">                        this._unknownTaggedFields = _readable.readUnknownTaggedField(this._unknownTaggedFields, _tag, _size);</span>
+                        break;
+                }
+            }
+        }
+<span class="nc" id="L145">    }</span>
+    
+    @Override
+    public void write(Writable _writable, ObjectSerializationCache _cache, short _version) {
+<span class="nc" id="L149">        doWrite(_writable, _cache, _version);</span>
+<span class="nc" id="L150">    }</span>
+    
+    public void doWrite(Writable _writable, ObjectSerializationCache _cache, short _version) {
+<span class="nc" id="L153">        int _numTaggedFields = 0;</span>
+<span class="nc bnc" id="L154" title="All 2 branches missed.">        if (_version &gt;= 2) {</span>
+<span class="nc" id="L155">            _writable.writeUnsignedVarint(resources.size() + 1);</span>
+<span class="nc bnc" id="L156" title="All 2 branches missed.">            for (AlterConfigsResource resourcesElement : resources) {</span>
+<span class="nc" id="L157">                resourcesElement.write(_writable, _cache, _version);</span>
+<span class="nc" id="L158">            }</span>
+        } else {
+<span class="nc" id="L160">            _writable.writeInt(resources.size());</span>
+<span class="nc bnc" id="L161" title="All 2 branches missed.">            for (AlterConfigsResource resourcesElement : resources) {</span>
+<span class="nc" id="L162">                resourcesElement.write(_writable, _cache, _version);</span>
+<span class="nc" id="L163">            }</span>
+        }
+<span class="nc bnc" id="L165" title="All 2 branches missed.">        _writable.writeByte(validateOnly ? (byte) 1 : (byte) 0);</span>
+<span class="nc" id="L166">        RawTaggedFieldWriter _rawWriter = RawTaggedFieldWriter.forFields(_unknownTaggedFields);</span>
+<span class="nc" id="L167">        _numTaggedFields += _rawWriter.numFields();</span>
+<span class="nc bnc" id="L168" title="All 2 branches missed.">        if (_version &gt;= 2) {</span>
+<span class="nc" id="L169">            _writable.writeUnsignedVarint(_numTaggedFields);</span>
+<span class="nc" id="L170">            _rawWriter.writeRawTags(_writable, Integer.MAX_VALUE);</span>
+        } else {
+<span class="nc bnc" id="L172" title="All 2 branches missed.">            if (_numTaggedFields &gt; 0) {</span>
+<span class="nc" id="L173">                throw new UnsupportedVersionException(&quot;Tagged fields were set, but version &quot; + _version + &quot; of this message does not support them.&quot;);</span>
+            }
+        }
+<span class="nc" id="L176">    }</span>
+    
+    @Override
+    public void addSize(MessageSizeAccumulator _size, ObjectSerializationCache _cache, short _version) {
+<span class="nc" id="L180">        int _numTaggedFields = 0;</span>
+        {
+<span class="nc bnc" id="L182" title="All 2 branches missed.">            if (_version &gt;= 2) {</span>
+<span class="nc" id="L183">                _size.addBytes(ByteUtils.sizeOfUnsignedVarint(resources.size() + 1));</span>
+            } else {
+<span class="nc" id="L185">                _size.addBytes(4);</span>
+            }
+<span class="nc bnc" id="L187" title="All 2 branches missed.">            for (AlterConfigsResource resourcesElement : resources) {</span>
+<span class="nc" id="L188">                resourcesElement.addSize(_size, _cache, _version);</span>
+<span class="nc" id="L189">            }</span>
+        }
+<span class="nc" id="L191">        _size.addBytes(1);</span>
+<span class="nc bnc" id="L192" title="All 2 branches missed.">        if (_unknownTaggedFields != null) {</span>
+<span class="nc" id="L193">            _numTaggedFields += _unknownTaggedFields.size();</span>
+<span class="nc bnc" id="L194" title="All 2 branches missed.">            for (RawTaggedField _field : _unknownTaggedFields) {</span>
+<span class="nc" id="L195">                _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_field.tag()));</span>
+<span class="nc" id="L196">                _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_field.size()));</span>
+<span class="nc" id="L197">                _size.addBytes(_field.size());</span>
+<span class="nc" id="L198">            }</span>
+        }
+<span class="nc bnc" id="L200" title="All 2 branches missed.">        if (_version &gt;= 2) {</span>
+<span class="nc" id="L201">            _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_numTaggedFields));</span>
+        } else {
+<span class="nc bnc" id="L203" title="All 2 branches missed.">            if (_numTaggedFields &gt; 0) {</span>
+<span class="nc" id="L204">                throw new UnsupportedVersionException(&quot;Tagged fields were set, but version &quot; + _version + &quot; of this message does not support them.&quot;);</span>
+            }
+        }
+<span class="nc" id="L207">    }</span>
+    
+    @Override
+    public boolean equals(Object obj) {
+<span class="nc bnc" id="L211" title="All 2 branches missed.">        if (!(obj instanceof AlterConfigsRequestData)) return false;</span>
+<span class="nc" id="L212">        AlterConfigsRequestData other = (AlterConfigsRequestData) obj;</span>
+<span class="nc bnc" id="L213" title="All 2 branches missed.">        if (this.resources == null) {</span>
+<span class="nc bnc" id="L214" title="All 2 branches missed.">            if (other.resources != null) return false;</span>
+        } else {
+<span class="nc bnc" id="L216" title="All 2 branches missed.">            if (!this.resources.equals(other.resources)) return false;</span>
+        }
+<span class="nc bnc" id="L218" title="All 2 branches missed.">        if (validateOnly != other.validateOnly) return false;</span>
+<span class="nc" id="L219">        return MessageUtil.compareRawTaggedFields(_unknownTaggedFields, other._unknownTaggedFields);</span>
+    }
+    
+    @Override
+    public int hashCode() {
+<span class="nc" id="L224">        int hashCode = 0;</span>
+<span class="nc bnc" id="L225" title="All 2 branches missed.">        hashCode = 31 * hashCode + (resources == null ? 0 : resources.hashCode());</span>
+<span class="nc bnc" id="L226" title="All 2 branches missed.">        hashCode = 31 * hashCode + (validateOnly ? 1231 : 1237);</span>
+<span class="nc" id="L227">        return hashCode;</span>
+    }
+    
+    @Override
+    public AlterConfigsRequestData duplicate() {
+<span class="nc" id="L232">        AlterConfigsRequestData _duplicate = new AlterConfigsRequestData();</span>
+<span class="nc" id="L233">        AlterConfigsResourceCollection newResources = new AlterConfigsResourceCollection(resources.size());</span>
+<span class="nc bnc" id="L234" title="All 2 branches missed.">        for (AlterConfigsResource _element : resources) {</span>
+<span class="nc" id="L235">            newResources.add(_element.duplicate());</span>
+<span class="nc" id="L236">        }</span>
+<span class="nc" id="L237">        _duplicate.resources = newResources;</span>
+<span class="nc" id="L238">        _duplicate.validateOnly = validateOnly;</span>
+<span class="nc" id="L239">        return _duplicate;</span>
+    }
+    
+    @Override
+    public String toString() {
+<span class="nc" id="L244">        return &quot;AlterConfigsRequestData(&quot;</span>
+<span class="nc" id="L245">            + &quot;resources=&quot; + MessageUtil.deepToString(resources.iterator())</span>
+<span class="nc bnc" id="L246" title="All 2 branches missed.">            + &quot;, validateOnly=&quot; + (validateOnly ? &quot;true&quot; : &quot;false&quot;)</span>
+            + &quot;)&quot;;
+    }
+    
+    public AlterConfigsResourceCollection resources() {
+<span class="nc" id="L251">        return this.resources;</span>
+    }
+    
+    public boolean validateOnly() {
+<span class="nc" id="L255">        return this.validateOnly;</span>
+    }
+    
+    @Override
+    public List&lt;RawTaggedField&gt; unknownTaggedFields() {
+<span class="nc bnc" id="L260" title="All 2 branches missed.">        if (_unknownTaggedFields == null) {</span>
+<span class="nc" id="L261">            _unknownTaggedFields = new ArrayList&lt;&gt;(0);</span>
+        }
+<span class="nc" id="L263">        return _unknownTaggedFields;</span>
+    }
+    
+    public AlterConfigsRequestData setResources(AlterConfigsResourceCollection v) {
+<span class="nc" id="L267">        this.resources = v;</span>
+<span class="nc" id="L268">        return this;</span>
+    }
+    
+    public AlterConfigsRequestData setValidateOnly(boolean v) {
+<span class="nc" id="L272">        this.validateOnly = v;</span>
+<span class="nc" id="L273">        return this;</span>
+    }
+    
+    public static class AlterConfigsResource implements Message, ImplicitLinkedHashMultiCollection.Element {
+        byte resourceType;
+        String resourceName;
+        AlterableConfigCollection configs;
+        private List&lt;RawTaggedField&gt; _unknownTaggedFields;
+        private int next;
+        private int prev;
+        
+<span class="fc" id="L284">        public static final Schema SCHEMA_0 =</span>
+            new Schema(
+                new Field(&quot;resource_type&quot;, Type.INT8, &quot;The resource type.&quot;),
+                new Field(&quot;resource_name&quot;, Type.STRING, &quot;The resource name.&quot;),
+                new Field(&quot;configs&quot;, new ArrayOf(AlterableConfig.SCHEMA_0), &quot;The configurations.&quot;)
+            );
+        
+<span class="fc" id="L291">        public static final Schema SCHEMA_1 = SCHEMA_0;</span>
+        
+<span class="fc" id="L293">        public static final Schema SCHEMA_2 =</span>
+            new Schema(
+                new Field(&quot;resource_type&quot;, Type.INT8, &quot;The resource type.&quot;),
+                new Field(&quot;resource_name&quot;, Type.COMPACT_STRING, &quot;The resource name.&quot;),
+                new Field(&quot;configs&quot;, new CompactArrayOf(AlterableConfig.SCHEMA_2), &quot;The configurations.&quot;),
+<span class="fc" id="L298">                TaggedFieldsSection.of(</span>
+                )
+            );
+        
+<span class="fc" id="L302">        public static final Schema[] SCHEMAS = new Schema[] {</span>
+            SCHEMA_0,
+            SCHEMA_1,
+            SCHEMA_2
+        };
+        
+        public static final short LOWEST_SUPPORTED_VERSION = 0;
+        public static final short HIGHEST_SUPPORTED_VERSION = 2;
+        
+<span class="nc" id="L311">        public AlterConfigsResource(Readable _readable, short _version) {</span>
+<span class="nc" id="L312">            read(_readable, _version);</span>
+<span class="nc" id="L313">            this.prev = ImplicitLinkedHashCollection.INVALID_INDEX;</span>
+<span class="nc" id="L314">            this.next = ImplicitLinkedHashCollection.INVALID_INDEX;</span>
+<span class="nc" id="L315">        }</span>
+        
+<span class="nc" id="L317">        public AlterConfigsResource() {</span>
+<span class="nc" id="L318">            this.resourceType = (byte) 0;</span>
+<span class="nc" id="L319">            this.resourceName = &quot;&quot;;</span>
+<span class="nc" id="L320">            this.configs = new AlterableConfigCollection(0);</span>
+<span class="nc" id="L321">            this.prev = ImplicitLinkedHashCollection.INVALID_INDEX;</span>
+<span class="nc" id="L322">            this.next = ImplicitLinkedHashCollection.INVALID_INDEX;</span>
+<span class="nc" id="L323">        }</span>
+        
+        
+        @Override
+        public short lowestSupportedVersion() {
+<span class="nc" id="L328">            return 0;</span>
+        }
+        
+        @Override
+        public short highestSupportedVersion() {
+<span class="nc" id="L333">            return 2;</span>
+        }
+        
+        @Override
+        public void read(Readable _readable, short _version) {
+<span class="nc bnc" id="L338" title="All 2 branches missed.">            if (_version &gt; 2) {</span>
+<span class="nc" id="L339">                throw new UnsupportedVersionException(&quot;Can't read version &quot; + _version + &quot; of AlterConfigsResource&quot;);</span>
+            }
+<span class="nc" id="L341">            this.resourceType = _readable.readByte();</span>
+            {
+                int length;
+<span class="nc bnc" id="L344" title="All 2 branches missed.">                if (_version &gt;= 2) {</span>
+<span class="nc" id="L345">                    length = _readable.readUnsignedVarint() - 1;</span>
+                } else {
+<span class="nc" id="L347">                    length = _readable.readShort();</span>
+                }
+<span class="nc bnc" id="L349" title="All 2 branches missed.">                if (length &lt; 0) {</span>
+<span class="nc" id="L350">                    throw new RuntimeException(&quot;non-nullable field resourceName was serialized as null&quot;);</span>
+<span class="nc bnc" id="L351" title="All 2 branches missed.">                } else if (length &gt; 0x7fff) {</span>
+<span class="nc" id="L352">                    throw new RuntimeException(&quot;string field resourceName had invalid length &quot; + length);</span>
+                } else {
+<span class="nc" id="L354">                    this.resourceName = _readable.readString(length);</span>
+                }
+            }
+            {
+<span class="nc bnc" id="L358" title="All 2 branches missed.">                if (_version &gt;= 2) {</span>
+                    int arrayLength;
+<span class="nc" id="L360">                    arrayLength = _readable.readUnsignedVarint() - 1;</span>
+<span class="nc bnc" id="L361" title="All 2 branches missed.">                    if (arrayLength &lt; 0) {</span>
+<span class="nc" id="L362">                        throw new RuntimeException(&quot;non-nullable field configs was serialized as null&quot;);</span>
+                    } else {
+<span class="nc" id="L364">                        AlterableConfigCollection newCollection = new AlterableConfigCollection(arrayLength);</span>
+<span class="nc bnc" id="L365" title="All 2 branches missed.">                        for (int i = 0; i &lt; arrayLength; i++) {</span>
+<span class="nc" id="L366">                            newCollection.add(new AlterableConfig(_readable, _version));</span>
+                        }
+<span class="nc" id="L368">                        this.configs = newCollection;</span>
+                    }
+<span class="nc" id="L370">                } else {</span>
+                    int arrayLength;
+<span class="nc" id="L372">                    arrayLength = _readable.readInt();</span>
+<span class="nc bnc" id="L373" title="All 2 branches missed.">                    if (arrayLength &lt; 0) {</span>
+<span class="nc" id="L374">                        throw new RuntimeException(&quot;non-nullable field configs was serialized as null&quot;);</span>
+                    } else {
+<span class="nc" id="L376">                        AlterableConfigCollection newCollection = new AlterableConfigCollection(arrayLength);</span>
+<span class="nc bnc" id="L377" title="All 2 branches missed.">                        for (int i = 0; i &lt; arrayLength; i++) {</span>
+<span class="nc" id="L378">                            newCollection.add(new AlterableConfig(_readable, _version));</span>
+                        }
+<span class="nc" id="L380">                        this.configs = newCollection;</span>
+                    }
+                }
+            }
+<span class="nc" id="L384">            this._unknownTaggedFields = null;</span>
+<span class="nc bnc" id="L385" title="All 2 branches missed.">            if (_version &gt;= 2) {</span>
+<span class="nc" id="L386">                int _numTaggedFields = _readable.readUnsignedVarint();</span>
+<span class="nc bnc" id="L387" title="All 2 branches missed.">                for (int _i = 0; _i &lt; _numTaggedFields; _i++) {</span>
+<span class="nc" id="L388">                    int _tag = _readable.readUnsignedVarint();</span>
+<span class="nc" id="L389">                    int _size = _readable.readUnsignedVarint();</span>
+<span class="nc" id="L390">                    switch (_tag) {</span>
+                        default:
+<span class="nc" id="L392">                            this._unknownTaggedFields = _readable.readUnknownTaggedField(this._unknownTaggedFields, _tag, _size);</span>
+                            break;
+                    }
+                }
+            }
+<span class="nc" id="L397">        }</span>
+        
+        @Override
+        public void write(Writable _writable, ObjectSerializationCache _cache, short _version) {
+<span class="nc" id="L401">            doWrite(_writable, _cache, _version);</span>
+<span class="nc" id="L402">        }</span>
+        
+        public void doWrite(Writable _writable, ObjectSerializationCache _cache, short _version) {
+<span class="nc" id="L405">            int _numTaggedFields = 0;</span>
+<span class="nc" id="L406">            _writable.writeByte(resourceType);</span>
+            {
+<span class="nc" id="L408">                byte[] _stringBytes = _cache.getSerializedValue(resourceName);</span>
+<span class="nc bnc" id="L409" title="All 2 branches missed.">                if (_version &gt;= 2) {</span>
+<span class="nc" id="L410">                    _writable.writeUnsignedVarint(_stringBytes.length + 1);</span>
+                } else {
+<span class="nc" id="L412">                    _writable.writeShort((short) _stringBytes.length);</span>
+                }
+<span class="nc" id="L414">                _writable.writeByteArray(_stringBytes);</span>
+            }
+<span class="nc bnc" id="L416" title="All 2 branches missed.">            if (_version &gt;= 2) {</span>
+<span class="nc" id="L417">                _writable.writeUnsignedVarint(configs.size() + 1);</span>
+<span class="nc bnc" id="L418" title="All 2 branches missed.">                for (AlterableConfig configsElement : configs) {</span>
+<span class="nc" id="L419">                    configsElement.write(_writable, _cache, _version);</span>
+<span class="nc" id="L420">                }</span>
+            } else {
+<span class="nc" id="L422">                _writable.writeInt(configs.size());</span>
+<span class="nc bnc" id="L423" title="All 2 branches missed.">                for (AlterableConfig configsElement : configs) {</span>
+<span class="nc" id="L424">                    configsElement.write(_writable, _cache, _version);</span>
+<span class="nc" id="L425">                }</span>
+            }
+<span class="nc" id="L427">            RawTaggedFieldWriter _rawWriter = RawTaggedFieldWriter.forFields(_unknownTaggedFields);</span>
+<span class="nc" id="L428">            _numTaggedFields += _rawWriter.numFields();</span>
+<span class="nc bnc" id="L429" title="All 2 branches missed.">            if (_version &gt;= 2) {</span>
+<span class="nc" id="L430">                _writable.writeUnsignedVarint(_numTaggedFields);</span>
+<span class="nc" id="L431">                _rawWriter.writeRawTags(_writable, Integer.MAX_VALUE);</span>
+            } else {
+<span class="nc bnc" id="L433" title="All 2 branches missed.">                if (_numTaggedFields &gt; 0) {</span>
+<span class="nc" id="L434">                    throw new UnsupportedVersionException(&quot;Tagged fields were set, but version &quot; + _version + &quot; of this message does not support them.&quot;);</span>
+                }
+            }
+<span class="nc" id="L437">        }</span>
+        
+        @Override
+        public void addSize(MessageSizeAccumulator _size, ObjectSerializationCache _cache, short _version) {
+<span class="nc" id="L441">            int _numTaggedFields = 0;</span>
+<span class="nc bnc" id="L442" title="All 2 branches missed.">            if (_version &gt; 2) {</span>
+<span class="nc" id="L443">                throw new UnsupportedVersionException(&quot;Can't size version &quot; + _version + &quot; of AlterConfigsResource&quot;);</span>
+            }
+<span class="nc" id="L445">            _size.addBytes(1);</span>
+            {
+<span class="nc" id="L447">                byte[] _stringBytes = resourceName.getBytes(StandardCharsets.UTF_8);</span>
+<span class="nc bnc" id="L448" title="All 2 branches missed.">                if (_stringBytes.length &gt; 0x7fff) {</span>
+<span class="nc" id="L449">                    throw new RuntimeException(&quot;'resourceName' field is too long to be serialized&quot;);</span>
+                }
+<span class="nc" id="L451">                _cache.cacheSerializedValue(resourceName, _stringBytes);</span>
+<span class="nc bnc" id="L452" title="All 2 branches missed.">                if (_version &gt;= 2) {</span>
+<span class="nc" id="L453">                    _size.addBytes(_stringBytes.length + ByteUtils.sizeOfUnsignedVarint(_stringBytes.length + 1));</span>
+                } else {
+<span class="nc" id="L455">                    _size.addBytes(_stringBytes.length + 2);</span>
+                }
+            }
+            {
+<span class="nc bnc" id="L459" title="All 2 branches missed.">                if (_version &gt;= 2) {</span>
+<span class="nc" id="L460">                    _size.addBytes(ByteUtils.sizeOfUnsignedVarint(configs.size() + 1));</span>
+                } else {
+<span class="nc" id="L462">                    _size.addBytes(4);</span>
+                }
+<span class="nc bnc" id="L464" title="All 2 branches missed.">                for (AlterableConfig configsElement : configs) {</span>
+<span class="nc" id="L465">                    configsElement.addSize(_size, _cache, _version);</span>
+<span class="nc" id="L466">                }</span>
+            }
+<span class="nc bnc" id="L468" title="All 2 branches missed.">            if (_unknownTaggedFields != null) {</span>
+<span class="nc" id="L469">                _numTaggedFields += _unknownTaggedFields.size();</span>
+<span class="nc bnc" id="L470" title="All 2 branches missed.">                for (RawTaggedField _field : _unknownTaggedFields) {</span>
+<span class="nc" id="L471">                    _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_field.tag()));</span>
+<span class="nc" id="L472">                    _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_field.size()));</span>
+<span class="nc" id="L473">                    _size.addBytes(_field.size());</span>
+<span class="nc" id="L474">                }</span>
+            }
+<span class="nc bnc" id="L476" title="All 2 branches missed.">            if (_version &gt;= 2) {</span>
+<span class="nc" id="L477">                _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_numTaggedFields));</span>
+            } else {
+<span class="nc bnc" id="L479" title="All 2 branches missed.">                if (_numTaggedFields &gt; 0) {</span>
+<span class="nc" id="L480">                    throw new UnsupportedVersionException(&quot;Tagged fields were set, but version &quot; + _version + &quot; of this message does not support them.&quot;);</span>
+                }
+            }
+<span class="nc" id="L483">        }</span>
+        
+        @Override
+        public boolean elementKeysAreEqual(Object obj) {
+<span class="nc bnc" id="L487" title="All 2 branches missed.">            if (!(obj instanceof AlterConfigsResource)) return false;</span>
+<span class="nc" id="L488">            AlterConfigsResource other = (AlterConfigsResource) obj;</span>
+<span class="nc bnc" id="L489" title="All 2 branches missed.">            if (resourceType != other.resourceType) return false;</span>
+<span class="nc bnc" id="L490" title="All 2 branches missed.">            if (this.resourceName == null) {</span>
+<span class="nc bnc" id="L491" title="All 2 branches missed.">                if (other.resourceName != null) return false;</span>
+            } else {
+<span class="nc bnc" id="L493" title="All 2 branches missed.">                if (!this.resourceName.equals(other.resourceName)) return false;</span>
+            }
+<span class="nc" id="L495">            return true;</span>
+        }
+        
+        @Override
+        public boolean equals(Object obj) {
+<span class="nc bnc" id="L500" title="All 2 branches missed.">            if (!(obj instanceof AlterConfigsResource)) return false;</span>
+<span class="nc" id="L501">            AlterConfigsResource other = (AlterConfigsResource) obj;</span>
+<span class="nc bnc" id="L502" title="All 2 branches missed.">            if (resourceType != other.resourceType) return false;</span>
+<span class="nc bnc" id="L503" title="All 2 branches missed.">            if (this.resourceName == null) {</span>
+<span class="nc bnc" id="L504" title="All 2 branches missed.">                if (other.resourceName != null) return false;</span>
+            } else {
+<span class="nc bnc" id="L506" title="All 2 branches missed.">                if (!this.resourceName.equals(other.resourceName)) return false;</span>
+            }
+<span class="nc bnc" id="L508" title="All 2 branches missed.">            if (this.configs == null) {</span>
+<span class="nc bnc" id="L509" title="All 2 branches missed.">                if (other.configs != null) return false;</span>
+            } else {
+<span class="nc bnc" id="L511" title="All 2 branches missed.">                if (!this.configs.equals(other.configs)) return false;</span>
+            }
+<span class="nc" id="L513">            return MessageUtil.compareRawTaggedFields(_unknownTaggedFields, other._unknownTaggedFields);</span>
+        }
+        
+        @Override
+        public int hashCode() {
+<span class="nc" id="L518">            int hashCode = 0;</span>
+<span class="nc" id="L519">            hashCode = 31 * hashCode + resourceType;</span>
+<span class="nc bnc" id="L520" title="All 2 branches missed.">            hashCode = 31 * hashCode + (resourceName == null ? 0 : resourceName.hashCode());</span>
+<span class="nc" id="L521">            return hashCode;</span>
+        }
+        
+        @Override
+        public AlterConfigsResource duplicate() {
+<span class="nc" id="L526">            AlterConfigsResource _duplicate = new AlterConfigsResource();</span>
+<span class="nc" id="L527">            _duplicate.resourceType = resourceType;</span>
+<span class="nc" id="L528">            _duplicate.resourceName = resourceName;</span>
+<span class="nc" id="L529">            AlterableConfigCollection newConfigs = new AlterableConfigCollection(configs.size());</span>
+<span class="nc bnc" id="L530" title="All 2 branches missed.">            for (AlterableConfig _element : configs) {</span>
+<span class="nc" id="L531">                newConfigs.add(_element.duplicate());</span>
+<span class="nc" id="L532">            }</span>
+<span class="nc" id="L533">            _duplicate.configs = newConfigs;</span>
+<span class="nc" id="L534">            return _duplicate;</span>
+        }
+        
+        @Override
+        public String toString() {
+<span class="nc" id="L539">            return &quot;AlterConfigsResource(&quot;</span>
+                + &quot;resourceType=&quot; + resourceType
+<span class="nc bnc" id="L541" title="All 2 branches missed.">                + &quot;, resourceName=&quot; + ((resourceName == null) ? &quot;null&quot; : &quot;'&quot; + resourceName.toString() + &quot;'&quot;)</span>
+<span class="nc" id="L542">                + &quot;, configs=&quot; + MessageUtil.deepToString(configs.iterator())</span>
+                + &quot;)&quot;;
+        }
+        
+        public byte resourceType() {
+<span class="nc" id="L547">            return this.resourceType;</span>
+        }
+        
+        public String resourceName() {
+<span class="nc" id="L551">            return this.resourceName;</span>
+        }
+        
+        public AlterableConfigCollection configs() {
+<span class="nc" id="L555">            return this.configs;</span>
+        }
+        
+        @Override
+        public int next() {
+<span class="nc" id="L560">            return this.next;</span>
+        }
+        
+        @Override
+        public int prev() {
+<span class="nc" id="L565">            return this.prev;</span>
+        }
+        
+        @Override
+        public List&lt;RawTaggedField&gt; unknownTaggedFields() {
+<span class="nc bnc" id="L570" title="All 2 branches missed.">            if (_unknownTaggedFields == null) {</span>
+<span class="nc" id="L571">                _unknownTaggedFields = new ArrayList&lt;&gt;(0);</span>
+            }
+<span class="nc" id="L573">            return _unknownTaggedFields;</span>
+        }
+        
+        public AlterConfigsResource setResourceType(byte v) {
+<span class="nc" id="L577">            this.resourceType = v;</span>
+<span class="nc" id="L578">            return this;</span>
+        }
+        
+        public AlterConfigsResource setResourceName(String v) {
+<span class="nc" id="L582">            this.resourceName = v;</span>
+<span class="nc" id="L583">            return this;</span>
+        }
+        
+        public AlterConfigsResource setConfigs(AlterableConfigCollection v) {
+<span class="nc" id="L587">            this.configs = v;</span>
+<span class="nc" id="L588">            return this;</span>
+        }
+        
+        @Override
+        public void setNext(int v) {
+<span class="nc" id="L593">            this.next = v;</span>
+<span class="nc" id="L594">        }</span>
+        
+        @Override
+        public void setPrev(int v) {
+<span class="nc" id="L598">            this.prev = v;</span>
+<span class="nc" id="L599">        }</span>
+    }
+    
+    public static class AlterableConfig implements Message, ImplicitLinkedHashMultiCollection.Element {
+        String name;
+        String value;
+        private List&lt;RawTaggedField&gt; _unknownTaggedFields;
+        private int next;
+        private int prev;
+        
+<span class="fc" id="L609">        public static final Schema SCHEMA_0 =</span>
+            new Schema(
+                new Field(&quot;name&quot;, Type.STRING, &quot;The configuration key name.&quot;),
+                new Field(&quot;value&quot;, Type.NULLABLE_STRING, &quot;The value to set for the configuration key.&quot;)
+            );
+        
+<span class="fc" id="L615">        public static final Schema SCHEMA_1 = SCHEMA_0;</span>
+        
+<span class="fc" id="L617">        public static final Schema SCHEMA_2 =</span>
+            new Schema(
+                new Field(&quot;name&quot;, Type.COMPACT_STRING, &quot;The configuration key name.&quot;),
+                new Field(&quot;value&quot;, Type.COMPACT_NULLABLE_STRING, &quot;The value to set for the configuration key.&quot;),
+<span class="fc" id="L621">                TaggedFieldsSection.of(</span>
+                )
+            );
+        
+<span class="fc" id="L625">        public static final Schema[] SCHEMAS = new Schema[] {</span>
+            SCHEMA_0,
+            SCHEMA_1,
+            SCHEMA_2
+        };
+        
+        public static final short LOWEST_SUPPORTED_VERSION = 0;
+        public static final short HIGHEST_SUPPORTED_VERSION = 2;
+        
+<span class="nc" id="L634">        public AlterableConfig(Readable _readable, short _version) {</span>
+<span class="nc" id="L635">            read(_readable, _version);</span>
+<span class="nc" id="L636">            this.prev = ImplicitLinkedHashCollection.INVALID_INDEX;</span>
+<span class="nc" id="L637">            this.next = ImplicitLinkedHashCollection.INVALID_INDEX;</span>
+<span class="nc" id="L638">        }</span>
+        
+<span class="nc" id="L640">        public AlterableConfig() {</span>
+<span class="nc" id="L641">            this.name = &quot;&quot;;</span>
+<span class="nc" id="L642">            this.value = &quot;&quot;;</span>
+<span class="nc" id="L643">            this.prev = ImplicitLinkedHashCollection.INVALID_INDEX;</span>
+<span class="nc" id="L644">            this.next = ImplicitLinkedHashCollection.INVALID_INDEX;</span>
+<span class="nc" id="L645">        }</span>
+        
+        
+        @Override
+        public short lowestSupportedVersion() {
+<span class="nc" id="L650">            return 0;</span>
+        }
+        
+        @Override
+        public short highestSupportedVersion() {
+<span class="nc" id="L655">            return 2;</span>
+        }
+        
+        @Override
+        public void read(Readable _readable, short _version) {
+<span class="nc bnc" id="L660" title="All 2 branches missed.">            if (_version &gt; 2) {</span>
+<span class="nc" id="L661">                throw new UnsupportedVersionException(&quot;Can't read version &quot; + _version + &quot; of AlterableConfig&quot;);</span>
+            }
+            {
+                int length;
+<span class="nc bnc" id="L665" title="All 2 branches missed.">                if (_version &gt;= 2) {</span>
+<span class="nc" id="L666">                    length = _readable.readUnsignedVarint() - 1;</span>
+                } else {
+<span class="nc" id="L668">                    length = _readable.readShort();</span>
+                }
+<span class="nc bnc" id="L670" title="All 2 branches missed.">                if (length &lt; 0) {</span>
+<span class="nc" id="L671">                    throw new RuntimeException(&quot;non-nullable field name was serialized as null&quot;);</span>
+<span class="nc bnc" id="L672" title="All 2 branches missed.">                } else if (length &gt; 0x7fff) {</span>
+<span class="nc" id="L673">                    throw new RuntimeException(&quot;string field name had invalid length &quot; + length);</span>
+                } else {
+<span class="nc" id="L675">                    this.name = _readable.readString(length);</span>
+                }
+            }
+            {
+                int length;
+<span class="nc bnc" id="L680" title="All 2 branches missed.">                if (_version &gt;= 2) {</span>
+<span class="nc" id="L681">                    length = _readable.readUnsignedVarint() - 1;</span>
+                } else {
+<span class="nc" id="L683">                    length = _readable.readShort();</span>
+                }
+<span class="nc bnc" id="L685" title="All 2 branches missed.">                if (length &lt; 0) {</span>
+<span class="nc" id="L686">                    this.value = null;</span>
+<span class="nc bnc" id="L687" title="All 2 branches missed.">                } else if (length &gt; 0x7fff) {</span>
+<span class="nc" id="L688">                    throw new RuntimeException(&quot;string field value had invalid length &quot; + length);</span>
+                } else {
+<span class="nc" id="L690">                    this.value = _readable.readString(length);</span>
+                }
+            }
+<span class="nc" id="L693">            this._unknownTaggedFields = null;</span>
+<span class="nc bnc" id="L694" title="All 2 branches missed.">            if (_version &gt;= 2) {</span>
+<span class="nc" id="L695">                int _numTaggedFields = _readable.readUnsignedVarint();</span>
+<span class="nc bnc" id="L696" title="All 2 branches missed.">                for (int _i = 0; _i &lt; _numTaggedFields; _i++) {</span>
+<span class="nc" id="L697">                    int _tag = _readable.readUnsignedVarint();</span>
+<span class="nc" id="L698">                    int _size = _readable.readUnsignedVarint();</span>
+<span class="nc" id="L699">                    switch (_tag) {</span>
+                        default:
+<span class="nc" id="L701">                            this._unknownTaggedFields = _readable.readUnknownTaggedField(this._unknownTaggedFields, _tag, _size);</span>
+                            break;
+                    }
+                }
+            }
+<span class="nc" id="L706">        }</span>
+        
+        @Override
+        public void write(Writable _writable, ObjectSerializationCache _cache, short _version) {
+<span class="nc" id="L710">            doWrite(_writable, _cache, _version);</span>
+<span class="nc" id="L711">        }</span>
+        
+        public void doWrite(Writable _writable, ObjectSerializationCache _cache, short _version) {
+<span class="nc" id="L714">            int _numTaggedFields = 0;</span>
+            {
+<span class="nc" id="L716">                byte[] _stringBytes = _cache.getSerializedValue(name);</span>
+<span class="nc bnc" id="L717" title="All 2 branches missed.">                if (_version &gt;= 2) {</span>
+<span class="nc" id="L718">                    _writable.writeUnsignedVarint(_stringBytes.length + 1);</span>
+                } else {
+<span class="nc" id="L720">                    _writable.writeShort((short) _stringBytes.length);</span>
+                }
+<span class="nc" id="L722">                _writable.writeByteArray(_stringBytes);</span>
+            }
+<span class="nc bnc" id="L724" title="All 2 branches missed.">            if (value == null) {</span>
+<span class="nc bnc" id="L725" title="All 2 branches missed.">                if (_version &gt;= 2) {</span>
+<span class="nc" id="L726">                    _writable.writeUnsignedVarint(0);</span>
+                } else {
+<span class="nc" id="L728">                    _writable.writeShort((short) -1);</span>
+                }
+            } else {
+<span class="nc" id="L731">                byte[] _stringBytes = _cache.getSerializedValue(value);</span>
+<span class="nc bnc" id="L732" title="All 2 branches missed.">                if (_version &gt;= 2) {</span>
+<span class="nc" id="L733">                    _writable.writeUnsignedVarint(_stringBytes.length + 1);</span>
+                } else {
+<span class="nc" id="L735">                    _writable.writeShort((short) _stringBytes.length);</span>
+                }
+<span class="nc" id="L737">                _writable.writeByteArray(_stringBytes);</span>
+            }
+<span class="nc" id="L739">            RawTaggedFieldWriter _rawWriter = RawTaggedFieldWriter.forFields(_unknownTaggedFields);</span>
+<span class="nc" id="L740">            _numTaggedFields += _rawWriter.numFields();</span>
+<span class="nc bnc" id="L741" title="All 2 branches missed.">            if (_version &gt;= 2) {</span>
+<span class="nc" id="L742">                _writable.writeUnsignedVarint(_numTaggedFields);</span>
+<span class="nc" id="L743">                _rawWriter.writeRawTags(_writable, Integer.MAX_VALUE);</span>
+            } else {
+<span class="nc bnc" id="L745" title="All 2 branches missed.">                if (_numTaggedFields &gt; 0) {</span>
+<span class="nc" id="L746">                    throw new UnsupportedVersionException(&quot;Tagged fields were set, but version &quot; + _version + &quot; of this message does not support them.&quot;);</span>
+                }
+            }
+<span class="nc" id="L749">        }</span>
+        
+        @Override
+        public void addSize(MessageSizeAccumulator _size, ObjectSerializationCache _cache, short _version) {
+<span class="nc" id="L753">            int _numTaggedFields = 0;</span>
+<span class="nc bnc" id="L754" title="All 2 branches missed.">            if (_version &gt; 2) {</span>
+<span class="nc" id="L755">                throw new UnsupportedVersionException(&quot;Can't size version &quot; + _version + &quot; of AlterableConfig&quot;);</span>
+            }
+            {
+<span class="nc" id="L758">                byte[] _stringBytes = name.getBytes(StandardCharsets.UTF_8);</span>
+<span class="nc bnc" id="L759" title="All 2 branches missed.">                if (_stringBytes.length &gt; 0x7fff) {</span>
+<span class="nc" id="L760">                    throw new RuntimeException(&quot;'name' field is too long to be serialized&quot;);</span>
+                }
+<span class="nc" id="L762">                _cache.cacheSerializedValue(name, _stringBytes);</span>
+<span class="nc bnc" id="L763" title="All 2 branches missed.">                if (_version &gt;= 2) {</span>
+<span class="nc" id="L764">                    _size.addBytes(_stringBytes.length + ByteUtils.sizeOfUnsignedVarint(_stringBytes.length + 1));</span>
+                } else {
+<span class="nc" id="L766">                    _size.addBytes(_stringBytes.length + 2);</span>
+                }
+            }
+<span class="nc bnc" id="L769" title="All 2 branches missed.">            if (value == null) {</span>
+<span class="nc bnc" id="L770" title="All 2 branches missed.">                if (_version &gt;= 2) {</span>
+<span class="nc" id="L771">                    _size.addBytes(1);</span>
+                } else {
+<span class="nc" id="L773">                    _size.addBytes(2);</span>
+                }
+            } else {
+<span class="nc" id="L776">                byte[] _stringBytes = value.getBytes(StandardCharsets.UTF_8);</span>
+<span class="nc bnc" id="L777" title="All 2 branches missed.">                if (_stringBytes.length &gt; 0x7fff) {</span>
+<span class="nc" id="L778">                    throw new RuntimeException(&quot;'value' field is too long to be serialized&quot;);</span>
+                }
+<span class="nc" id="L780">                _cache.cacheSerializedValue(value, _stringBytes);</span>
+<span class="nc bnc" id="L781" title="All 2 branches missed.">                if (_version &gt;= 2) {</span>
+<span class="nc" id="L782">                    _size.addBytes(_stringBytes.length + ByteUtils.sizeOfUnsignedVarint(_stringBytes.length + 1));</span>
+                } else {
+<span class="nc" id="L784">                    _size.addBytes(_stringBytes.length + 2);</span>
+                }
+            }
+<span class="nc bnc" id="L787" title="All 2 branches missed.">            if (_unknownTaggedFields != null) {</span>
+<span class="nc" id="L788">                _numTaggedFields += _unknownTaggedFields.size();</span>
+<span class="nc bnc" id="L789" title="All 2 branches missed.">                for (RawTaggedField _field : _unknownTaggedFields) {</span>
+<span class="nc" id="L790">                    _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_field.tag()));</span>
+<span class="nc" id="L791">                    _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_field.size()));</span>
+<span class="nc" id="L792">                    _size.addBytes(_field.size());</span>
+<span class="nc" id="L793">                }</span>
+            }
+<span class="nc bnc" id="L795" title="All 2 branches missed.">            if (_version &gt;= 2) {</span>
+<span class="nc" id="L796">                _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_numTaggedFields));</span>
+            } else {
+<span class="nc bnc" id="L798" title="All 2 branches missed.">                if (_numTaggedFields &gt; 0) {</span>
+<span class="nc" id="L799">                    throw new UnsupportedVersionException(&quot;Tagged fields were set, but version &quot; + _version + &quot; of this message does not support them.&quot;);</span>
+                }
+            }
+<span class="nc" id="L802">        }</span>
+        
+        @Override
+        public boolean elementKeysAreEqual(Object obj) {
+<span class="nc bnc" id="L806" title="All 2 branches missed.">            if (!(obj instanceof AlterableConfig)) return false;</span>
+<span class="nc" id="L807">            AlterableConfig other = (AlterableConfig) obj;</span>
+<span class="nc bnc" id="L808" title="All 2 branches missed.">            if (this.name == null) {</span>
+<span class="nc bnc" id="L809" title="All 2 branches missed.">                if (other.name != null) return false;</span>
+            } else {
+<span class="nc bnc" id="L811" title="All 2 branches missed.">                if (!this.name.equals(other.name)) return false;</span>
+            }
+<span class="nc" id="L813">            return true;</span>
+        }
+        
+        @Override
+        public boolean equals(Object obj) {
+<span class="nc bnc" id="L818" title="All 2 branches missed.">            if (!(obj instanceof AlterableConfig)) return false;</span>
+<span class="nc" id="L819">            AlterableConfig other = (AlterableConfig) obj;</span>
+<span class="nc bnc" id="L820" title="All 2 branches missed.">            if (this.name == null) {</span>
+<span class="nc bnc" id="L821" title="All 2 branches missed.">                if (other.name != null) return false;</span>
+            } else {
+<span class="nc bnc" id="L823" title="All 2 branches missed.">                if (!this.name.equals(other.name)) return false;</span>
+            }
+<span class="nc bnc" id="L825" title="All 2 branches missed.">            if (this.value == null) {</span>
+<span class="nc bnc" id="L826" title="All 2 branches missed.">                if (other.value != null) return false;</span>
+            } else {
+<span class="nc bnc" id="L828" title="All 2 branches missed.">                if (!this.value.equals(other.value)) return false;</span>
+            }
+<span class="nc" id="L830">            return MessageUtil.compareRawTaggedFields(_unknownTaggedFields, other._unknownTaggedFields);</span>
+        }
+        
+        @Override
+        public int hashCode() {
+<span class="nc" id="L835">            int hashCode = 0;</span>
+<span class="nc bnc" id="L836" title="All 2 branches missed.">            hashCode = 31 * hashCode + (name == null ? 0 : name.hashCode());</span>
+<span class="nc" id="L837">            return hashCode;</span>
+        }
+        
+        @Override
+        public AlterableConfig duplicate() {
+<span class="nc" id="L842">            AlterableConfig _duplicate = new AlterableConfig();</span>
+<span class="nc" id="L843">            _duplicate.name = name;</span>
+<span class="nc bnc" id="L844" title="All 2 branches missed.">            if (value == null) {</span>
+<span class="nc" id="L845">                _duplicate.value = null;</span>
+            } else {
+<span class="nc" id="L847">                _duplicate.value = value;</span>
+            }
+<span class="nc" id="L849">            return _duplicate;</span>
+        }
+        
+        @Override
+        public String toString() {
+<span class="nc" id="L854">            return &quot;AlterableConfig(&quot;</span>
+<span class="nc bnc" id="L855" title="All 2 branches missed.">                + &quot;name=&quot; + ((name == null) ? &quot;null&quot; : &quot;'&quot; + name.toString() + &quot;'&quot;)</span>
+<span class="nc bnc" id="L856" title="All 2 branches missed.">                + &quot;, value=&quot; + ((value == null) ? &quot;null&quot; : &quot;'&quot; + value.toString() + &quot;'&quot;)</span>
+                + &quot;)&quot;;
+        }
+        
+        public String name() {
+<span class="nc" id="L861">            return this.name;</span>
+        }
+        
+        public String value() {
+<span class="nc" id="L865">            return this.value;</span>
+        }
+        
+        @Override
+        public int next() {
+<span class="nc" id="L870">            return this.next;</span>
+        }
+        
+        @Override
+        public int prev() {
+<span class="nc" id="L875">            return this.prev;</span>
+        }
+        
+        @Override
+        public List&lt;RawTaggedField&gt; unknownTaggedFields() {
+<span class="nc bnc" id="L880" title="All 2 branches missed.">            if (_unknownTaggedFields == null) {</span>
+<span class="nc" id="L881">                _unknownTaggedFields = new ArrayList&lt;&gt;(0);</span>
+            }
+<span class="nc" id="L883">            return _unknownTaggedFields;</span>
+        }
+        
+        public AlterableConfig setName(String v) {
+<span class="nc" id="L887">            this.name = v;</span>
+<span class="nc" id="L888">            return this;</span>
+        }
+        
+        public AlterableConfig setValue(String v) {
+<span class="nc" id="L892">            this.value = v;</span>
+<span class="nc" id="L893">            return this;</span>
+        }
+        
+        @Override
+        public void setNext(int v) {
+<span class="nc" id="L898">            this.next = v;</span>
+<span class="nc" id="L899">        }</span>
+        
+        @Override
+        public void setPrev(int v) {
+<span class="nc" id="L903">            this.prev = v;</span>
+<span class="nc" id="L904">        }</span>
+    }
+    
+    public static class AlterableConfigCollection extends ImplicitLinkedHashMultiCollection&lt;AlterableConfig&gt; {
+        public AlterableConfigCollection() {
+<span class="nc" id="L909">            super();</span>
+<span class="nc" id="L910">        }</span>
+        
+        public AlterableConfigCollection(int expectedNumElements) {
+<span class="nc" id="L913">            super(expectedNumElements);</span>
+<span class="nc" id="L914">        }</span>
+        
+        public AlterableConfigCollection(Iterator&lt;AlterableConfig&gt; iterator) {
+<span class="nc" id="L917">            super(iterator);</span>
+<span class="nc" id="L918">        }</span>
+        
+        public AlterableConfig find(String name) {
+<span class="nc" id="L921">            AlterableConfig _key = new AlterableConfig();</span>
+<span class="nc" id="L922">            _key.setName(name);</span>
+<span class="nc" id="L923">            return find(_key);</span>
+        }
+        
+        public List&lt;AlterableConfig&gt; findAll(String name) {
+<span class="nc" id="L927">            AlterableConfig _key = new AlterableConfig();</span>
+<span class="nc" id="L928">            _key.setName(name);</span>
+<span class="nc" id="L929">            return findAll(_key);</span>
+        }
+        
+        public AlterableConfigCollection duplicate() {
+<span class="nc" id="L933">            AlterableConfigCollection _duplicate = new AlterableConfigCollection(size());</span>
+<span class="nc bnc" id="L934" title="All 2 branches missed.">            for (AlterableConfig _element : this) {</span>
+<span class="nc" id="L935">                _duplicate.add(_element.duplicate());</span>
+<span class="nc" id="L936">            }</span>
+<span class="nc" id="L937">            return _duplicate;</span>
+        }
+    }
+    
+    public static class AlterConfigsResourceCollection extends ImplicitLinkedHashMultiCollection&lt;AlterConfigsResource&gt; {
+        public AlterConfigsResourceCollection() {
+<span class="nc" id="L943">            super();</span>
+<span class="nc" id="L944">        }</span>
+        
+        public AlterConfigsResourceCollection(int expectedNumElements) {
+<span class="nc" id="L947">            super(expectedNumElements);</span>
+<span class="nc" id="L948">        }</span>
+        
+        public AlterConfigsResourceCollection(Iterator&lt;AlterConfigsResource&gt; iterator) {
+<span class="nc" id="L951">            super(iterator);</span>
+<span class="nc" id="L952">        }</span>
+        
+        public AlterConfigsResource find(byte resourceType, String resourceName) {
+<span class="nc" id="L955">            AlterConfigsResource _key = new AlterConfigsResource();</span>
+<span class="nc" id="L956">            _key.setResourceType(resourceType);</span>
+<span class="nc" id="L957">            _key.setResourceName(resourceName);</span>
+<span class="nc" id="L958">            return find(_key);</span>
+        }
+        
+        public List&lt;AlterConfigsResource&gt; findAll(byte resourceType, String resourceName) {
+<span class="nc" id="L962">            AlterConfigsResource _key = new AlterConfigsResource();</span>
+<span class="nc" id="L963">            _key.setResourceType(resourceType);</span>
+<span class="nc" id="L964">            _key.setResourceName(resourceName);</span>
+<span class="nc" id="L965">            return findAll(_key);</span>
+        }
+        
+        public AlterConfigsResourceCollection duplicate() {
+<span class="nc" id="L969">            AlterConfigsResourceCollection _duplicate = new AlterConfigsResourceCollection(size());</span>
+<span class="nc bnc" id="L970" title="All 2 branches missed.">            for (AlterConfigsResource _element : this) {</span>
+<span class="nc" id="L971">                _duplicate.add(_element.duplicate());</span>
+<span class="nc" id="L972">            }</span>
+<span class="nc" id="L973">            return _duplicate;</span>
+        }
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

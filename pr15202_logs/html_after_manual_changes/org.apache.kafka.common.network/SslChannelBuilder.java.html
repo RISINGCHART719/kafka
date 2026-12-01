@@ -1,0 +1,185 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>SslChannelBuilder.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common.network</a> &gt; <span class="el_source">SslChannelBuilder.java</span></div><h1>SslChannelBuilder.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.common.network;
+
+import org.apache.kafka.common.KafkaException;
+import org.apache.kafka.common.config.SslConfigs;
+import org.apache.kafka.common.config.internals.BrokerSecurityConfigs;
+import org.apache.kafka.common.memory.MemoryPool;
+import org.apache.kafka.common.security.auth.KafkaPrincipal;
+import org.apache.kafka.common.security.auth.KafkaPrincipalBuilder;
+import org.apache.kafka.common.security.auth.KafkaPrincipalSerde;
+import org.apache.kafka.common.security.auth.SslAuthenticationContext;
+import org.apache.kafka.common.security.ssl.SslFactory;
+import org.apache.kafka.common.security.ssl.SslPrincipalMapper;
+import org.apache.kafka.common.utils.LogContext;
+import org.apache.kafka.common.utils.Utils;
+import org.slf4j.Logger;
+
+import java.io.Closeable;
+import java.io.IOException;
+import java.net.InetAddress;
+import java.nio.channels.SelectionKey;
+import java.nio.channels.SocketChannel;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.function.Supplier;
+
+public class SslChannelBuilder implements ChannelBuilder, ListenerReconfigurable {
+    private final ListenerName listenerName;
+    private final boolean isInterBrokerListener;
+    private SslFactory sslFactory;
+    private Mode mode;
+    private Map&lt;String, ?&gt; configs;
+    private SslPrincipalMapper sslPrincipalMapper;
+    private final Logger log;
+
+    /**
+     * Constructs an SSL channel builder. ListenerName is provided only
+     * for server channel builder and will be null for client channel builder.
+     */
+    public SslChannelBuilder(Mode mode,
+                             ListenerName listenerName,
+                             boolean isInterBrokerListener,
+<span class="nc" id="L59">                             LogContext logContext) {</span>
+<span class="nc" id="L60">        this.mode = mode;</span>
+<span class="nc" id="L61">        this.listenerName = listenerName;</span>
+<span class="nc" id="L62">        this.isInterBrokerListener = isInterBrokerListener;</span>
+<span class="nc" id="L63">        this.log = logContext.logger(getClass());</span>
+<span class="nc" id="L64">    }</span>
+
+    public void configure(Map&lt;String, ?&gt; configs) throws KafkaException {
+        try {
+<span class="nc" id="L68">            this.configs = configs;</span>
+<span class="nc" id="L69">            String sslPrincipalMappingRules = (String) configs.get(BrokerSecurityConfigs.SSL_PRINCIPAL_MAPPING_RULES_CONFIG);</span>
+<span class="nc bnc" id="L70" title="All 2 branches missed.">            if (sslPrincipalMappingRules != null)</span>
+<span class="nc" id="L71">                sslPrincipalMapper = SslPrincipalMapper.fromRules(sslPrincipalMappingRules);</span>
+<span class="nc" id="L72">            this.sslFactory = new SslFactory(mode, null, isInterBrokerListener);</span>
+<span class="nc" id="L73">            this.sslFactory.configure(this.configs);</span>
+<span class="nc" id="L74">        } catch (KafkaException e) {</span>
+<span class="nc" id="L75">            throw e;</span>
+<span class="nc" id="L76">        } catch (Exception e) {</span>
+<span class="nc" id="L77">            throw new KafkaException(e);</span>
+<span class="nc" id="L78">        }</span>
+<span class="nc" id="L79">    }</span>
+
+    @Override
+    public Set&lt;String&gt; reconfigurableConfigs() {
+<span class="nc" id="L83">        return SslConfigs.RECONFIGURABLE_CONFIGS;</span>
+    }
+
+    @Override
+    public void validateReconfiguration(Map&lt;String, ?&gt; configs) {
+<span class="nc" id="L88">        sslFactory.validateReconfiguration(configs);</span>
+<span class="nc" id="L89">    }</span>
+
+    @Override
+    public void reconfigure(Map&lt;String, ?&gt; configs) {
+<span class="nc" id="L93">        sslFactory.reconfigure(configs);</span>
+<span class="nc" id="L94">    }</span>
+
+    @Override
+    public ListenerName listenerName() {
+<span class="nc" id="L98">        return listenerName;</span>
+    }
+
+    @Override
+    public KafkaChannel buildChannel(String id, SelectionKey key, int maxReceiveSize,
+                                     MemoryPool memoryPool, ChannelMetadataRegistry metadataRegistry) throws KafkaException {
+        try {
+<span class="nc" id="L105">            SslTransportLayer transportLayer = buildTransportLayer(sslFactory, id, key, metadataRegistry);</span>
+<span class="nc" id="L106">            Supplier&lt;Authenticator&gt; authenticatorCreator = () -&gt;</span>
+<span class="nc" id="L107">                new SslAuthenticator(configs, transportLayer, listenerName, sslPrincipalMapper);</span>
+<span class="nc" id="L108">            return new KafkaChannel(id, transportLayer, authenticatorCreator, maxReceiveSize,</span>
+<span class="nc bnc" id="L109" title="All 2 branches missed.">                    memoryPool != null ? memoryPool : MemoryPool.NONE, metadataRegistry);</span>
+<span class="nc" id="L110">        } catch (Exception e) {</span>
+<span class="nc" id="L111">            log.info(&quot;Failed to create channel due to &quot;, e);</span>
+<span class="nc" id="L112">            throw new KafkaException(e);</span>
+        }
+    }
+
+    @Override
+    public void close() {
+<span class="nc bnc" id="L118" title="All 2 branches missed.">        if (sslFactory != null) sslFactory.close();</span>
+<span class="nc" id="L119">    }</span>
+
+    protected SslTransportLayer buildTransportLayer(SslFactory sslFactory, String id, SelectionKey key, ChannelMetadataRegistry metadataRegistry) throws IOException {
+<span class="nc" id="L122">        SocketChannel socketChannel = (SocketChannel) key.channel();</span>
+<span class="nc" id="L123">        return SslTransportLayer.create(id, key, sslFactory.createSslEngine(socketChannel.socket()),</span>
+            metadataRegistry);
+    }
+
+    /**
+     * Note that client SSL authentication is handled in {@link SslTransportLayer}. This class is only used
+     * to transform the derived principal using a {@link KafkaPrincipalBuilder} configured by the user.
+     */
+    private static class SslAuthenticator implements Authenticator {
+        private final SslTransportLayer transportLayer;
+        private final KafkaPrincipalBuilder principalBuilder;
+        private final ListenerName listenerName;
+
+<span class="nc" id="L136">        private SslAuthenticator(Map&lt;String, ?&gt; configs, SslTransportLayer transportLayer, ListenerName listenerName, SslPrincipalMapper sslPrincipalMapper) {</span>
+<span class="nc" id="L137">            this.transportLayer = transportLayer;</span>
+<span class="nc" id="L138">            this.principalBuilder = ChannelBuilders.createPrincipalBuilder(configs, null, sslPrincipalMapper);</span>
+<span class="nc" id="L139">            this.listenerName = listenerName;</span>
+<span class="nc" id="L140">        }</span>
+        /**
+         * No-Op for plaintext authenticator
+         */
+        @Override
+<span class="nc" id="L145">        public void authenticate() {}</span>
+
+        /**
+         * Constructs Principal using configured principalBuilder.
+         * @return the built principal
+         */
+        @Override
+        public KafkaPrincipal principal() {
+<span class="nc" id="L153">            InetAddress clientAddress = transportLayer.socketChannel().socket().getInetAddress();</span>
+            // listenerName should only be null in Client mode where principal() should not be called
+<span class="nc bnc" id="L155" title="All 2 branches missed.">            if (listenerName == null)</span>
+<span class="nc" id="L156">                throw new IllegalStateException(&quot;Unexpected call to principal() when listenerName is null&quot;);</span>
+<span class="nc" id="L157">            SslAuthenticationContext context = new SslAuthenticationContext(</span>
+<span class="nc" id="L158">                    transportLayer.sslSession(),</span>
+                    clientAddress,
+<span class="nc" id="L160">                    listenerName.value());</span>
+<span class="nc" id="L161">            return principalBuilder.build(context);</span>
+        }
+
+        @Override
+        public Optional&lt;KafkaPrincipalSerde&gt; principalSerde() {
+<span class="nc bnc" id="L166" title="All 2 branches missed.">            return principalBuilder instanceof KafkaPrincipalSerde ? Optional.of((KafkaPrincipalSerde) principalBuilder) : Optional.empty();</span>
+        }
+
+        @Override
+        public void close() throws IOException {
+<span class="nc bnc" id="L171" title="All 2 branches missed.">            if (principalBuilder instanceof Closeable)</span>
+<span class="nc" id="L172">                Utils.closeQuietly((Closeable) principalBuilder, &quot;principal builder&quot;);</span>
+<span class="nc" id="L173">        }</span>
+
+        /**
+         * SslAuthenticator doesn't implement any additional authentication mechanism.
+         * @return true
+         */
+        @Override
+        public boolean complete() {
+<span class="nc" id="L181">            return true;</span>
+        }
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

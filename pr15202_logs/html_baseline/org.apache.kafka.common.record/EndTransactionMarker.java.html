@@ -1,0 +1,126 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>EndTransactionMarker.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common.record</a> &gt; <span class="el_source">EndTransactionMarker.java</span></div><h1>EndTransactionMarker.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.common.record;
+
+import org.apache.kafka.common.InvalidRecordException;
+import org.apache.kafka.common.protocol.types.Field;
+import org.apache.kafka.common.protocol.types.Schema;
+import org.apache.kafka.common.protocol.types.Struct;
+import org.apache.kafka.common.protocol.types.Type;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.nio.ByteBuffer;
+
+/**
+ * This class represents the control record which is written to the log to indicate the completion
+ * of a transaction. The record key specifies the {@link ControlRecordType control type} and the
+ * value embeds information useful for write validation (for now, just the coordinator epoch).
+ */
+public class EndTransactionMarker {
+<span class="fc" id="L35">    private static final Logger log = LoggerFactory.getLogger(EndTransactionMarker.class);</span>
+
+    private static final short CURRENT_END_TXN_MARKER_VERSION = 0;
+<span class="fc" id="L38">    private static final Schema END_TXN_MARKER_SCHEMA_VERSION_V0 = new Schema(</span>
+            new Field(&quot;version&quot;, Type.INT16),
+            new Field(&quot;coordinator_epoch&quot;, Type.INT32));
+    static final int CURRENT_END_TXN_MARKER_VALUE_SIZE = 6;
+<span class="fc" id="L42">    static final int CURRENT_END_TXN_SCHEMA_RECORD_SIZE = DefaultRecord.sizeInBytes(0, 0L,</span>
+            ControlRecordType.CURRENT_CONTROL_RECORD_KEY_SIZE,
+            EndTransactionMarker.CURRENT_END_TXN_MARKER_VALUE_SIZE,
+            Record.EMPTY_HEADERS);
+
+    private final ControlRecordType type;
+    private final int coordinatorEpoch;
+
+<span class="fc" id="L50">    public EndTransactionMarker(ControlRecordType type, int coordinatorEpoch) {</span>
+<span class="fc" id="L51">        ensureTransactionMarkerControlType(type);</span>
+<span class="fc" id="L52">        this.type = type;</span>
+<span class="fc" id="L53">        this.coordinatorEpoch = coordinatorEpoch;</span>
+<span class="fc" id="L54">    }</span>
+
+    public int coordinatorEpoch() {
+<span class="nc" id="L57">        return coordinatorEpoch;</span>
+    }
+
+    public ControlRecordType controlType() {
+<span class="fc" id="L61">        return type;</span>
+    }
+
+    private Struct buildRecordValue() {
+<span class="fc" id="L65">        Struct struct = new Struct(END_TXN_MARKER_SCHEMA_VERSION_V0);</span>
+<span class="fc" id="L66">        struct.set(&quot;version&quot;, CURRENT_END_TXN_MARKER_VERSION);</span>
+<span class="fc" id="L67">        struct.set(&quot;coordinator_epoch&quot;, coordinatorEpoch);</span>
+<span class="fc" id="L68">        return struct;</span>
+    }
+
+    public ByteBuffer serializeValue() {
+<span class="fc" id="L72">        Struct valueStruct = buildRecordValue();</span>
+<span class="fc" id="L73">        ByteBuffer value = ByteBuffer.allocate(valueStruct.sizeOf());</span>
+<span class="fc" id="L74">        valueStruct.writeTo(value);</span>
+<span class="fc" id="L75">        value.flip();</span>
+<span class="fc" id="L76">        return value;</span>
+    }
+
+    @Override
+    public boolean equals(Object o) {
+<span class="nc bnc" id="L81" title="All 2 branches missed.">        if (this == o) return true;</span>
+<span class="nc bnc" id="L82" title="All 4 branches missed.">        if (o == null || getClass() != o.getClass()) return false;</span>
+
+<span class="nc" id="L84">        EndTransactionMarker that = (EndTransactionMarker) o;</span>
+<span class="nc bnc" id="L85" title="All 4 branches missed.">        return coordinatorEpoch == that.coordinatorEpoch &amp;&amp; type == that.type;</span>
+    }
+
+    @Override
+    public int hashCode() {
+<span class="nc bnc" id="L90" title="All 2 branches missed.">        int result = type != null ? type.hashCode() : 0;</span>
+<span class="nc" id="L91">        result = 31 * result + coordinatorEpoch;</span>
+<span class="nc" id="L92">        return result;</span>
+    }
+
+    private static void ensureTransactionMarkerControlType(ControlRecordType type) {
+<span class="pc bpc" id="L96" title="1 of 4 branches missed.">        if (type != ControlRecordType.COMMIT &amp;&amp; type != ControlRecordType.ABORT)</span>
+<span class="nc" id="L97">            throw new IllegalArgumentException(&quot;Invalid control record type for end transaction marker&quot; + type);</span>
+<span class="fc" id="L98">    }</span>
+
+    public static EndTransactionMarker deserialize(Record record) {
+<span class="nc" id="L101">        ControlRecordType type = ControlRecordType.parse(record.key());</span>
+<span class="nc" id="L102">        return deserializeValue(type, record.value());</span>
+    }
+
+    static EndTransactionMarker deserializeValue(ControlRecordType type, ByteBuffer value) {
+<span class="nc" id="L106">        ensureTransactionMarkerControlType(type);</span>
+
+<span class="nc bnc" id="L108" title="All 2 branches missed.">        if (value.remaining() &lt; CURRENT_END_TXN_MARKER_VALUE_SIZE)</span>
+<span class="nc" id="L109">            throw new InvalidRecordException(&quot;Invalid value size found for end transaction marker. Must have &quot; +</span>
+<span class="nc" id="L110">                    &quot;at least &quot; + CURRENT_END_TXN_MARKER_VALUE_SIZE + &quot; bytes, but found only &quot; + value.remaining());</span>
+
+<span class="nc" id="L112">        short version = value.getShort(0);</span>
+<span class="nc bnc" id="L113" title="All 2 branches missed.">        if (version &lt; 0)</span>
+<span class="nc" id="L114">            throw new InvalidRecordException(&quot;Invalid version found for end transaction marker: &quot; + version +</span>
+                    &quot;. May indicate data corruption&quot;);
+
+<span class="nc bnc" id="L117" title="All 2 branches missed.">        if (version &gt; CURRENT_END_TXN_MARKER_VERSION)</span>
+<span class="nc" id="L118">            log.debug(&quot;Received end transaction marker value version {}. Parsing as version {}&quot;, version,</span>
+<span class="nc" id="L119">                    CURRENT_END_TXN_MARKER_VERSION);</span>
+
+<span class="nc" id="L121">        int coordinatorEpoch = value.getInt(2);</span>
+<span class="nc" id="L122">        return new EndTransactionMarker(type, coordinatorEpoch);</span>
+    }
+
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

@@ -1,0 +1,191 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>LazyDownConversionRecords.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common.record</a> &gt; <span class="el_source">LazyDownConversionRecords.java</span></div><h1>LazyDownConversionRecords.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.common.record;
+
+import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.utils.AbstractIterator;
+import org.apache.kafka.common.utils.Time;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Objects;
+
+/**
+ * Encapsulation for holding records that require down-conversion in a lazy, chunked manner (KIP-283). See
+ * {@link LazyDownConversionRecordsSend} for the actual chunked send implementation.
+ */
+public class LazyDownConversionRecords implements BaseRecords {
+    private final TopicPartition topicPartition;
+    private final Records records;
+    private final byte toMagic;
+    private final long firstOffset;
+    private ConvertedRecords firstConvertedBatch;
+    private final int sizeInBytes;
+    private final Time time;
+
+    /**
+     * @param topicPartition The topic-partition to which records belong
+     * @param records Records to lazily down-convert
+     * @param toMagic Magic version to down-convert to
+     * @param firstOffset The starting offset for down-converted records. This only impacts some cases. See
+     *                    {@link RecordsUtil#downConvert(Iterable, byte, long, Time)} for an explanation.
+     * @param time The time instance to use
+     *
+     * @throws org.apache.kafka.common.errors.UnsupportedCompressionTypeException If the first batch to down-convert
+     *    has a compression type which we do not support down-conversion for.
+     */
+<span class="nc" id="L51">    public LazyDownConversionRecords(TopicPartition topicPartition, Records records, byte toMagic, long firstOffset, Time time) {</span>
+<span class="nc" id="L52">        this.topicPartition = Objects.requireNonNull(topicPartition);</span>
+<span class="nc" id="L53">        this.records = Objects.requireNonNull(records);</span>
+<span class="nc" id="L54">        this.toMagic = toMagic;</span>
+<span class="nc" id="L55">        this.firstOffset = firstOffset;</span>
+<span class="nc" id="L56">        this.time = Objects.requireNonNull(time);</span>
+
+        // To make progress, kafka consumers require at least one full record batch per partition, i.e. we need to
+        // ensure we can accommodate one full batch of down-converted messages. We achieve this by having `sizeInBytes`
+        // factor in the size of the first down-converted batch and we return at least that many bytes.
+<span class="nc" id="L61">        java.util.Iterator&lt;ConvertedRecords&lt;?&gt;&gt; it = iterator(0);</span>
+<span class="nc bnc" id="L62" title="All 2 branches missed.">        if (it.hasNext()) {</span>
+<span class="nc" id="L63">            firstConvertedBatch = it.next();</span>
+<span class="nc" id="L64">            sizeInBytes = Math.max(records.sizeInBytes(), firstConvertedBatch.records().sizeInBytes());</span>
+        } else {
+            // If there are messages before down-conversion and no messages after down-conversion,
+            // make sure we are able to send at least an overflow message to the consumer so that it can throw
+            // a RecordTooLargeException. Typically, the consumer would need to increase the fetch size in such cases.
+            // If there are no messages before down-conversion, we return an empty record batch.
+<span class="nc" id="L70">            firstConvertedBatch = null;</span>
+<span class="nc bnc" id="L71" title="All 2 branches missed.">            sizeInBytes = records.batches().iterator().hasNext() ? LazyDownConversionRecordsSend.MIN_OVERFLOW_MESSAGE_LENGTH : 0;</span>
+        }
+<span class="nc" id="L73">    }</span>
+
+    @Override
+    public int sizeInBytes() {
+<span class="nc" id="L77">        return sizeInBytes;</span>
+    }
+
+    @Override
+    public LazyDownConversionRecordsSend toSend() {
+<span class="nc" id="L82">        return new LazyDownConversionRecordsSend(this);</span>
+    }
+
+    public TopicPartition topicPartition() {
+<span class="nc" id="L86">        return topicPartition;</span>
+    }
+
+    @Override
+    public boolean equals(Object o) {
+<span class="nc bnc" id="L91" title="All 2 branches missed.">        if (o instanceof LazyDownConversionRecords) {</span>
+<span class="nc" id="L92">            LazyDownConversionRecords that = (LazyDownConversionRecords) o;</span>
+<span class="nc bnc" id="L93" title="All 4 branches missed.">            return toMagic == that.toMagic &amp;&amp;</span>
+                    firstOffset == that.firstOffset &amp;&amp;
+<span class="nc bnc" id="L95" title="All 2 branches missed.">                    topicPartition.equals(that.topicPartition) &amp;&amp;</span>
+<span class="nc bnc" id="L96" title="All 2 branches missed.">                    records.equals(that.records);</span>
+        }
+<span class="nc" id="L98">        return false;</span>
+    }
+
+    @Override
+    public int hashCode() {
+<span class="nc" id="L103">        int result = toMagic;</span>
+<span class="nc" id="L104">        result = 31 * result + Long.hashCode(firstOffset);</span>
+<span class="nc" id="L105">        result = 31 * result + topicPartition.hashCode();</span>
+<span class="nc" id="L106">        result = 31 * result + records.hashCode();</span>
+<span class="nc" id="L107">        return result;</span>
+    }
+
+    @Override
+    public String toString() {
+<span class="nc" id="L112">        return &quot;LazyDownConversionRecords(size=&quot; + sizeInBytes +</span>
+                &quot;, underlying=&quot; + records +
+                &quot;, toMagic=&quot; + toMagic +
+                &quot;, firstOffset=&quot; + firstOffset +
+                &quot;)&quot;;
+    }
+
+    public java.util.Iterator&lt;ConvertedRecords&lt;?&gt;&gt; iterator(long maximumReadSize) {
+        // We typically expect only one iterator instance to be created, so null out the first converted batch after
+        // first use to make it available for GC.
+<span class="nc" id="L122">        ConvertedRecords firstBatch = firstConvertedBatch;</span>
+<span class="nc" id="L123">        firstConvertedBatch = null;</span>
+<span class="nc" id="L124">        return new Iterator(records, maximumReadSize, firstBatch);</span>
+    }
+
+    /**
+     * Implementation for being able to iterate over down-converted records. Goal of this implementation is to keep
+     * it as memory-efficient as possible by not having to maintain all down-converted records in-memory. Maintains
+     * a view into batches of down-converted records.
+     */
+    private class Iterator extends AbstractIterator&lt;ConvertedRecords&lt;?&gt;&gt; {
+        private final AbstractIterator&lt;? extends RecordBatch&gt; batchIterator;
+        private final long maximumReadSize;
+        private ConvertedRecords firstConvertedBatch;
+
+        /**
+         * @param recordsToDownConvert Records that require down-conversion
+         * @param maximumReadSize Maximum possible size of underlying records that will be down-converted in each call to
+         *                        {@link #makeNext()}. This is a soft limit as {@link #makeNext()} will always convert
+         *                        and return at least one full message batch.
+         */
+<span class="nc" id="L143">        private Iterator(Records recordsToDownConvert, long maximumReadSize, ConvertedRecords&lt;?&gt; firstConvertedBatch) {</span>
+<span class="nc" id="L144">            this.batchIterator = recordsToDownConvert.batchIterator();</span>
+<span class="nc" id="L145">            this.maximumReadSize = maximumReadSize;</span>
+<span class="nc" id="L146">            this.firstConvertedBatch = firstConvertedBatch;</span>
+            // If we already have the first down-converted batch, advance the underlying records iterator to next batch
+<span class="nc bnc" id="L148" title="All 2 branches missed.">            if (firstConvertedBatch != null)</span>
+<span class="nc" id="L149">                this.batchIterator.next();</span>
+<span class="nc" id="L150">        }</span>
+
+        /**
+         * Make next set of down-converted records
+         * @return Down-converted records
+         */
+        @Override
+        protected ConvertedRecords makeNext() {
+            // If we have cached the first down-converted batch, return that now
+<span class="nc bnc" id="L159" title="All 2 branches missed.">            if (firstConvertedBatch != null) {</span>
+<span class="nc" id="L160">                ConvertedRecords convertedBatch = firstConvertedBatch;</span>
+<span class="nc" id="L161">                firstConvertedBatch = null;</span>
+<span class="nc" id="L162">                return convertedBatch;</span>
+            }
+
+<span class="nc bnc" id="L165" title="All 2 branches missed.">            while (batchIterator.hasNext()) {</span>
+<span class="nc" id="L166">                final List&lt;RecordBatch&gt; batches = new ArrayList&lt;&gt;();</span>
+<span class="nc" id="L167">                boolean isFirstBatch = true;</span>
+<span class="nc" id="L168">                long sizeSoFar = 0;</span>
+
+                // Figure out batches we should down-convert based on the size constraints
+<span class="nc bnc" id="L171" title="All 4 branches missed.">                while (batchIterator.hasNext() &amp;&amp;</span>
+<span class="nc bnc" id="L172" title="All 2 branches missed.">                        (isFirstBatch || (batchIterator.peek().sizeInBytes() + sizeSoFar) &lt;= maximumReadSize)) {</span>
+<span class="nc" id="L173">                    RecordBatch currentBatch = batchIterator.next();</span>
+<span class="nc" id="L174">                    batches.add(currentBatch);</span>
+<span class="nc" id="L175">                    sizeSoFar += currentBatch.sizeInBytes();</span>
+<span class="nc" id="L176">                    isFirstBatch = false;</span>
+<span class="nc" id="L177">                }</span>
+
+<span class="nc" id="L179">                ConvertedRecords convertedRecords = RecordsUtil.downConvert(batches, toMagic, firstOffset, time);</span>
+                // During conversion, it is possible that we drop certain batches because they do not have an equivalent
+                // representation in the message format we want to convert to. For example, V0 and V1 message formats
+                // have no notion of transaction markers which were introduced in V2 so they get dropped during conversion.
+                // We return converted records only when we have at least one valid batch of messages after conversion.
+<span class="nc bnc" id="L184" title="All 2 branches missed.">                if (convertedRecords.records().sizeInBytes() &gt; 0)</span>
+<span class="nc" id="L185">                    return convertedRecords;</span>
+<span class="nc" id="L186">            }</span>
+<span class="nc" id="L187">            return allDone();</span>
+        }
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

@@ -1,0 +1,416 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>KafkaBufferedInputStream.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common.record</a> &gt; <span class="el_source">KafkaBufferedInputStream.java</span></div><h1>KafkaBufferedInputStream.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+/*
+ * Copyright (c) 1994, 2019, Oracle and/or its affiliates. All rights reserved.
+ * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
+ *
+ * This code is free software; you can redistribute it and/or modify it
+ * under the terms of the GNU General Public License version 2 only, as
+ * published by the Free Software Foundation.  Oracle designates this
+ * particular file as subject to the &quot;Classpath&quot; exception as provided
+ * by Oracle in the LICENSE file that accompanied this code.
+ *
+ * This code is distributed in the hope that it will be useful, but WITHOUT
+ * ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+ * FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public License
+ * version 2 for more details (a copy is included in the LICENSE file that
+ * accompanied this code).
+ *
+ * You should have received a copy of the GNU General Public License version
+ * 2 along with this work; if not, write to the Free Software Foundation,
+ * Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301 USA.
+ *
+ * Please contact Oracle, 500 Oracle Parkway, Redwood Shores, CA 94065 USA
+ * or visit www.oracle.com if you need additional information or have any
+ * questions.
+ */
+
+package org.apache.kafka.common.record;
+
+import java.io.FilterInputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.ByteBuffer;
+import java.util.concurrent.atomic.AtomicReferenceFieldUpdater;
+import org.apache.kafka.common.utils.BufferSupplier;
+
+
+/**
+ * this is a version of {@link java.io.BufferedInputStream} that has been modified
+ * to obtain its' buffer from a {@link BufferSupplier}
+ * (and also return said buffer when it's closed).
+ * Also, mark/reset support has been removed since it may involve having to re-allocate the buffer
+ */
+public class KafkaBufferedInputStream extends FilterInputStream {
+
+    private static final int DEFAULT_BUFFER_SIZE = 8192;
+
+    //original code uses Unsafe here, for reasons that are not relevant to our use case.
+    //this achieves the same behaviour in a more compatible way.
+<span class="nc" id="L65">    private static final AtomicReferenceFieldUpdater&lt;KafkaBufferedInputStream, byte[]&gt; BUF_FIELD_UPDATER =</span>
+<span class="nc" id="L66">            AtomicReferenceFieldUpdater.newUpdater(KafkaBufferedInputStream.class, byte[].class, &quot;buf&quot;);</span>
+
+    /**
+     * the supplier providing buffer(s), and to which any buffers are returned
+     */
+    private final BufferSupplier bufferSupplier;
+    /**
+     * the actual buffer currently used, as returned by supplier.
+     */
+    private volatile ByteBuffer buffer;
+
+    /**
+     * The internal buffer array where the data is stored.
+     * Replacement not currently supported
+     */
+    /*
+     * We null this out with a CAS on close(), which is necessary since
+     * closes can be asynchronous. We use nullness of buf[] as primary
+     * indicator that this stream is closed. (The &quot;in&quot; field is also
+     * nulled out on close.)
+     */
+    protected volatile byte[] buf;
+
+    /**
+     * The index one greater than the index of the last valid byte in
+     * the buffer.
+     * This value is always
+     * in the range {@code 0} through {@code buf.length};
+     * elements {@code buf[0]} through {@code buf[count-1]}
+     * contain buffered input data obtained
+     * from the underlying  input stream.
+     */
+    protected int count;
+
+    /**
+     * The current position in the buffer. This is the index of the next
+     * character to be read from the {@code buf} array.
+     * &lt;p&gt;
+     * This value is always in the range {@code 0}
+     * through {@code count}. If it is less
+     * than {@code count}, then  {@code buf[pos]}
+     * is the next byte to be supplied as input;
+     * if it is equal to {@code count}, then
+     * the  next {@code read} or {@code skip}
+     * operation will require more bytes to be
+     * read from the contained  input stream.
+     *
+     * @see     KafkaBufferedInputStream#buf
+     */
+    protected int pos;
+
+    /**
+     * Check to make sure that underlying input stream has not been
+     * nulled out due to close; if not return it;
+     */
+    private InputStream getInIfOpen() throws IOException {
+<span class="nc" id="L122">        InputStream input = in;</span>
+<span class="nc bnc" id="L123" title="All 2 branches missed.">        if (input == null)</span>
+<span class="nc" id="L124">            throw new IOException(&quot;Stream closed&quot;);</span>
+<span class="nc" id="L125">        return input;</span>
+    }
+
+    /**
+     * Check to make sure that buffer has not been nulled out due to
+     * close; if not return it;
+     */
+    private byte[] getBufIfOpen() throws IOException {
+<span class="nc" id="L133">        byte[] buffer = buf;</span>
+<span class="nc bnc" id="L134" title="All 2 branches missed.">        if (buffer == null)</span>
+<span class="nc" id="L135">            throw new IOException(&quot;Stream closed&quot;);</span>
+<span class="nc" id="L136">        return buffer;</span>
+    }
+
+    /**
+     * Creates a {@code BufferedInputStream}
+     * and saves its  argument, the input stream
+     * {@code in}, for later use. An internal
+     * buffer array is created and  stored in {@code buf}.
+     *
+     * @param   in   the underlying input stream.
+     */
+    public KafkaBufferedInputStream(InputStream in, BufferSupplier bufferSupplier) {
+<span class="nc" id="L148">        this(in, bufferSupplier, DEFAULT_BUFFER_SIZE);</span>
+<span class="nc" id="L149">    }</span>
+
+    /**
+     * Creates a {@code BufferedInputStream}
+     * with the specified buffer size,
+     * and saves its  argument, the input stream
+     * {@code in}, for later use.  An internal
+     * buffer array of length  {@code size}
+     * is created and stored in {@code buf}.
+     *
+     * @param   in     the underlying input stream.
+     * @param   size   the buffer size.
+     * @throws  IllegalArgumentException if {@code size &lt;= 0}.
+     */
+    public KafkaBufferedInputStream(InputStream in, BufferSupplier bufferSupplier, int size) {
+<span class="nc" id="L164">        super(in);</span>
+<span class="nc bnc" id="L165" title="All 2 branches missed.">        if (size &lt;= 0) {</span>
+<span class="nc" id="L166">            throw new IllegalArgumentException(&quot;Buffer size &lt;= 0&quot;);</span>
+        }
+<span class="nc" id="L168">        this.bufferSupplier = bufferSupplier;</span>
+<span class="nc" id="L169">        this.buffer = this.bufferSupplier.get(size);</span>
+<span class="nc" id="L170">        this.buf = this.buffer.array(); //implicitly means off-heap buffers are not supported.</span>
+<span class="nc" id="L171">    }</span>
+
+    /**
+     * Fills the buffer with more data, taking into account
+     * shuffling and other tricks for dealing with marks.
+     * Assumes that it is being called by a synchronized method.
+     * This method also assumes that all data has already been read in,
+     * hence pos &gt; count.
+     */
+    private void fill() throws IOException {
+<span class="nc" id="L181">        byte[] buffer = getBufIfOpen();</span>
+<span class="nc" id="L182">        pos = 0;            /* no mark: throw away the buffer */</span>
+<span class="nc" id="L183">        count = pos;</span>
+<span class="nc" id="L184">        int n = getInIfOpen().read(buffer, pos, buffer.length - pos);</span>
+<span class="nc bnc" id="L185" title="All 2 branches missed.">        if (n &gt; 0)</span>
+<span class="nc" id="L186">            count = n + pos;</span>
+<span class="nc" id="L187">    }</span>
+
+    /**
+     * See
+     * the general contract of the {@code read}
+     * method of {@code InputStream}.
+     *
+     * @return     the next byte of data, or {@code -1} if the end of the
+     *             stream is reached.
+     * @throws     IOException  if this input stream has been closed by
+     *                          invoking its {@link #close()} method,
+     *                          or an I/O error occurs.
+     * @see        FilterInputStream#in
+     */
+    public synchronized int read() throws IOException {
+<span class="nc bnc" id="L202" title="All 2 branches missed.">        if (pos &gt;= count) {</span>
+<span class="nc" id="L203">            fill();</span>
+<span class="nc bnc" id="L204" title="All 2 branches missed.">            if (pos &gt;= count)</span>
+<span class="nc" id="L205">                return -1;</span>
+        }
+<span class="nc" id="L207">        return getBufIfOpen()[pos++] &amp; 0xff;</span>
+    }
+
+    /**
+     * Read characters into a portion of an array, reading from the underlying
+     * stream at most once if necessary.
+     */
+    private int read1(byte[] b, int off, int len) throws IOException {
+<span class="nc" id="L215">        int avail = count - pos;</span>
+<span class="nc bnc" id="L216" title="All 2 branches missed.">        if (avail &lt;= 0) {</span>
+            /* If the requested length is at least as large as the buffer, and
+               if there is no mark/reset activity, do not bother to copy the
+               bytes into the local buffer.  In this way buffered streams will
+               cascade harmlessly. */
+<span class="nc bnc" id="L221" title="All 2 branches missed.">            if (len &gt;= getBufIfOpen().length) {</span>
+<span class="nc" id="L222">                return getInIfOpen().read(b, off, len);</span>
+            }
+<span class="nc" id="L224">            fill();</span>
+<span class="nc" id="L225">            avail = count - pos;</span>
+<span class="nc bnc" id="L226" title="All 2 branches missed.">            if (avail &lt;= 0) return -1;</span>
+        }
+<span class="nc bnc" id="L228" title="All 2 branches missed.">        int cnt = (avail &lt; len) ? avail : len;</span>
+<span class="nc" id="L229">        System.arraycopy(getBufIfOpen(), pos, b, off, cnt);</span>
+<span class="nc" id="L230">        pos += cnt;</span>
+<span class="nc" id="L231">        return cnt;</span>
+    }
+
+    /**
+     * Reads bytes from this byte-input stream into the specified byte array,
+     * starting at the given offset.
+     *
+     * &lt;p&gt; This method implements the general contract of the corresponding
+     * &lt;code&gt;{@link InputStream#read(byte[], int, int) read}&lt;/code&gt; method of
+     * the &lt;code&gt;{@link InputStream}&lt;/code&gt; class.  As an additional
+     * convenience, it attempts to read as many bytes as possible by repeatedly
+     * invoking the {@code read} method of the underlying stream.  This
+     * iterated {@code read} continues until one of the following
+     * conditions becomes true: &lt;ul&gt;
+     *
+     *   &lt;li&gt; The specified number of bytes have been read,
+     *
+     *   &lt;li&gt; The {@code read} method of the underlying stream returns
+     *   {@code -1}, indicating end-of-file, or
+     *
+     *   &lt;li&gt; The {@code available} method of the underlying stream
+     *   returns zero, indicating that further input requests would block.
+     *
+     * &lt;/ul&gt; If the first {@code read} on the underlying stream returns
+     * {@code -1} to indicate end-of-file then this method returns
+     * {@code -1}.  Otherwise this method returns the number of bytes
+     * actually read.
+     *
+     * &lt;p&gt; Subclasses of this class are encouraged, but not required, to
+     * attempt to read as many bytes as possible in the same fashion.
+     *
+     * @param      b     destination buffer.
+     * @param      off   offset at which to start storing bytes.
+     * @param      len   maximum number of bytes to read.
+     * @return     the number of bytes read, or {@code -1} if the end of
+     *             the stream has been reached.
+     * @throws     IOException  if this input stream has been closed by
+     *                          invoking its {@link #close()} method,
+     *                          or an I/O error occurs.
+     */
+    public synchronized int read(byte[] b, int off, int len) throws IOException {
+<span class="nc" id="L272">        getBufIfOpen(); // Check for closed stream</span>
+<span class="nc bnc" id="L273" title="All 2 branches missed.">        if ((off | len | (off + len) | (b.length - (off + len))) &lt; 0) {</span>
+<span class="nc" id="L274">            throw new IndexOutOfBoundsException();</span>
+<span class="nc bnc" id="L275" title="All 2 branches missed.">        } else if (len == 0) {</span>
+<span class="nc" id="L276">            return 0;</span>
+        }
+
+<span class="nc" id="L279">        int n = 0;</span>
+        for (;;) {
+<span class="nc" id="L281">            int nread = read1(b, off + n, len - n);</span>
+<span class="nc bnc" id="L282" title="All 2 branches missed.">            if (nread &lt;= 0)</span>
+<span class="nc bnc" id="L283" title="All 2 branches missed.">                return (n == 0) ? nread : n;</span>
+<span class="nc" id="L284">            n += nread;</span>
+<span class="nc bnc" id="L285" title="All 2 branches missed.">            if (n &gt;= len)</span>
+<span class="nc" id="L286">                return n;</span>
+            // if not closed but no bytes available, return
+<span class="nc" id="L288">            InputStream input = in;</span>
+<span class="nc bnc" id="L289" title="All 4 branches missed.">            if (input != null &amp;&amp; input.available() &lt;= 0)</span>
+<span class="nc" id="L290">                return n;</span>
+<span class="nc" id="L291">        }</span>
+    }
+
+    /**
+     * See the general contract of the {@code skip}
+     * method of {@code InputStream}.
+     *
+     * @throws IOException  if this input stream has been closed by
+     *                      invoking its {@link #close()} method,
+     *                      {@code in.skip(n)} throws an IOException,
+     *                      or an I/O error occurs.
+     */
+    public synchronized long skip(long n) throws IOException {
+<span class="nc" id="L304">        getBufIfOpen(); // Check for closed stream</span>
+<span class="nc bnc" id="L305" title="All 2 branches missed.">        if (n &lt;= 0) {</span>
+<span class="nc" id="L306">            return 0;</span>
+        }
+<span class="nc" id="L308">        long avail = count - pos;</span>
+
+<span class="nc bnc" id="L310" title="All 2 branches missed.">        if (avail &lt;= 0) {</span>
+            // If no mark position set then don't keep in buffer
+<span class="nc" id="L312">            return getInIfOpen().skip(n);</span>
+        }
+
+<span class="nc bnc" id="L315" title="All 2 branches missed.">        long skipped = (avail &lt; n) ? avail : n;</span>
+<span class="nc" id="L316">        pos += skipped;</span>
+<span class="nc" id="L317">        return skipped;</span>
+    }
+
+    /**
+     * Returns an estimate of the number of bytes that can be read (or
+     * skipped over) from this input stream without blocking by the next
+     * invocation of a method for this input stream. The next invocation might be
+     * the same thread or another thread.  A single read or skip of this
+     * many bytes will not block, but may read or skip fewer bytes.
+     * &lt;p&gt;
+     * This method returns the sum of the number of bytes remaining to be read in
+     * the buffer (&lt;code&gt;count&amp;nbsp;- pos&lt;/code&gt;) and the result of calling the
+     * {@link FilterInputStream#in in}.available().
+     *
+     * @return     an estimate of the number of bytes that can be read (or skipped
+     *             over) from this input stream without blocking.
+     * @throws     IOException  if this input stream has been closed by
+     *                          invoking its {@link #close()} method,
+     *                          or an I/O error occurs.
+     */
+    public synchronized int available() throws IOException {
+<span class="nc" id="L338">        int n = count - pos;</span>
+<span class="nc" id="L339">        int avail = getInIfOpen().available();</span>
+<span class="nc bnc" id="L340" title="All 2 branches missed.">        return n &gt; (Integer.MAX_VALUE - avail)</span>
+<span class="nc" id="L341">                    ? Integer.MAX_VALUE</span>
+<span class="nc" id="L342">                    : n + avail;</span>
+    }
+
+    /**
+     * See the general contract of the {@code mark}
+     * method of {@code InputStream}.
+     *
+     * @param   readlimit   the maximum limit of bytes that can be read before
+     *                      the mark position becomes invalid.
+     * @see     KafkaBufferedInputStream#reset()
+     */
+    public synchronized void mark(int readlimit) {
+<span class="nc" id="L354">        throw new UnsupportedOperationException(&quot;mark/reset not supported&quot;);</span>
+    }
+
+    /**
+     * See the general contract of the {@code reset}
+     * method of {@code InputStream}.
+     * &lt;p&gt;
+     * If {@code markpos} is {@code -1}
+     * (no mark has been set or the mark has been
+     * invalidated), an {@code IOException}
+     * is thrown. Otherwise, {@code pos} is
+     * set equal to {@code markpos}.
+     *
+     * @throws     IOException  if this stream has not been marked or,
+     *                  if the mark has been invalidated, or the stream
+     *                  has been closed by invoking its {@link #close()}
+     *                  method, or an I/O error occurs.
+     * @see        KafkaBufferedInputStream#mark(int)
+     */
+    public synchronized void reset() throws IOException {
+<span class="nc" id="L374">        getBufIfOpen(); // Cause exception if closed</span>
+<span class="nc" id="L375">        throw new UnsupportedOperationException(&quot;mark/reset not supported&quot;);</span>
+    }
+
+    /**
+     * Tests if this input stream supports the {@code mark}
+     * and {@code reset} methods. we dont
+     *
+     * @return  a {@code boolean} indicating if this stream type supports
+     *          the {@code mark} and {@code reset} methods.
+     * @see     InputStream#mark(int)
+     * @see     InputStream#reset()
+     */
+    public boolean markSupported() {
+<span class="nc" id="L388">        return false;</span>
+    }
+
+    /**
+     * Closes this input stream and releases any system resources
+     * associated with the stream.
+     * Once the stream has been closed, further read(), available(), reset(),
+     * or skip() invocations will throw an IOException.
+     * Closing a previously closed stream has no effect.
+     *
+     * @throws     IOException  if an I/O error occurs.
+     */
+    public void close() throws IOException {
+        byte[] buffer;
+<span class="nc bnc" id="L402" title="All 2 branches missed.">        while ((buffer = buf) != null) {</span>
+<span class="nc bnc" id="L403" title="All 2 branches missed.">            if (BUF_FIELD_UPDATER.compareAndSet(this, buffer, null)) {</span>
+<span class="nc" id="L404">                this.bufferSupplier.release(this.buffer);</span>
+<span class="nc" id="L405">                this.buffer = null; //this.buf has been nulled above</span>
+<span class="nc" id="L406">                InputStream input = in;</span>
+<span class="nc" id="L407">                in = null;</span>
+<span class="nc bnc" id="L408" title="All 2 branches missed.">                if (input != null)</span>
+<span class="nc" id="L409">                    input.close();</span>
+<span class="nc" id="L410">                return;</span>
+            }
+            // Else retry in case a new buf was CASed in fill()
+        }
+<span class="nc" id="L414">    }</span>
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

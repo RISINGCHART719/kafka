@@ -1,0 +1,297 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>CreateTopicsResponseDataJsonConverter.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common.message</a> &gt; <span class="el_source">CreateTopicsResponseDataJsonConverter.java</span></div><h1>CreateTopicsResponseDataJsonConverter.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+// THIS CODE IS AUTOMATICALLY GENERATED.  DO NOT EDIT.
+
+package org.apache.kafka.common.message;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.BooleanNode;
+import com.fasterxml.jackson.databind.node.IntNode;
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+import com.fasterxml.jackson.databind.node.NullNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.fasterxml.jackson.databind.node.ShortNode;
+import com.fasterxml.jackson.databind.node.TextNode;
+import java.util.ArrayList;
+import org.apache.kafka.common.Uuid;
+import org.apache.kafka.common.errors.UnsupportedVersionException;
+import org.apache.kafka.common.protocol.MessageUtil;
+
+import static org.apache.kafka.common.message.CreateTopicsResponseData.*;
+
+<span class="nc" id="L38">public class CreateTopicsResponseDataJsonConverter {</span>
+    public static CreateTopicsResponseData read(JsonNode _node, short _version) {
+<span class="nc" id="L40">        CreateTopicsResponseData _object = new CreateTopicsResponseData();</span>
+<span class="nc" id="L41">        JsonNode _throttleTimeMsNode = _node.get(&quot;throttleTimeMs&quot;);</span>
+<span class="nc bnc" id="L42" title="All 2 branches missed.">        if (_throttleTimeMsNode == null) {</span>
+<span class="nc bnc" id="L43" title="All 2 branches missed.">            if (_version &gt;= 2) {</span>
+<span class="nc" id="L44">                throw new RuntimeException(&quot;CreateTopicsResponseData: unable to locate field 'throttleTimeMs', which is mandatory in version &quot; + _version);</span>
+            } else {
+<span class="nc" id="L46">                _object.throttleTimeMs = 0;</span>
+            }
+        } else {
+<span class="nc" id="L49">            _object.throttleTimeMs = MessageUtil.jsonNodeToInt(_throttleTimeMsNode, &quot;CreateTopicsResponseData&quot;);</span>
+        }
+<span class="nc" id="L51">        JsonNode _topicsNode = _node.get(&quot;topics&quot;);</span>
+<span class="nc bnc" id="L52" title="All 2 branches missed.">        if (_topicsNode == null) {</span>
+<span class="nc" id="L53">            throw new RuntimeException(&quot;CreateTopicsResponseData: unable to locate field 'topics', which is mandatory in version &quot; + _version);</span>
+        } else {
+<span class="nc bnc" id="L55" title="All 2 branches missed.">            if (!_topicsNode.isArray()) {</span>
+<span class="nc" id="L56">                throw new RuntimeException(&quot;CreateTopicsResponseData expected a JSON array, but got &quot; + _node.getNodeType());</span>
+            }
+<span class="nc" id="L58">            CreatableTopicResultCollection _collection = new CreatableTopicResultCollection(_topicsNode.size());</span>
+<span class="nc" id="L59">            _object.topics = _collection;</span>
+<span class="nc bnc" id="L60" title="All 2 branches missed.">            for (JsonNode _element : _topicsNode) {</span>
+<span class="nc" id="L61">                _collection.add(CreatableTopicResultJsonConverter.read(_element, _version));</span>
+<span class="nc" id="L62">            }</span>
+        }
+<span class="nc" id="L64">        return _object;</span>
+    }
+    public static JsonNode write(CreateTopicsResponseData _object, short _version, boolean _serializeRecords) {
+<span class="nc" id="L67">        ObjectNode _node = new ObjectNode(JsonNodeFactory.instance);</span>
+<span class="nc bnc" id="L68" title="All 2 branches missed.">        if (_version &gt;= 2) {</span>
+<span class="nc" id="L69">            _node.set(&quot;throttleTimeMs&quot;, new IntNode(_object.throttleTimeMs));</span>
+        }
+<span class="nc" id="L71">        ArrayNode _topicsArray = new ArrayNode(JsonNodeFactory.instance);</span>
+<span class="nc bnc" id="L72" title="All 2 branches missed.">        for (CreatableTopicResult _element : _object.topics) {</span>
+<span class="nc" id="L73">            _topicsArray.add(CreatableTopicResultJsonConverter.write(_element, _version, _serializeRecords));</span>
+<span class="nc" id="L74">        }</span>
+<span class="nc" id="L75">        _node.set(&quot;topics&quot;, _topicsArray);</span>
+<span class="nc" id="L76">        return _node;</span>
+    }
+    public static JsonNode write(CreateTopicsResponseData _object, short _version) {
+<span class="nc" id="L79">        return write(_object, _version, true);</span>
+    }
+    
+<span class="nc" id="L82">    public static class CreatableTopicConfigsJsonConverter {</span>
+        public static CreatableTopicConfigs read(JsonNode _node, short _version) {
+<span class="nc" id="L84">            CreatableTopicConfigs _object = new CreatableTopicConfigs();</span>
+<span class="nc bnc" id="L85" title="All 2 branches missed.">            if (_version &lt; 5) {</span>
+<span class="nc" id="L86">                throw new UnsupportedVersionException(&quot;Can't read version &quot; + _version + &quot; of CreatableTopicConfigs&quot;);</span>
+            }
+<span class="nc" id="L88">            JsonNode _nameNode = _node.get(&quot;name&quot;);</span>
+<span class="nc bnc" id="L89" title="All 2 branches missed.">            if (_nameNode == null) {</span>
+<span class="nc" id="L90">                throw new RuntimeException(&quot;CreatableTopicConfigs: unable to locate field 'name', which is mandatory in version &quot; + _version);</span>
+            } else {
+<span class="nc bnc" id="L92" title="All 2 branches missed.">                if (!_nameNode.isTextual()) {</span>
+<span class="nc" id="L93">                    throw new RuntimeException(&quot;CreatableTopicConfigs expected a string type, but got &quot; + _node.getNodeType());</span>
+                }
+<span class="nc" id="L95">                _object.name = _nameNode.asText();</span>
+            }
+<span class="nc" id="L97">            JsonNode _valueNode = _node.get(&quot;value&quot;);</span>
+<span class="nc bnc" id="L98" title="All 2 branches missed.">            if (_valueNode == null) {</span>
+<span class="nc" id="L99">                throw new RuntimeException(&quot;CreatableTopicConfigs: unable to locate field 'value', which is mandatory in version &quot; + _version);</span>
+            } else {
+<span class="nc bnc" id="L101" title="All 2 branches missed.">                if (_valueNode.isNull()) {</span>
+<span class="nc" id="L102">                    _object.value = null;</span>
+                } else {
+<span class="nc bnc" id="L104" title="All 2 branches missed.">                    if (!_valueNode.isTextual()) {</span>
+<span class="nc" id="L105">                        throw new RuntimeException(&quot;CreatableTopicConfigs expected a string type, but got &quot; + _node.getNodeType());</span>
+                    }
+<span class="nc" id="L107">                    _object.value = _valueNode.asText();</span>
+                }
+            }
+<span class="nc" id="L110">            JsonNode _readOnlyNode = _node.get(&quot;readOnly&quot;);</span>
+<span class="nc bnc" id="L111" title="All 2 branches missed.">            if (_readOnlyNode == null) {</span>
+<span class="nc" id="L112">                throw new RuntimeException(&quot;CreatableTopicConfigs: unable to locate field 'readOnly', which is mandatory in version &quot; + _version);</span>
+            } else {
+<span class="nc bnc" id="L114" title="All 2 branches missed.">                if (!_readOnlyNode.isBoolean()) {</span>
+<span class="nc" id="L115">                    throw new RuntimeException(&quot;CreatableTopicConfigs expected Boolean type, but got &quot; + _node.getNodeType());</span>
+                }
+<span class="nc" id="L117">                _object.readOnly = _readOnlyNode.asBoolean();</span>
+            }
+<span class="nc" id="L119">            JsonNode _configSourceNode = _node.get(&quot;configSource&quot;);</span>
+<span class="nc bnc" id="L120" title="All 2 branches missed.">            if (_configSourceNode == null) {</span>
+<span class="nc" id="L121">                throw new RuntimeException(&quot;CreatableTopicConfigs: unable to locate field 'configSource', which is mandatory in version &quot; + _version);</span>
+            } else {
+<span class="nc" id="L123">                _object.configSource = MessageUtil.jsonNodeToByte(_configSourceNode, &quot;CreatableTopicConfigs&quot;);</span>
+            }
+<span class="nc" id="L125">            JsonNode _isSensitiveNode = _node.get(&quot;isSensitive&quot;);</span>
+<span class="nc bnc" id="L126" title="All 2 branches missed.">            if (_isSensitiveNode == null) {</span>
+<span class="nc" id="L127">                throw new RuntimeException(&quot;CreatableTopicConfigs: unable to locate field 'isSensitive', which is mandatory in version &quot; + _version);</span>
+            } else {
+<span class="nc bnc" id="L129" title="All 2 branches missed.">                if (!_isSensitiveNode.isBoolean()) {</span>
+<span class="nc" id="L130">                    throw new RuntimeException(&quot;CreatableTopicConfigs expected Boolean type, but got &quot; + _node.getNodeType());</span>
+                }
+<span class="nc" id="L132">                _object.isSensitive = _isSensitiveNode.asBoolean();</span>
+            }
+<span class="nc" id="L134">            return _object;</span>
+        }
+        public static JsonNode write(CreatableTopicConfigs _object, short _version, boolean _serializeRecords) {
+<span class="nc bnc" id="L137" title="All 2 branches missed.">            if (_version &lt; 5) {</span>
+<span class="nc" id="L138">                throw new UnsupportedVersionException(&quot;Can't write version &quot; + _version + &quot; of CreatableTopicConfigs&quot;);</span>
+            }
+<span class="nc" id="L140">            ObjectNode _node = new ObjectNode(JsonNodeFactory.instance);</span>
+<span class="nc" id="L141">            _node.set(&quot;name&quot;, new TextNode(_object.name));</span>
+<span class="nc bnc" id="L142" title="All 2 branches missed.">            if (_object.value == null) {</span>
+<span class="nc" id="L143">                _node.set(&quot;value&quot;, NullNode.instance);</span>
+            } else {
+<span class="nc" id="L145">                _node.set(&quot;value&quot;, new TextNode(_object.value));</span>
+            }
+<span class="nc" id="L147">            _node.set(&quot;readOnly&quot;, BooleanNode.valueOf(_object.readOnly));</span>
+<span class="nc" id="L148">            _node.set(&quot;configSource&quot;, new ShortNode(_object.configSource));</span>
+<span class="nc" id="L149">            _node.set(&quot;isSensitive&quot;, BooleanNode.valueOf(_object.isSensitive));</span>
+<span class="nc" id="L150">            return _node;</span>
+        }
+        public static JsonNode write(CreatableTopicConfigs _object, short _version) {
+<span class="nc" id="L153">            return write(_object, _version, true);</span>
+        }
+    }
+    
+<span class="nc" id="L157">    public static class CreatableTopicResultJsonConverter {</span>
+        public static CreatableTopicResult read(JsonNode _node, short _version) {
+<span class="nc" id="L159">            CreatableTopicResult _object = new CreatableTopicResult();</span>
+<span class="nc" id="L160">            JsonNode _nameNode = _node.get(&quot;name&quot;);</span>
+<span class="nc bnc" id="L161" title="All 2 branches missed.">            if (_nameNode == null) {</span>
+<span class="nc" id="L162">                throw new RuntimeException(&quot;CreatableTopicResult: unable to locate field 'name', which is mandatory in version &quot; + _version);</span>
+            } else {
+<span class="nc bnc" id="L164" title="All 2 branches missed.">                if (!_nameNode.isTextual()) {</span>
+<span class="nc" id="L165">                    throw new RuntimeException(&quot;CreatableTopicResult expected a string type, but got &quot; + _node.getNodeType());</span>
+                }
+<span class="nc" id="L167">                _object.name = _nameNode.asText();</span>
+            }
+<span class="nc" id="L169">            JsonNode _topicIdNode = _node.get(&quot;topicId&quot;);</span>
+<span class="nc bnc" id="L170" title="All 2 branches missed.">            if (_topicIdNode == null) {</span>
+<span class="nc bnc" id="L171" title="All 2 branches missed.">                if (_version &gt;= 7) {</span>
+<span class="nc" id="L172">                    throw new RuntimeException(&quot;CreatableTopicResult: unable to locate field 'topicId', which is mandatory in version &quot; + _version);</span>
+                } else {
+<span class="nc" id="L174">                    _object.topicId = Uuid.ZERO_UUID;</span>
+                }
+            } else {
+<span class="nc bnc" id="L177" title="All 2 branches missed.">                if (!_topicIdNode.isTextual()) {</span>
+<span class="nc" id="L178">                    throw new RuntimeException(&quot;CreatableTopicResult expected a JSON string type, but got &quot; + _node.getNodeType());</span>
+                }
+<span class="nc" id="L180">                _object.topicId = Uuid.fromString(_topicIdNode.asText());</span>
+            }
+<span class="nc" id="L182">            JsonNode _errorCodeNode = _node.get(&quot;errorCode&quot;);</span>
+<span class="nc bnc" id="L183" title="All 2 branches missed.">            if (_errorCodeNode == null) {</span>
+<span class="nc" id="L184">                throw new RuntimeException(&quot;CreatableTopicResult: unable to locate field 'errorCode', which is mandatory in version &quot; + _version);</span>
+            } else {
+<span class="nc" id="L186">                _object.errorCode = MessageUtil.jsonNodeToShort(_errorCodeNode, &quot;CreatableTopicResult&quot;);</span>
+            }
+<span class="nc" id="L188">            JsonNode _errorMessageNode = _node.get(&quot;errorMessage&quot;);</span>
+<span class="nc bnc" id="L189" title="All 2 branches missed.">            if (_errorMessageNode == null) {</span>
+<span class="nc bnc" id="L190" title="All 2 branches missed.">                if (_version &gt;= 1) {</span>
+<span class="nc" id="L191">                    throw new RuntimeException(&quot;CreatableTopicResult: unable to locate field 'errorMessage', which is mandatory in version &quot; + _version);</span>
+                } else {
+<span class="nc" id="L193">                    _object.errorMessage = &quot;&quot;;</span>
+                }
+            } else {
+<span class="nc bnc" id="L196" title="All 2 branches missed.">                if (_errorMessageNode.isNull()) {</span>
+<span class="nc" id="L197">                    _object.errorMessage = null;</span>
+                } else {
+<span class="nc bnc" id="L199" title="All 2 branches missed.">                    if (!_errorMessageNode.isTextual()) {</span>
+<span class="nc" id="L200">                        throw new RuntimeException(&quot;CreatableTopicResult expected a string type, but got &quot; + _node.getNodeType());</span>
+                    }
+<span class="nc" id="L202">                    _object.errorMessage = _errorMessageNode.asText();</span>
+                }
+            }
+<span class="nc" id="L205">            JsonNode _topicConfigErrorCodeNode = _node.get(&quot;topicConfigErrorCode&quot;);</span>
+<span class="nc bnc" id="L206" title="All 2 branches missed.">            if (_topicConfigErrorCodeNode == null) {</span>
+<span class="nc" id="L207">                _object.topicConfigErrorCode = (short) 0;</span>
+            } else {
+<span class="nc" id="L209">                _object.topicConfigErrorCode = MessageUtil.jsonNodeToShort(_topicConfigErrorCodeNode, &quot;CreatableTopicResult&quot;);</span>
+            }
+<span class="nc" id="L211">            JsonNode _numPartitionsNode = _node.get(&quot;numPartitions&quot;);</span>
+<span class="nc bnc" id="L212" title="All 2 branches missed.">            if (_numPartitionsNode == null) {</span>
+<span class="nc bnc" id="L213" title="All 2 branches missed.">                if (_version &gt;= 5) {</span>
+<span class="nc" id="L214">                    throw new RuntimeException(&quot;CreatableTopicResult: unable to locate field 'numPartitions', which is mandatory in version &quot; + _version);</span>
+                } else {
+<span class="nc" id="L216">                    _object.numPartitions = -1;</span>
+                }
+            } else {
+<span class="nc" id="L219">                _object.numPartitions = MessageUtil.jsonNodeToInt(_numPartitionsNode, &quot;CreatableTopicResult&quot;);</span>
+            }
+<span class="nc" id="L221">            JsonNode _replicationFactorNode = _node.get(&quot;replicationFactor&quot;);</span>
+<span class="nc bnc" id="L222" title="All 2 branches missed.">            if (_replicationFactorNode == null) {</span>
+<span class="nc bnc" id="L223" title="All 2 branches missed.">                if (_version &gt;= 5) {</span>
+<span class="nc" id="L224">                    throw new RuntimeException(&quot;CreatableTopicResult: unable to locate field 'replicationFactor', which is mandatory in version &quot; + _version);</span>
+                } else {
+<span class="nc" id="L226">                    _object.replicationFactor = (short) -1;</span>
+                }
+            } else {
+<span class="nc" id="L229">                _object.replicationFactor = MessageUtil.jsonNodeToShort(_replicationFactorNode, &quot;CreatableTopicResult&quot;);</span>
+            }
+<span class="nc" id="L231">            JsonNode _configsNode = _node.get(&quot;configs&quot;);</span>
+<span class="nc bnc" id="L232" title="All 2 branches missed.">            if (_configsNode == null) {</span>
+<span class="nc bnc" id="L233" title="All 2 branches missed.">                if (_version &gt;= 5) {</span>
+<span class="nc" id="L234">                    throw new RuntimeException(&quot;CreatableTopicResult: unable to locate field 'configs', which is mandatory in version &quot; + _version);</span>
+                } else {
+<span class="nc" id="L236">                    _object.configs = new ArrayList&lt;CreatableTopicConfigs&gt;(0);</span>
+                }
+            } else {
+<span class="nc bnc" id="L239" title="All 2 branches missed.">                if (_configsNode.isNull()) {</span>
+<span class="nc" id="L240">                    _object.configs = null;</span>
+                } else {
+<span class="nc bnc" id="L242" title="All 2 branches missed.">                    if (!_configsNode.isArray()) {</span>
+<span class="nc" id="L243">                        throw new RuntimeException(&quot;CreatableTopicResult expected a JSON array, but got &quot; + _node.getNodeType());</span>
+                    }
+<span class="nc" id="L245">                    ArrayList&lt;CreatableTopicConfigs&gt; _collection = new ArrayList&lt;CreatableTopicConfigs&gt;(_configsNode.size());</span>
+<span class="nc" id="L246">                    _object.configs = _collection;</span>
+<span class="nc bnc" id="L247" title="All 2 branches missed.">                    for (JsonNode _element : _configsNode) {</span>
+<span class="nc" id="L248">                        _collection.add(CreatableTopicConfigsJsonConverter.read(_element, _version));</span>
+<span class="nc" id="L249">                    }</span>
+                }
+            }
+<span class="nc" id="L252">            return _object;</span>
+        }
+        public static JsonNode write(CreatableTopicResult _object, short _version, boolean _serializeRecords) {
+<span class="nc" id="L255">            ObjectNode _node = new ObjectNode(JsonNodeFactory.instance);</span>
+<span class="nc" id="L256">            _node.set(&quot;name&quot;, new TextNode(_object.name));</span>
+<span class="nc bnc" id="L257" title="All 2 branches missed.">            if (_version &gt;= 7) {</span>
+<span class="nc" id="L258">                _node.set(&quot;topicId&quot;, new TextNode(_object.topicId.toString()));</span>
+            }
+<span class="nc" id="L260">            _node.set(&quot;errorCode&quot;, new ShortNode(_object.errorCode));</span>
+<span class="nc bnc" id="L261" title="All 2 branches missed.">            if (_version &gt;= 1) {</span>
+<span class="nc bnc" id="L262" title="All 2 branches missed.">                if (_object.errorMessage == null) {</span>
+<span class="nc" id="L263">                    _node.set(&quot;errorMessage&quot;, NullNode.instance);</span>
+                } else {
+<span class="nc" id="L265">                    _node.set(&quot;errorMessage&quot;, new TextNode(_object.errorMessage));</span>
+                }
+            }
+<span class="nc bnc" id="L268" title="All 2 branches missed.">            if (_version &gt;= 5) {</span>
+<span class="nc bnc" id="L269" title="All 2 branches missed.">                if (_object.topicConfigErrorCode != (short) 0) {</span>
+<span class="nc" id="L270">                    _node.set(&quot;topicConfigErrorCode&quot;, new ShortNode(_object.topicConfigErrorCode));</span>
+                }
+            }
+<span class="nc bnc" id="L273" title="All 2 branches missed.">            if (_version &gt;= 5) {</span>
+<span class="nc" id="L274">                _node.set(&quot;numPartitions&quot;, new IntNode(_object.numPartitions));</span>
+            }
+<span class="nc bnc" id="L276" title="All 2 branches missed.">            if (_version &gt;= 5) {</span>
+<span class="nc" id="L277">                _node.set(&quot;replicationFactor&quot;, new ShortNode(_object.replicationFactor));</span>
+            }
+<span class="nc bnc" id="L279" title="All 2 branches missed.">            if (_version &gt;= 5) {</span>
+<span class="nc bnc" id="L280" title="All 2 branches missed.">                if (_object.configs == null) {</span>
+<span class="nc" id="L281">                    _node.set(&quot;configs&quot;, NullNode.instance);</span>
+                } else {
+<span class="nc" id="L283">                    ArrayNode _configsArray = new ArrayNode(JsonNodeFactory.instance);</span>
+<span class="nc bnc" id="L284" title="All 2 branches missed.">                    for (CreatableTopicConfigs _element : _object.configs) {</span>
+<span class="nc" id="L285">                        _configsArray.add(CreatableTopicConfigsJsonConverter.write(_element, _version, _serializeRecords));</span>
+<span class="nc" id="L286">                    }</span>
+<span class="nc" id="L287">                    _node.set(&quot;configs&quot;, _configsArray);</span>
+                }
+            }
+<span class="nc" id="L290">            return _node;</span>
+        }
+        public static JsonNode write(CreatableTopicResult _object, short _version) {
+<span class="nc" id="L293">            return write(_object, _version, true);</span>
+        }
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

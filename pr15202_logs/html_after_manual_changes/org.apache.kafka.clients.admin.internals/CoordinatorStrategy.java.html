@@ -1,0 +1,192 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>CoordinatorStrategy.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.clients.admin.internals</a> &gt; <span class="el_source">CoordinatorStrategy.java</span></div><h1>CoordinatorStrategy.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.clients.admin.internals;
+
+import org.apache.kafka.common.errors.GroupAuthorizationException;
+import org.apache.kafka.common.errors.InvalidGroupIdException;
+import org.apache.kafka.common.errors.TransactionalIdAuthorizationException;
+import org.apache.kafka.common.message.FindCoordinatorRequestData;
+import org.apache.kafka.common.message.FindCoordinatorResponseData.Coordinator;
+import org.apache.kafka.common.protocol.Errors;
+import org.apache.kafka.common.requests.AbstractResponse;
+import org.apache.kafka.common.requests.FindCoordinatorRequest;
+import org.apache.kafka.common.requests.FindCoordinatorRequest.CoordinatorType;
+import org.apache.kafka.common.requests.FindCoordinatorResponse;
+import org.apache.kafka.common.utils.LogContext;
+import org.slf4j.Logger;
+
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.stream.Collectors;
+
+public class CoordinatorStrategy implements AdminApiLookupStrategy&lt;CoordinatorKey&gt; {
+
+<span class="nc" id="L41">    private static final ApiRequestScope BATCH_REQUEST_SCOPE = new ApiRequestScope() { };</span>
+
+    private final Logger log;
+    private final FindCoordinatorRequest.CoordinatorType type;
+<span class="nc" id="L45">    private Set&lt;CoordinatorKey&gt; unrepresentableKeys = Collections.emptySet();</span>
+
+<span class="nc" id="L47">    boolean batch = true;</span>
+
+    public CoordinatorStrategy(
+        FindCoordinatorRequest.CoordinatorType type,
+        LogContext logContext
+<span class="nc" id="L52">    ) {</span>
+<span class="nc" id="L53">        this.type = type;</span>
+<span class="nc" id="L54">        this.log = logContext.logger(CoordinatorStrategy.class);</span>
+<span class="nc" id="L55">    }</span>
+
+    @Override
+    public ApiRequestScope lookupScope(CoordinatorKey key) {
+<span class="nc bnc" id="L59" title="All 2 branches missed.">        if (batch) {</span>
+<span class="nc" id="L60">            return BATCH_REQUEST_SCOPE;</span>
+        } else {
+            // If the `FindCoordinator` API does not support batched lookups, we use a
+            // separate lookup context for each coordinator key we need to lookup
+<span class="nc" id="L64">            return new LookupRequestScope(key);</span>
+        }
+    }
+
+    @Override
+    public FindCoordinatorRequest.Builder buildRequest(Set&lt;CoordinatorKey&gt; keys) {
+<span class="nc bnc" id="L70" title="All 4 branches missed.">        unrepresentableKeys = keys.stream().filter(k -&gt; k == null || !isRepresentableKey(k.idValue)).collect(Collectors.toSet());</span>
+<span class="nc bnc" id="L71" title="All 4 branches missed.">        Set&lt;CoordinatorKey&gt; representableKeys = keys.stream().filter(k -&gt; k != null &amp;&amp; isRepresentableKey(k.idValue)).collect(Collectors.toSet());</span>
+<span class="nc bnc" id="L72" title="All 2 branches missed.">        if (batch) {</span>
+<span class="nc" id="L73">            ensureSameType(representableKeys);</span>
+<span class="nc" id="L74">            FindCoordinatorRequestData data = new FindCoordinatorRequestData()</span>
+<span class="nc" id="L75">                    .setKeyType(type.id())</span>
+<span class="nc" id="L76">                    .setCoordinatorKeys(representableKeys.stream().map(k -&gt; k.idValue).collect(Collectors.toList()));</span>
+<span class="nc" id="L77">            return new FindCoordinatorRequest.Builder(data);</span>
+        } else {
+<span class="nc" id="L79">            CoordinatorKey key = requireSingletonAndType(representableKeys);</span>
+<span class="nc" id="L80">            return new FindCoordinatorRequest.Builder(</span>
+                new FindCoordinatorRequestData()
+<span class="nc" id="L82">                    .setKey(key.idValue)</span>
+<span class="nc" id="L83">                    .setKeyType(key.type.id())</span>
+            );
+        }
+    }
+
+    @Override
+    public LookupResult&lt;CoordinatorKey&gt; handleResponse(
+        Set&lt;CoordinatorKey&gt; keys,
+        AbstractResponse abstractResponse
+    ) {
+<span class="nc" id="L93">        Map&lt;CoordinatorKey, Integer&gt; mappedKeys = new HashMap&lt;&gt;();</span>
+<span class="nc" id="L94">        Map&lt;CoordinatorKey, Throwable&gt; failedKeys = new HashMap&lt;&gt;();</span>
+
+<span class="nc bnc" id="L96" title="All 2 branches missed.">        for (CoordinatorKey key : unrepresentableKeys) {</span>
+<span class="nc" id="L97">            failedKeys.put(key, new InvalidGroupIdException(&quot;The given group id '&quot; +</span>
+                key.idValue + &quot;' cannot be represented in a request.&quot;));
+<span class="nc" id="L99">        }</span>
+
+<span class="nc bnc" id="L101" title="All 2 branches missed.">        for (Coordinator coordinator : ((FindCoordinatorResponse) abstractResponse).coordinators()) {</span>
+            CoordinatorKey key;
+<span class="nc bnc" id="L103" title="All 2 branches missed.">            if (coordinator.key() == null) // old version without batching</span>
+<span class="nc" id="L104">                key = requireSingletonAndType(keys);</span>
+            else {
+<span class="nc bnc" id="L106" title="All 2 branches missed.">                key = (type == CoordinatorType.GROUP)</span>
+<span class="nc" id="L107">                        ? CoordinatorKey.byGroupId(coordinator.key())</span>
+<span class="nc" id="L108">                        : CoordinatorKey.byTransactionalId(coordinator.key());</span>
+            }
+<span class="nc" id="L110">            handleError(Errors.forCode(coordinator.errorCode()),</span>
+                        key,
+<span class="nc" id="L112">                        coordinator.nodeId(),</span>
+                        mappedKeys,
+                        failedKeys);
+<span class="nc" id="L115">        }</span>
+<span class="nc" id="L116">        return new LookupResult&lt;&gt;(failedKeys, mappedKeys);</span>
+    }
+
+    public void disableBatch() {
+<span class="nc" id="L120">        batch = false;</span>
+<span class="nc" id="L121">    }</span>
+
+    private CoordinatorKey requireSingletonAndType(Set&lt;CoordinatorKey&gt; keys) {
+<span class="nc bnc" id="L124" title="All 2 branches missed.">        if (keys.size() != 1) {</span>
+<span class="nc" id="L125">            throw new IllegalArgumentException(&quot;Unexpected size of key set: expected 1, but got &quot; + keys.size());</span>
+        }
+<span class="nc" id="L127">        CoordinatorKey key = keys.iterator().next();</span>
+<span class="nc bnc" id="L128" title="All 2 branches missed.">        if (key.type != type) {</span>
+<span class="nc" id="L129">            throw new IllegalArgumentException(&quot;Unexpected key type: expected key to be of type &quot; + type + &quot;, but got &quot; + key.type);</span>
+        }
+<span class="nc" id="L131">        return key;</span>
+    }
+
+    private void ensureSameType(Set&lt;CoordinatorKey&gt; keys) {
+<span class="nc bnc" id="L135" title="All 2 branches missed.">        if (keys.size() &lt; 1) {</span>
+<span class="nc" id="L136">            throw new IllegalArgumentException(&quot;Unexpected size of key set: expected &gt;= 1, but got &quot; + keys.size());</span>
+        }
+<span class="nc bnc" id="L138" title="All 4 branches missed.">        if (keys.stream().filter(k -&gt; k.type == type).collect(Collectors.toSet()).size() != keys.size()) {</span>
+<span class="nc" id="L139">            throw new IllegalArgumentException(&quot;Unexpected key set: expected all key to be of type &quot; + type + &quot;, but some key were not&quot;);</span>
+        }
+<span class="nc" id="L141">    }</span>
+
+    private static boolean isRepresentableKey(String groupId) {
+<span class="nc bnc" id="L144" title="All 2 branches missed.">        return groupId != null;</span>
+    }
+
+    private void handleError(Errors error, CoordinatorKey key, int nodeId, Map&lt;CoordinatorKey, Integer&gt; mappedKeys, Map&lt;CoordinatorKey, Throwable&gt; failedKeys) {
+<span class="nc bnc" id="L148" title="All 5 branches missed.">        switch (error) {</span>
+            case NONE:
+<span class="nc" id="L150">                mappedKeys.put(key, nodeId);</span>
+<span class="nc" id="L151">                break;</span>
+            case COORDINATOR_NOT_AVAILABLE:
+            case COORDINATOR_LOAD_IN_PROGRESS:
+<span class="nc" id="L154">                log.debug(&quot;FindCoordinator request for key {} returned topic-level error {}. Will retry&quot;,</span>
+                    key, error);
+<span class="nc" id="L156">                break;</span>
+            case GROUP_AUTHORIZATION_FAILED:
+<span class="nc" id="L158">                failedKeys.put(key, new GroupAuthorizationException(&quot;FindCoordinator request for groupId &quot; +</span>
+                    &quot;`&quot; + key + &quot;` failed due to authorization failure&quot;, key.idValue));
+<span class="nc" id="L160">                break;</span>
+            case TRANSACTIONAL_ID_AUTHORIZATION_FAILED:
+<span class="nc" id="L162">                failedKeys.put(key, new TransactionalIdAuthorizationException(&quot;FindCoordinator request for &quot; +</span>
+                    &quot;transactionalId `&quot; + key + &quot;` failed due to authorization failure&quot;));
+<span class="nc" id="L164">                break;</span>
+            default:
+<span class="nc" id="L166">                failedKeys.put(key, error.exception(&quot;FindCoordinator request for key &quot; +</span>
+                    &quot;`&quot; + key + &quot;` failed due to an unexpected error&quot;));
+        }
+<span class="nc" id="L169">    }</span>
+
+    private static class LookupRequestScope implements ApiRequestScope {
+        final CoordinatorKey key;
+
+<span class="nc" id="L174">        private LookupRequestScope(CoordinatorKey key) {</span>
+<span class="nc" id="L175">            this.key = key;</span>
+<span class="nc" id="L176">        }</span>
+
+        @Override
+        public boolean equals(Object o) {
+<span class="nc bnc" id="L180" title="All 2 branches missed.">            if (this == o) return true;</span>
+<span class="nc bnc" id="L181" title="All 4 branches missed.">            if (o == null || getClass() != o.getClass()) return false;</span>
+<span class="nc" id="L182">            LookupRequestScope that = (LookupRequestScope) o;</span>
+<span class="nc" id="L183">            return Objects.equals(key, that.key);</span>
+        }
+
+        @Override
+        public int hashCode() {
+<span class="nc" id="L188">            return Objects.hash(key);</span>
+        }
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

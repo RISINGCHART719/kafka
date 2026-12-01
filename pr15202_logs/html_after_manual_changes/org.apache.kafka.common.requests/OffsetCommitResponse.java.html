@@ -1,0 +1,115 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>OffsetCommitResponse.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common.requests</a> &gt; <span class="el_source">OffsetCommitResponse.java</span></div><h1>OffsetCommitResponse.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.common.requests;
+
+import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.message.OffsetCommitResponseData;
+import org.apache.kafka.common.message.OffsetCommitResponseData.OffsetCommitResponsePartition;
+import org.apache.kafka.common.message.OffsetCommitResponseData.OffsetCommitResponseTopic;
+import org.apache.kafka.common.protocol.ApiKeys;
+import org.apache.kafka.common.protocol.ByteBufferAccessor;
+import org.apache.kafka.common.protocol.Errors;
+
+import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.Map;
+
+/**
+ * Possible error codes:
+ *
+ *   - {@link Errors#UNKNOWN_TOPIC_OR_PARTITION}
+ *   - {@link Errors#REQUEST_TIMED_OUT}
+ *   - {@link Errors#OFFSET_METADATA_TOO_LARGE}
+ *   - {@link Errors#COORDINATOR_LOAD_IN_PROGRESS}
+ *   - {@link Errors#COORDINATOR_NOT_AVAILABLE}
+ *   - {@link Errors#NOT_COORDINATOR}
+ *   - {@link Errors#ILLEGAL_GENERATION}
+ *   - {@link Errors#UNKNOWN_MEMBER_ID}
+ *   - {@link Errors#REBALANCE_IN_PROGRESS}
+ *   - {@link Errors#INVALID_COMMIT_OFFSET_SIZE}
+ *   - {@link Errors#TOPIC_AUTHORIZATION_FAILED}
+ *   - {@link Errors#GROUP_AUTHORIZATION_FAILED}
+ */
+public class OffsetCommitResponse extends AbstractResponse {
+
+    private final OffsetCommitResponseData data;
+
+    public OffsetCommitResponse(OffsetCommitResponseData data) {
+<span class="fc" id="L53">        super(ApiKeys.OFFSET_COMMIT);</span>
+<span class="fc" id="L54">        this.data = data;</span>
+<span class="fc" id="L55">    }</span>
+
+    public OffsetCommitResponse(int requestThrottleMs, Map&lt;TopicPartition, Errors&gt; responseData) {
+<span class="fc" id="L58">        super(ApiKeys.OFFSET_COMMIT);</span>
+        Map&lt;String, OffsetCommitResponseTopic&gt;
+<span class="fc" id="L60">                responseTopicDataMap = new HashMap&lt;&gt;();</span>
+
+<span class="fc bfc" id="L62" title="All 2 branches covered.">        for (Map.Entry&lt;TopicPartition, Errors&gt; entry : responseData.entrySet()) {</span>
+<span class="fc" id="L63">            TopicPartition topicPartition = entry.getKey();</span>
+<span class="fc" id="L64">            String topicName = topicPartition.topic();</span>
+
+<span class="fc" id="L66">            OffsetCommitResponseTopic topic = responseTopicDataMap.getOrDefault(</span>
+<span class="fc" id="L67">                topicName, new OffsetCommitResponseTopic().setName(topicName));</span>
+
+<span class="fc" id="L69">            topic.partitions().add(new OffsetCommitResponsePartition()</span>
+<span class="fc" id="L70">                                       .setErrorCode(entry.getValue().code())</span>
+<span class="fc" id="L71">                                       .setPartitionIndex(topicPartition.partition()));</span>
+<span class="fc" id="L72">            responseTopicDataMap.put(topicName, topic);</span>
+<span class="fc" id="L73">        }</span>
+
+<span class="fc" id="L75">        data = new OffsetCommitResponseData()</span>
+<span class="fc" id="L76">                .setTopics(new ArrayList&lt;&gt;(responseTopicDataMap.values()))</span>
+<span class="fc" id="L77">                .setThrottleTimeMs(requestThrottleMs);</span>
+<span class="fc" id="L78">    }</span>
+
+    public OffsetCommitResponse(Map&lt;TopicPartition, Errors&gt; responseData) {
+<span class="fc" id="L81">        this(DEFAULT_THROTTLE_TIME, responseData);</span>
+<span class="fc" id="L82">    }</span>
+
+    @Override
+    public OffsetCommitResponseData data() {
+<span class="fc" id="L86">        return data;</span>
+    }
+
+    @Override
+    public Map&lt;Errors, Integer&gt; errorCounts() {
+<span class="nc" id="L91">        return errorCounts(data.topics().stream().flatMap(topicResult -&gt;</span>
+<span class="nc" id="L92">                topicResult.partitions().stream().map(partitionResult -&gt;</span>
+<span class="nc" id="L93">                        Errors.forCode(partitionResult.errorCode()))));</span>
+    }
+
+    public static OffsetCommitResponse parse(ByteBuffer buffer, short version) {
+<span class="nc" id="L97">        return new OffsetCommitResponse(new OffsetCommitResponseData(new ByteBufferAccessor(buffer), version));</span>
+    }
+
+    @Override
+    public String toString() {
+<span class="nc" id="L102">        return data.toString();</span>
+    }
+
+    @Override
+    public int throttleTimeMs() {
+<span class="nc" id="L107">        return data.throttleTimeMs();</span>
+    }
+
+    @Override
+    public boolean shouldClientThrottle(short version) {
+<span class="nc bnc" id="L112" title="All 2 branches missed.">        return version &gt;= 4;</span>
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

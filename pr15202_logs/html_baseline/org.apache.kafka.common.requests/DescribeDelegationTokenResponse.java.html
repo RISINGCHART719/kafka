@@ -1,0 +1,119 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>DescribeDelegationTokenResponse.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common.requests</a> &gt; <span class="el_source">DescribeDelegationTokenResponse.java</span></div><h1>DescribeDelegationTokenResponse.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.common.requests;
+
+import org.apache.kafka.common.message.DescribeDelegationTokenResponseData;
+import org.apache.kafka.common.message.DescribeDelegationTokenResponseData.DescribedDelegationToken;
+import org.apache.kafka.common.message.DescribeDelegationTokenResponseData.DescribedDelegationTokenRenewer;
+import org.apache.kafka.common.protocol.ApiKeys;
+import org.apache.kafka.common.protocol.ByteBufferAccessor;
+import org.apache.kafka.common.protocol.Errors;
+import org.apache.kafka.common.security.auth.KafkaPrincipal;
+import org.apache.kafka.common.security.token.delegation.DelegationToken;
+import org.apache.kafka.common.security.token.delegation.TokenInformation;
+
+import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
+
+public class DescribeDelegationTokenResponse extends AbstractResponse {
+
+    private final DescribeDelegationTokenResponseData data;
+
+    public DescribeDelegationTokenResponse(int throttleTimeMs, Errors error, List&lt;DelegationToken&gt; tokens) {
+<span class="nc" id="L40">        super(ApiKeys.DESCRIBE_DELEGATION_TOKEN);</span>
+<span class="nc" id="L41">        List&lt;DescribedDelegationToken&gt; describedDelegationTokenList = tokens</span>
+<span class="nc" id="L42">            .stream()</span>
+<span class="nc" id="L43">            .map(dt -&gt; new DescribedDelegationToken()</span>
+<span class="nc" id="L44">                .setTokenId(dt.tokenInfo().tokenId())</span>
+<span class="nc" id="L45">                .setPrincipalType(dt.tokenInfo().owner().getPrincipalType())</span>
+<span class="nc" id="L46">                .setPrincipalName(dt.tokenInfo().owner().getName())</span>
+<span class="nc" id="L47">                .setIssueTimestamp(dt.tokenInfo().issueTimestamp())</span>
+<span class="nc" id="L48">                .setMaxTimestamp(dt.tokenInfo().maxTimestamp())</span>
+<span class="nc" id="L49">                .setExpiryTimestamp(dt.tokenInfo().expiryTimestamp())</span>
+<span class="nc" id="L50">                .setHmac(dt.hmac())</span>
+<span class="nc" id="L51">                .setRenewers(dt.tokenInfo().renewers()</span>
+<span class="nc" id="L52">                    .stream()</span>
+<span class="nc" id="L53">                    .map(r -&gt; new DescribedDelegationTokenRenewer().setPrincipalName(r.getName()).setPrincipalType(r.getPrincipalType()))</span>
+<span class="nc" id="L54">                    .collect(Collectors.toList())))</span>
+<span class="nc" id="L55">            .collect(Collectors.toList());</span>
+
+<span class="nc" id="L57">        this.data = new DescribeDelegationTokenResponseData()</span>
+<span class="nc" id="L58">            .setThrottleTimeMs(throttleTimeMs)</span>
+<span class="nc" id="L59">            .setErrorCode(error.code())</span>
+<span class="nc" id="L60">            .setTokens(describedDelegationTokenList);</span>
+<span class="nc" id="L61">    }</span>
+
+    public DescribeDelegationTokenResponse(int throttleTimeMs, Errors error) {
+<span class="nc" id="L64">        this(throttleTimeMs, error, new ArrayList&lt;&gt;());</span>
+<span class="nc" id="L65">    }</span>
+
+    public DescribeDelegationTokenResponse(DescribeDelegationTokenResponseData data) {
+<span class="nc" id="L68">        super(ApiKeys.DESCRIBE_DELEGATION_TOKEN);</span>
+<span class="nc" id="L69">        this.data = data;</span>
+<span class="nc" id="L70">    }</span>
+
+    public static DescribeDelegationTokenResponse parse(ByteBuffer buffer, short version) {
+<span class="nc" id="L73">        return new DescribeDelegationTokenResponse(new DescribeDelegationTokenResponseData(</span>
+            new ByteBufferAccessor(buffer), version));
+    }
+
+    @Override
+    public Map&lt;Errors, Integer&gt; errorCounts() {
+<span class="nc" id="L79">        return errorCounts(error());</span>
+    }
+
+    @Override
+    public DescribeDelegationTokenResponseData data() {
+<span class="nc" id="L84">        return data;</span>
+    }
+
+    @Override
+    public int throttleTimeMs() {
+<span class="nc" id="L89">        return data.throttleTimeMs();</span>
+    }
+
+    public Errors error() {
+<span class="nc" id="L93">        return Errors.forCode(data.errorCode());</span>
+    }
+
+    public List&lt;DelegationToken&gt; tokens() {
+<span class="nc" id="L97">        return data.tokens()</span>
+<span class="nc" id="L98">            .stream()</span>
+<span class="nc" id="L99">            .map(ddt -&gt; new DelegationToken(new TokenInformation(</span>
+<span class="nc" id="L100">                ddt.tokenId(),</span>
+<span class="nc" id="L101">                new KafkaPrincipal(ddt.principalType(), ddt.principalName()),</span>
+<span class="nc" id="L102">                ddt.renewers()</span>
+<span class="nc" id="L103">                    .stream()</span>
+<span class="nc" id="L104">                    .map(ddtr -&gt; new KafkaPrincipal(ddtr.principalType(), ddtr.principalName()))</span>
+<span class="nc" id="L105">                    .collect(Collectors.toList()), ddt.issueTimestamp(), ddt.maxTimestamp(), ddt.expiryTimestamp()),</span>
+<span class="nc" id="L106">                ddt.hmac()))</span>
+<span class="nc" id="L107">            .collect(Collectors.toList());</span>
+    }
+
+    public boolean hasError() {
+<span class="nc bnc" id="L111" title="All 2 branches missed.">        return error() != Errors.NONE;</span>
+    }
+
+    @Override
+    public boolean shouldClientThrottle(short version) {
+<span class="nc bnc" id="L116" title="All 2 branches missed.">        return version &gt;= 1;</span>
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

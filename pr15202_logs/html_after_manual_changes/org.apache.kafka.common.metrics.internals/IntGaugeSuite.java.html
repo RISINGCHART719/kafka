@@ -1,0 +1,296 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>IntGaugeSuite.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common.metrics.internals</a> &gt; <span class="el_source">IntGaugeSuite.java</span></div><h1>IntGaugeSuite.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.common.metrics.internals;
+
+import org.apache.kafka.common.MetricName;
+import org.apache.kafka.common.metrics.Gauge;
+import org.apache.kafka.common.metrics.MetricConfig;
+import org.apache.kafka.common.metrics.MetricValueProvider;
+import org.apache.kafka.common.metrics.Metrics;
+import org.slf4j.Logger;
+
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Iterator;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentLinkedDeque;
+import java.util.concurrent.locks.Lock;
+import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Function;
+
+/**
+ * Manages a suite of integer Gauges.
+ */
+public final class IntGaugeSuite&lt;K&gt; implements AutoCloseable {
+    /**
+     * The log4j logger.
+     */
+    private final Logger log;
+
+    /**
+     * The name of this suite.
+     */
+    private final String suiteName;
+
+    /**
+     * The metrics object to use.
+     */
+    private final Metrics metrics;
+
+    /**
+     * A user-supplied callback which translates keys into unique metric names.
+     */
+    private final Function&lt;K, MetricName&gt; metricNameCalculator;
+
+    /**
+     * The maximum number of gauges that we will ever create at once.
+     */
+    private final int maxEntries;
+
+    /**
+     * A map from keys to gauges.  Protected by the object monitor.
+     */
+    private final Map&lt;K, StoredIntGauge&gt; gauges;
+
+    /**
+     * The keys of gauges that can be removed, since their value is zero.
+     * Protected by the object monitor.
+     */
+    private final Set&lt;K&gt; removable;
+
+    /**
+     * A lockless list of pending metrics additions and removals.
+     */
+    private final ConcurrentLinkedDeque&lt;PendingMetricsChange&gt; pending;
+
+    /**
+     * A lock which serializes modifications to metrics.  This lock is not
+     * required to create a new pending operation.
+     */
+    private final Lock modifyMetricsLock;
+
+    /**
+     * True if this suite is closed.  Protected by the object monitor.
+     */
+    private boolean closed;
+
+    /**
+     * A pending metrics addition or removal.
+     */
+    private static class PendingMetricsChange {
+        /**
+         * The name of the metric to add or remove.
+         */
+        private final MetricName metricName;
+
+        /**
+         * In an addition, this field is the MetricValueProvider to add.
+         * In a removal, this field is null.
+         */
+        private final MetricValueProvider&lt;?&gt; provider;
+
+<span class="nc" id="L107">        PendingMetricsChange(MetricName metricName, MetricValueProvider&lt;?&gt; provider) {</span>
+<span class="nc" id="L108">            this.metricName = metricName;</span>
+<span class="nc" id="L109">            this.provider = provider;</span>
+<span class="nc" id="L110">        }</span>
+    }
+
+    /**
+     * The gauge object which we register with the metrics system.
+     */
+    private static class StoredIntGauge implements Gauge&lt;Integer&gt; {
+        private final MetricName metricName;
+        private int value;
+
+<span class="nc" id="L120">        StoredIntGauge(MetricName metricName) {</span>
+<span class="nc" id="L121">            this.metricName = metricName;</span>
+<span class="nc" id="L122">            this.value = 1;</span>
+<span class="nc" id="L123">        }</span>
+
+        /**
+         * This callback is invoked when the metrics system retrieves the value of this gauge.
+         */
+        @Override
+        public synchronized Integer value(MetricConfig config, long now) {
+<span class="nc" id="L130">            return value;</span>
+        }
+
+        synchronized int increment() {
+<span class="nc" id="L134">            return ++value;</span>
+        }
+
+        synchronized int decrement() {
+<span class="nc" id="L138">            return --value;</span>
+        }
+
+        synchronized int value() {
+<span class="nc" id="L142">            return value;</span>
+        }
+    }
+
+    public IntGaugeSuite(Logger log,
+                         String suiteName,
+                         Metrics metrics,
+                         Function&lt;K, MetricName&gt; metricNameCalculator,
+<span class="nc" id="L150">                         int maxEntries) {</span>
+<span class="nc" id="L151">        this.log = log;</span>
+<span class="nc" id="L152">        this.suiteName = suiteName;</span>
+<span class="nc" id="L153">        this.metrics = metrics;</span>
+<span class="nc" id="L154">        this.metricNameCalculator = metricNameCalculator;</span>
+<span class="nc" id="L155">        this.maxEntries = maxEntries;</span>
+<span class="nc" id="L156">        this.gauges = new HashMap&lt;&gt;(1);</span>
+<span class="nc" id="L157">        this.removable = new HashSet&lt;&gt;();</span>
+<span class="nc" id="L158">        this.pending = new ConcurrentLinkedDeque&lt;&gt;();</span>
+<span class="nc" id="L159">        this.modifyMetricsLock = new ReentrantLock();</span>
+<span class="nc" id="L160">        this.closed = false;</span>
+<span class="nc" id="L161">        log.trace(&quot;{}: created new gauge suite with maxEntries = {}.&quot;,</span>
+<span class="nc" id="L162">            suiteName, maxEntries);</span>
+<span class="nc" id="L163">    }</span>
+
+    public void increment(K key) {
+<span class="nc" id="L166">        synchronized (this) {</span>
+<span class="nc bnc" id="L167" title="All 2 branches missed.">            if (closed) {</span>
+<span class="nc" id="L168">                log.warn(&quot;{}: Attempted to increment {}, but the GaugeSuite was closed.&quot;,</span>
+<span class="nc" id="L169">                    suiteName, key.toString());</span>
+<span class="nc" id="L170">                return;</span>
+            }
+<span class="nc" id="L172">            StoredIntGauge gauge = gauges.get(key);</span>
+<span class="nc bnc" id="L173" title="All 2 branches missed.">            if (gauge != null) {</span>
+                // Fast path: increment the existing counter.
+<span class="nc bnc" id="L175" title="All 2 branches missed.">                if (gauge.increment() &gt; 0) {</span>
+<span class="nc" id="L176">                    removable.remove(key);</span>
+                }
+<span class="nc" id="L178">                return;</span>
+            }
+<span class="nc bnc" id="L180" title="All 2 branches missed.">            if (gauges.size() == maxEntries) {</span>
+<span class="nc bnc" id="L181" title="All 2 branches missed.">                if (removable.isEmpty()) {</span>
+<span class="nc" id="L182">                    log.debug(&quot;{}: Attempted to increment {}, but there are already {} entries.&quot;,</span>
+<span class="nc" id="L183">                        suiteName, key.toString(), maxEntries);</span>
+<span class="nc" id="L184">                    return;</span>
+                }
+<span class="nc" id="L186">                Iterator&lt;K&gt; iter = removable.iterator();</span>
+<span class="nc" id="L187">                K keyToRemove = iter.next();</span>
+<span class="nc" id="L188">                iter.remove();</span>
+<span class="nc" id="L189">                MetricName metricNameToRemove = gauges.get(keyToRemove).metricName;</span>
+<span class="nc" id="L190">                gauges.remove(keyToRemove);</span>
+<span class="nc" id="L191">                pending.push(new PendingMetricsChange(metricNameToRemove, null));</span>
+<span class="nc" id="L192">                log.trace(&quot;{}: Removing the metric {}, which has a value of 0.&quot;,</span>
+<span class="nc" id="L193">                    suiteName, keyToRemove.toString());</span>
+            }
+<span class="nc" id="L195">            MetricName metricNameToAdd = metricNameCalculator.apply(key);</span>
+<span class="nc" id="L196">            gauge = new StoredIntGauge(metricNameToAdd);</span>
+<span class="nc" id="L197">            gauges.put(key, gauge);</span>
+<span class="nc" id="L198">            pending.push(new PendingMetricsChange(metricNameToAdd, gauge));</span>
+<span class="nc" id="L199">            log.trace(&quot;{}: Adding a new metric {}.&quot;, suiteName, key.toString());</span>
+<span class="nc" id="L200">        }</span>
+        // Drop the object monitor and perform any pending metrics additions or removals.
+<span class="nc" id="L202">        performPendingMetricsOperations();</span>
+<span class="nc" id="L203">    }</span>
+
+    /**
+     * Perform pending metrics additions or removals.
+     * It is important to perform them in order.  For example, we don't want to try
+     * to remove a metric that we haven't finished adding yet.
+     */
+    private void performPendingMetricsOperations() {
+<span class="nc" id="L211">        modifyMetricsLock.lock();</span>
+        try {
+<span class="nc" id="L213">            log.trace(&quot;{}: entering performPendingMetricsOperations&quot;, suiteName);</span>
+<span class="nc" id="L214">            for (PendingMetricsChange change = pending.pollLast();</span>
+<span class="nc bnc" id="L215" title="All 2 branches missed.">                 change != null;</span>
+<span class="nc" id="L216">                 change = pending.pollLast()) {</span>
+<span class="nc bnc" id="L217" title="All 2 branches missed.">                if (change.provider == null) {</span>
+<span class="nc bnc" id="L218" title="All 2 branches missed.">                    if (log.isTraceEnabled()) {</span>
+<span class="nc" id="L219">                        log.trace(&quot;{}: removing metric {}&quot;, suiteName, change.metricName);</span>
+                    }
+<span class="nc" id="L221">                    metrics.removeMetric(change.metricName);</span>
+                } else {
+<span class="nc bnc" id="L223" title="All 2 branches missed.">                    if (log.isTraceEnabled()) {</span>
+<span class="nc" id="L224">                        log.trace(&quot;{}: adding metric {}&quot;, suiteName, change.metricName);</span>
+                    }
+<span class="nc" id="L226">                    metrics.addMetric(change.metricName, change.provider);</span>
+                }
+            }
+<span class="nc" id="L229">            log.trace(&quot;{}: leaving performPendingMetricsOperations&quot;, suiteName);</span>
+        } finally {
+<span class="nc" id="L231">            modifyMetricsLock.unlock();</span>
+        }
+<span class="nc" id="L233">    }</span>
+
+    public synchronized void decrement(K key) {
+<span class="nc bnc" id="L236" title="All 2 branches missed.">        if (closed) {</span>
+<span class="nc" id="L237">            log.warn(&quot;{}: Attempted to decrement {}, but the gauge suite was closed.&quot;,</span>
+<span class="nc" id="L238">                suiteName, key.toString());</span>
+<span class="nc" id="L239">            return;</span>
+        }
+<span class="nc" id="L241">        StoredIntGauge gauge = gauges.get(key);</span>
+<span class="nc bnc" id="L242" title="All 2 branches missed.">        if (gauge == null) {</span>
+<span class="nc" id="L243">            log.debug(&quot;{}: Attempted to decrement {}, but no such metric was registered.&quot;,</span>
+<span class="nc" id="L244">                suiteName, key.toString());</span>
+        } else {
+<span class="nc" id="L246">            int cur = gauge.decrement();</span>
+<span class="nc" id="L247">            log.trace(&quot;{}: Removed a reference to {}.  {} reference(s) remaining.&quot;,</span>
+<span class="nc" id="L248">                suiteName, key.toString(), cur);</span>
+<span class="nc bnc" id="L249" title="All 2 branches missed.">            if (cur &lt;= 0) {</span>
+<span class="nc" id="L250">                removable.add(key);</span>
+            }
+        }
+<span class="nc" id="L253">    }</span>
+
+    @Override
+    public synchronized void close() {
+<span class="nc bnc" id="L257" title="All 2 branches missed.">        if (closed) {</span>
+<span class="nc" id="L258">            log.trace(&quot;{}: gauge suite is already closed.&quot;, suiteName);</span>
+<span class="nc" id="L259">            return;</span>
+        }
+<span class="nc" id="L261">        closed = true;</span>
+<span class="nc" id="L262">        int prevSize = 0;</span>
+<span class="nc bnc" id="L263" title="All 2 branches missed.">        for (Iterator&lt;StoredIntGauge&gt; iter = gauges.values().iterator(); iter.hasNext(); ) {</span>
+<span class="nc" id="L264">            pending.push(new PendingMetricsChange(iter.next().metricName, null));</span>
+<span class="nc" id="L265">            prevSize++;</span>
+<span class="nc" id="L266">            iter.remove();</span>
+        }
+<span class="nc" id="L268">        performPendingMetricsOperations();</span>
+<span class="nc" id="L269">        log.trace(&quot;{}: closed {} metric(s).&quot;, suiteName, prevSize);</span>
+<span class="nc" id="L270">    }</span>
+
+    /**
+     * Get the maximum number of metrics this suite can create.
+     */
+    public int maxEntries() {
+<span class="nc" id="L276">        return maxEntries;</span>
+    }
+
+    // Visible for testing only.
+    Metrics metrics() {
+<span class="nc" id="L281">        return metrics;</span>
+    }
+
+    /**
+     * Return a map from keys to current reference counts.
+     * Visible for testing only.
+     */
+    synchronized Map&lt;K, Integer&gt; values() {
+<span class="nc" id="L289">        HashMap&lt;K, Integer&gt; values = new HashMap&lt;&gt;();</span>
+<span class="nc bnc" id="L290" title="All 2 branches missed.">        for (Map.Entry&lt;K, StoredIntGauge&gt; entry : gauges.entrySet()) {</span>
+<span class="nc" id="L291">            values.put(entry.getKey(), entry.getValue().value());</span>
+<span class="nc" id="L292">        }</span>
+<span class="nc" id="L293">        return values;</span>
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

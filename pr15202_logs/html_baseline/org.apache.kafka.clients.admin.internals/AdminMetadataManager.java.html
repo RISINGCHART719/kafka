@@ -1,0 +1,265 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>AdminMetadataManager.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.clients.admin.internals</a> &gt; <span class="el_source">AdminMetadataManager.java</span></div><h1>AdminMetadataManager.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.kafka.clients.admin.internals;
+
+import org.apache.kafka.clients.MetadataUpdater;
+import org.apache.kafka.common.Cluster;
+import org.apache.kafka.common.KafkaException;
+import org.apache.kafka.common.Node;
+import org.apache.kafka.common.errors.AuthenticationException;
+import org.apache.kafka.common.requests.MetadataResponse;
+import org.apache.kafka.common.requests.RequestHeader;
+import org.apache.kafka.common.utils.LogContext;
+import org.slf4j.Logger;
+
+import java.util.Collections;
+import java.util.List;
+import java.util.Optional;
+
+/**
+ * Manages the metadata for KafkaAdminClient.
+ *
+ * This class is not thread-safe.  It is only accessed from the AdminClient
+ * service thread (which also uses the NetworkClient).
+ */
+public class AdminMetadataManager {
+    private final Logger log;
+
+    /**
+     * The minimum amount of time that we should wait between subsequent
+     * retries, when fetching metadata.
+     */
+    private final long refreshBackoffMs;
+
+    /**
+     * The minimum amount of time that we should wait before triggering an
+     * automatic metadata refresh.
+     */
+    private final long metadataExpireMs;
+
+    /**
+     * Used to update the NetworkClient metadata.
+     */
+    private final AdminMetadataUpdater updater;
+
+    /**
+     * The current metadata state.
+     */
+<span class="nc" id="L63">    private State state = State.QUIESCENT;</span>
+
+    /**
+     * The time in wall-clock milliseconds when we last updated the metadata.
+     */
+<span class="nc" id="L68">    private long lastMetadataUpdateMs = 0;</span>
+
+    /**
+     * The time in wall-clock milliseconds when we last attempted to fetch new
+     * metadata.
+     */
+<span class="nc" id="L74">    private long lastMetadataFetchAttemptMs = 0;</span>
+
+    /**
+     * The current cluster information.
+     */
+<span class="nc" id="L79">    private Cluster cluster = Cluster.empty();</span>
+
+    /**
+     * If we got an authorization exception when we last attempted to fetch
+     * metadata, this is it; null, otherwise.
+     */
+<span class="nc" id="L85">    private AuthenticationException authException = null;</span>
+
+<span class="nc" id="L87">    public class AdminMetadataUpdater implements MetadataUpdater {</span>
+        @Override
+        public List&lt;Node&gt; fetchNodes() {
+<span class="nc" id="L90">            return cluster.nodes();</span>
+        }
+
+        @Override
+        public boolean isUpdateClusterMetadataDue(long now) {
+<span class="nc" id="L95">            return false;</span>
+        }
+
+        @Override
+        public boolean isUpdateDue(long now) {
+<span class="nc" id="L100">            return false;</span>
+        }
+
+        @Override
+        public long maybeUpdate(long now) {
+<span class="nc" id="L105">            return Long.MAX_VALUE;</span>
+        }
+
+        @Override
+        public void handleServerDisconnect(long now, String destinationId, Optional&lt;AuthenticationException&gt; maybeFatalException) {
+<span class="nc" id="L110">            maybeFatalException.ifPresent(AdminMetadataManager.this::updateFailed);</span>
+<span class="nc" id="L111">            AdminMetadataManager.this.requestUpdate();</span>
+<span class="nc" id="L112">        }</span>
+
+        @Override
+        public void handleFailedRequest(long now, Optional&lt;KafkaException&gt; maybeFatalException) {
+            // Do nothing
+<span class="nc" id="L117">        }</span>
+
+        @Override
+        public void handleSuccessfulResponse(RequestHeader requestHeader, long now, MetadataResponse metadataResponse,
+            String destination) {
+            // Do nothing
+<span class="nc" id="L123">        }</span>
+
+        @Override
+        public void close() {
+<span class="nc" id="L127">        }</span>
+    }
+
+    /**
+     * The current AdminMetadataManager state.
+     */
+<span class="nc" id="L133">    enum State {</span>
+<span class="nc" id="L134">        QUIESCENT,</span>
+<span class="nc" id="L135">        UPDATE_REQUESTED,</span>
+<span class="nc" id="L136">        UPDATE_PENDING</span>
+    }
+
+<span class="nc" id="L139">    public AdminMetadataManager(LogContext logContext, long refreshBackoffMs, long metadataExpireMs) {</span>
+<span class="nc" id="L140">        this.log = logContext.logger(AdminMetadataManager.class);</span>
+<span class="nc" id="L141">        this.refreshBackoffMs = refreshBackoffMs;</span>
+<span class="nc" id="L142">        this.metadataExpireMs = metadataExpireMs;</span>
+<span class="nc" id="L143">        this.updater = new AdminMetadataUpdater();</span>
+<span class="nc" id="L144">    }</span>
+
+    public AdminMetadataUpdater updater() {
+<span class="nc" id="L147">        return updater;</span>
+    }
+
+    public boolean isReady() {
+<span class="nc bnc" id="L151" title="All 2 branches missed.">        if (authException != null) {</span>
+<span class="nc" id="L152">            log.debug(&quot;Metadata is not usable: failed to get metadata.&quot;, authException);</span>
+<span class="nc" id="L153">            throw authException;</span>
+        }
+<span class="nc bnc" id="L155" title="All 2 branches missed.">        if (cluster.nodes().isEmpty()) {</span>
+<span class="nc" id="L156">            log.trace(&quot;Metadata is not ready: bootstrap nodes have not been &quot; +</span>
+                &quot;initialized yet.&quot;);
+<span class="nc" id="L158">            return false;</span>
+        }
+<span class="nc bnc" id="L160" title="All 2 branches missed.">        if (cluster.isBootstrapConfigured()) {</span>
+<span class="nc" id="L161">            log.trace(&quot;Metadata is not ready: we have not fetched metadata from &quot; +</span>
+                &quot;the bootstrap nodes yet.&quot;);
+<span class="nc" id="L163">            return false;</span>
+        }
+<span class="nc" id="L165">        log.trace(&quot;Metadata is ready to use.&quot;);</span>
+<span class="nc" id="L166">        return true;</span>
+    }
+
+    public Node controller() {
+<span class="nc" id="L170">        return cluster.controller();</span>
+    }
+
+    public Node nodeById(int nodeId) {
+<span class="nc" id="L174">        return cluster.nodeById(nodeId);</span>
+    }
+
+    public void requestUpdate() {
+<span class="nc bnc" id="L178" title="All 2 branches missed.">        if (state == State.QUIESCENT) {</span>
+<span class="nc" id="L179">            state = State.UPDATE_REQUESTED;</span>
+<span class="nc" id="L180">            log.debug(&quot;Requesting metadata update.&quot;);</span>
+        }
+<span class="nc" id="L182">    }</span>
+
+    public void clearController() {
+<span class="nc bnc" id="L185" title="All 2 branches missed.">        if (cluster.controller() != null) {</span>
+<span class="nc" id="L186">            log.trace(&quot;Clearing cached controller node {}.&quot;, cluster.controller());</span>
+<span class="nc" id="L187">            this.cluster = new Cluster(cluster.clusterResource().clusterId(),</span>
+<span class="nc" id="L188">                cluster.nodes(),</span>
+<span class="nc" id="L189">                Collections.emptySet(),</span>
+<span class="nc" id="L190">                Collections.emptySet(),</span>
+<span class="nc" id="L191">                Collections.emptySet(),</span>
+                null);
+        }
+<span class="nc" id="L194">    }</span>
+
+    /**
+     * Determine if the AdminClient should fetch new metadata.
+     */
+    public long metadataFetchDelayMs(long now) {
+<span class="nc bnc" id="L200" title="All 3 branches missed.">        switch (state) {</span>
+            case QUIESCENT:
+                // Calculate the time remaining until the next periodic update.
+                // We want to avoid making many metadata requests in a short amount of time,
+                // so there is a metadata refresh backoff period.
+<span class="nc" id="L205">                return Math.max(delayBeforeNextAttemptMs(now), delayBeforeNextExpireMs(now));</span>
+            case UPDATE_REQUESTED:
+                // Respect the backoff, even if an update has been requested
+<span class="nc" id="L208">                return delayBeforeNextAttemptMs(now);</span>
+            default:
+                // An update is already pending, so we don't need to initiate another one.
+<span class="nc" id="L211">                return Long.MAX_VALUE;</span>
+        }
+    }
+
+    private long delayBeforeNextExpireMs(long now) {
+<span class="nc" id="L216">        long timeSinceUpdate = now - lastMetadataUpdateMs;</span>
+<span class="nc" id="L217">        return Math.max(0, metadataExpireMs - timeSinceUpdate);</span>
+    }
+
+    private long delayBeforeNextAttemptMs(long now) {
+<span class="nc" id="L221">        long timeSinceAttempt = now - lastMetadataFetchAttemptMs;</span>
+<span class="nc" id="L222">        return Math.max(0, refreshBackoffMs - timeSinceAttempt);</span>
+    }
+
+    /**
+     * Transition into the UPDATE_PENDING state.  Updates lastMetadataFetchAttemptMs.
+     */
+    public void transitionToUpdatePending(long now) {
+<span class="nc" id="L229">        this.state = State.UPDATE_PENDING;</span>
+<span class="nc" id="L230">        this.lastMetadataFetchAttemptMs = now;</span>
+<span class="nc" id="L231">    }</span>
+
+    public void updateFailed(Throwable exception) {
+        // We depend on pending calls to request another metadata update
+<span class="nc" id="L235">        this.state = State.QUIESCENT;</span>
+
+<span class="nc bnc" id="L237" title="All 2 branches missed.">        if (exception instanceof AuthenticationException) {</span>
+<span class="nc" id="L238">            log.warn(&quot;Metadata update failed due to authentication error&quot;, exception);</span>
+<span class="nc" id="L239">            this.authException = (AuthenticationException) exception;</span>
+        } else {
+<span class="nc" id="L241">            log.info(&quot;Metadata update failed&quot;, exception);</span>
+        }
+<span class="nc" id="L243">    }</span>
+
+    /**
+     * Receive new metadata, and transition into the QUIESCENT state.
+     * Updates lastMetadataUpdateMs, cluster, and authException.
+     */
+    public void update(Cluster cluster, long now) {
+<span class="nc bnc" id="L250" title="All 2 branches missed.">        if (cluster.isBootstrapConfigured()) {</span>
+<span class="nc" id="L251">            log.debug(&quot;Setting bootstrap cluster metadata {}.&quot;, cluster);</span>
+        } else {
+<span class="nc" id="L253">            log.debug(&quot;Updating cluster metadata to {}&quot;, cluster);</span>
+<span class="nc" id="L254">            this.lastMetadataUpdateMs = now;</span>
+        }
+
+<span class="nc" id="L257">        this.state = State.QUIESCENT;</span>
+<span class="nc" id="L258">        this.authException = null;</span>
+
+<span class="nc bnc" id="L260" title="All 2 branches missed.">        if (!cluster.nodes().isEmpty()) {</span>
+<span class="nc" id="L261">            this.cluster = cluster;</span>
+        }
+<span class="nc" id="L263">    }</span>
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

@@ -1,0 +1,124 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>ConsumerProtocolAssignmentJsonConverter.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common.message</a> &gt; <span class="el_source">ConsumerProtocolAssignmentJsonConverter.java</span></div><h1>ConsumerProtocolAssignmentJsonConverter.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+// THIS CODE IS AUTOMATICALLY GENERATED.  DO NOT EDIT.
+
+package org.apache.kafka.common.message;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.BinaryNode;
+import com.fasterxml.jackson.databind.node.IntNode;
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
+import com.fasterxml.jackson.databind.node.NullNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.fasterxml.jackson.databind.node.TextNode;
+import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import org.apache.kafka.common.protocol.MessageUtil;
+
+import static org.apache.kafka.common.message.ConsumerProtocolAssignment.*;
+
+<span class="nc" id="L36">public class ConsumerProtocolAssignmentJsonConverter {</span>
+    public static ConsumerProtocolAssignment read(JsonNode _node, short _version) {
+<span class="nc" id="L38">        ConsumerProtocolAssignment _object = new ConsumerProtocolAssignment();</span>
+<span class="nc" id="L39">        JsonNode _assignedPartitionsNode = _node.get(&quot;assignedPartitions&quot;);</span>
+<span class="nc bnc" id="L40" title="All 2 branches missed.">        if (_assignedPartitionsNode == null) {</span>
+<span class="nc" id="L41">            throw new RuntimeException(&quot;ConsumerProtocolAssignment: unable to locate field 'assignedPartitions', which is mandatory in version &quot; + _version);</span>
+        } else {
+<span class="nc bnc" id="L43" title="All 2 branches missed.">            if (!_assignedPartitionsNode.isArray()) {</span>
+<span class="nc" id="L44">                throw new RuntimeException(&quot;ConsumerProtocolAssignment expected a JSON array, but got &quot; + _node.getNodeType());</span>
+            }
+<span class="nc" id="L46">            TopicPartitionCollection _collection = new TopicPartitionCollection(_assignedPartitionsNode.size());</span>
+<span class="nc" id="L47">            _object.assignedPartitions = _collection;</span>
+<span class="nc bnc" id="L48" title="All 2 branches missed.">            for (JsonNode _element : _assignedPartitionsNode) {</span>
+<span class="nc" id="L49">                _collection.add(TopicPartitionJsonConverter.read(_element, _version));</span>
+<span class="nc" id="L50">            }</span>
+        }
+<span class="nc" id="L52">        JsonNode _userDataNode = _node.get(&quot;userData&quot;);</span>
+<span class="nc bnc" id="L53" title="All 2 branches missed.">        if (_userDataNode == null) {</span>
+<span class="nc" id="L54">            throw new RuntimeException(&quot;ConsumerProtocolAssignment: unable to locate field 'userData', which is mandatory in version &quot; + _version);</span>
+        } else {
+<span class="nc bnc" id="L56" title="All 2 branches missed.">            if (_userDataNode.isNull()) {</span>
+<span class="nc" id="L57">                _object.userData = null;</span>
+            } else {
+<span class="nc" id="L59">                _object.userData = ByteBuffer.wrap(MessageUtil.jsonNodeToBinary(_userDataNode, &quot;ConsumerProtocolAssignment&quot;));</span>
+            }
+        }
+<span class="nc" id="L62">        return _object;</span>
+    }
+    public static JsonNode write(ConsumerProtocolAssignment _object, short _version, boolean _serializeRecords) {
+<span class="nc" id="L65">        ObjectNode _node = new ObjectNode(JsonNodeFactory.instance);</span>
+<span class="nc" id="L66">        ArrayNode _assignedPartitionsArray = new ArrayNode(JsonNodeFactory.instance);</span>
+<span class="nc bnc" id="L67" title="All 2 branches missed.">        for (TopicPartition _element : _object.assignedPartitions) {</span>
+<span class="nc" id="L68">            _assignedPartitionsArray.add(TopicPartitionJsonConverter.write(_element, _version, _serializeRecords));</span>
+<span class="nc" id="L69">        }</span>
+<span class="nc" id="L70">        _node.set(&quot;assignedPartitions&quot;, _assignedPartitionsArray);</span>
+<span class="nc bnc" id="L71" title="All 2 branches missed.">        if (_object.userData == null) {</span>
+<span class="nc" id="L72">            _node.set(&quot;userData&quot;, NullNode.instance);</span>
+        } else {
+<span class="nc" id="L74">            _node.set(&quot;userData&quot;, new BinaryNode(MessageUtil.byteBufferToArray(_object.userData)));</span>
+        }
+<span class="nc" id="L76">        return _node;</span>
+    }
+    public static JsonNode write(ConsumerProtocolAssignment _object, short _version) {
+<span class="nc" id="L79">        return write(_object, _version, true);</span>
+    }
+    
+<span class="nc" id="L82">    public static class TopicPartitionJsonConverter {</span>
+        public static TopicPartition read(JsonNode _node, short _version) {
+<span class="nc" id="L84">            TopicPartition _object = new TopicPartition();</span>
+<span class="nc" id="L85">            JsonNode _topicNode = _node.get(&quot;topic&quot;);</span>
+<span class="nc bnc" id="L86" title="All 2 branches missed.">            if (_topicNode == null) {</span>
+<span class="nc" id="L87">                throw new RuntimeException(&quot;TopicPartition: unable to locate field 'topic', which is mandatory in version &quot; + _version);</span>
+            } else {
+<span class="nc bnc" id="L89" title="All 2 branches missed.">                if (!_topicNode.isTextual()) {</span>
+<span class="nc" id="L90">                    throw new RuntimeException(&quot;TopicPartition expected a string type, but got &quot; + _node.getNodeType());</span>
+                }
+<span class="nc" id="L92">                _object.topic = _topicNode.asText();</span>
+            }
+<span class="nc" id="L94">            JsonNode _partitionsNode = _node.get(&quot;partitions&quot;);</span>
+<span class="nc bnc" id="L95" title="All 2 branches missed.">            if (_partitionsNode == null) {</span>
+<span class="nc" id="L96">                throw new RuntimeException(&quot;TopicPartition: unable to locate field 'partitions', which is mandatory in version &quot; + _version);</span>
+            } else {
+<span class="nc bnc" id="L98" title="All 2 branches missed.">                if (!_partitionsNode.isArray()) {</span>
+<span class="nc" id="L99">                    throw new RuntimeException(&quot;TopicPartition expected a JSON array, but got &quot; + _node.getNodeType());</span>
+                }
+<span class="nc" id="L101">                ArrayList&lt;Integer&gt; _collection = new ArrayList&lt;Integer&gt;(_partitionsNode.size());</span>
+<span class="nc" id="L102">                _object.partitions = _collection;</span>
+<span class="nc bnc" id="L103" title="All 2 branches missed.">                for (JsonNode _element : _partitionsNode) {</span>
+<span class="nc" id="L104">                    _collection.add(MessageUtil.jsonNodeToInt(_element, &quot;TopicPartition element&quot;));</span>
+<span class="nc" id="L105">                }</span>
+            }
+<span class="nc" id="L107">            return _object;</span>
+        }
+        public static JsonNode write(TopicPartition _object, short _version, boolean _serializeRecords) {
+<span class="nc" id="L110">            ObjectNode _node = new ObjectNode(JsonNodeFactory.instance);</span>
+<span class="nc" id="L111">            _node.set(&quot;topic&quot;, new TextNode(_object.topic));</span>
+<span class="nc" id="L112">            ArrayNode _partitionsArray = new ArrayNode(JsonNodeFactory.instance);</span>
+<span class="nc bnc" id="L113" title="All 2 branches missed.">            for (Integer _element : _object.partitions) {</span>
+<span class="nc" id="L114">                _partitionsArray.add(new IntNode(_element));</span>
+<span class="nc" id="L115">            }</span>
+<span class="nc" id="L116">            _node.set(&quot;partitions&quot;, _partitionsArray);</span>
+<span class="nc" id="L117">            return _node;</span>
+        }
+        public static JsonNode write(TopicPartition _object, short _version) {
+<span class="nc" id="L120">            return write(_object, _version, true);</span>
+        }
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

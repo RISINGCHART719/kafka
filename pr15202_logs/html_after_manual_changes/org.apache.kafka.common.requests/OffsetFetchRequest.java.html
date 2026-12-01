@@ -1,0 +1,332 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>OffsetFetchRequest.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common.requests</a> &gt; <span class="el_source">OffsetFetchRequest.java</span></div><h1>OffsetFetchRequest.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.common.requests;
+
+import java.util.Collections;
+import java.util.Map.Entry;
+import java.util.stream.Collectors;
+import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.errors.UnsupportedVersionException;
+import org.apache.kafka.common.message.OffsetFetchRequestData;
+import org.apache.kafka.common.message.OffsetFetchRequestData.OffsetFetchRequestGroup;
+import org.apache.kafka.common.message.OffsetFetchRequestData.OffsetFetchRequestTopic;
+import org.apache.kafka.common.message.OffsetFetchRequestData.OffsetFetchRequestTopics;
+import org.apache.kafka.common.protocol.ApiKeys;
+import org.apache.kafka.common.protocol.ByteBufferAccessor;
+import org.apache.kafka.common.protocol.Errors;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.nio.ByteBuffer;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+
+public class OffsetFetchRequest extends AbstractRequest {
+
+<span class="fc" id="L43">    private static final Logger log = LoggerFactory.getLogger(OffsetFetchRequest.class);</span>
+
+<span class="fc" id="L45">    private static final List&lt;OffsetFetchRequestTopic&gt; ALL_TOPIC_PARTITIONS = null;</span>
+<span class="fc" id="L46">    private static final List&lt;OffsetFetchRequestTopics&gt; ALL_TOPIC_PARTITIONS_BATCH = null;</span>
+    private final OffsetFetchRequestData data;
+
+    public static class Builder extends AbstractRequest.Builder&lt;OffsetFetchRequest&gt; {
+
+        public final OffsetFetchRequestData data;
+        private final boolean throwOnFetchStableOffsetsUnsupported;
+
+        public Builder(String groupId,
+                       boolean requireStable,
+                       List&lt;TopicPartition&gt; partitions,
+                       boolean throwOnFetchStableOffsetsUnsupported) {
+<span class="fc" id="L58">            super(ApiKeys.OFFSET_FETCH);</span>
+
+            final List&lt;OffsetFetchRequestTopic&gt; topics;
+<span class="pc bpc" id="L61" title="1 of 2 branches missed.">            if (partitions != null) {</span>
+<span class="fc" id="L62">                Map&lt;String, OffsetFetchRequestTopic&gt; offsetFetchRequestTopicMap = new HashMap&lt;&gt;();</span>
+<span class="fc bfc" id="L63" title="All 2 branches covered.">                for (TopicPartition topicPartition : partitions) {</span>
+<span class="fc" id="L64">                    String topicName = topicPartition.topic();</span>
+<span class="fc" id="L65">                    OffsetFetchRequestTopic topic = offsetFetchRequestTopicMap.getOrDefault(</span>
+<span class="fc" id="L66">                        topicName, new OffsetFetchRequestTopic().setName(topicName));</span>
+<span class="fc" id="L67">                    topic.partitionIndexes().add(topicPartition.partition());</span>
+<span class="fc" id="L68">                    offsetFetchRequestTopicMap.put(topicName, topic);</span>
+<span class="fc" id="L69">                }</span>
+<span class="fc" id="L70">                topics = new ArrayList&lt;&gt;(offsetFetchRequestTopicMap.values());</span>
+<span class="fc" id="L71">            } else {</span>
+                // If passed in partition list is null, it is requesting offsets for all topic partitions.
+<span class="nc" id="L73">                topics = ALL_TOPIC_PARTITIONS;</span>
+            }
+
+<span class="fc" id="L76">            this.data = new OffsetFetchRequestData()</span>
+<span class="fc" id="L77">                            .setGroupId(groupId)</span>
+<span class="fc" id="L78">                            .setRequireStable(requireStable)</span>
+<span class="fc" id="L79">                            .setTopics(topics);</span>
+<span class="fc" id="L80">            this.throwOnFetchStableOffsetsUnsupported = throwOnFetchStableOffsetsUnsupported;</span>
+<span class="fc" id="L81">        }</span>
+
+        boolean isAllTopicPartitions() {
+<span class="pc bpc" id="L84" title="1 of 2 branches missed.">            return this.data.topics() == ALL_TOPIC_PARTITIONS;</span>
+        }
+
+        public Builder(Map&lt;String, List&lt;TopicPartition&gt;&gt; groupIdToTopicPartitionMap,
+                       boolean requireStable,
+                       boolean throwOnFetchStableOffsetsUnsupported) {
+<span class="nc" id="L90">            super(ApiKeys.OFFSET_FETCH);</span>
+
+<span class="nc" id="L92">            List&lt;OffsetFetchRequestGroup&gt; groups = new ArrayList&lt;&gt;();</span>
+<span class="nc bnc" id="L93" title="All 2 branches missed.">            for (Entry&lt;String, List&lt;TopicPartition&gt;&gt; entry : groupIdToTopicPartitionMap.entrySet()) {</span>
+<span class="nc" id="L94">                String groupName = entry.getKey();</span>
+<span class="nc" id="L95">                List&lt;TopicPartition&gt; tpList = entry.getValue();</span>
+                final List&lt;OffsetFetchRequestTopics&gt; topics;
+<span class="nc bnc" id="L97" title="All 2 branches missed.">                if (tpList != null) {</span>
+<span class="nc" id="L98">                    Map&lt;String, OffsetFetchRequestTopics&gt; offsetFetchRequestTopicMap =</span>
+                        new HashMap&lt;&gt;();
+<span class="nc bnc" id="L100" title="All 2 branches missed.">                    for (TopicPartition topicPartition : tpList) {</span>
+<span class="nc" id="L101">                        String topicName = topicPartition.topic();</span>
+<span class="nc" id="L102">                        OffsetFetchRequestTopics topic = offsetFetchRequestTopicMap.getOrDefault(</span>
+<span class="nc" id="L103">                            topicName, new OffsetFetchRequestTopics().setName(topicName));</span>
+<span class="nc" id="L104">                        topic.partitionIndexes().add(topicPartition.partition());</span>
+<span class="nc" id="L105">                        offsetFetchRequestTopicMap.put(topicName, topic);</span>
+<span class="nc" id="L106">                    }</span>
+<span class="nc" id="L107">                    topics = new ArrayList&lt;&gt;(offsetFetchRequestTopicMap.values());</span>
+<span class="nc" id="L108">                } else {</span>
+<span class="nc" id="L109">                    topics = ALL_TOPIC_PARTITIONS_BATCH;</span>
+                }
+<span class="nc" id="L111">                groups.add(new OffsetFetchRequestGroup()</span>
+<span class="nc" id="L112">                    .setGroupId(groupName)</span>
+<span class="nc" id="L113">                    .setTopics(topics));</span>
+<span class="nc" id="L114">            }</span>
+<span class="nc" id="L115">            this.data = new OffsetFetchRequestData()</span>
+<span class="nc" id="L116">                .setGroups(groups)</span>
+<span class="nc" id="L117">                .setRequireStable(requireStable);</span>
+<span class="nc" id="L118">            this.throwOnFetchStableOffsetsUnsupported = throwOnFetchStableOffsetsUnsupported;</span>
+<span class="nc" id="L119">        }</span>
+
+        @Override
+        public OffsetFetchRequest build(short version) {
+<span class="pc bpc" id="L123" title="3 of 4 branches missed.">            if (isAllTopicPartitions() &amp;&amp; version &lt; 2) {</span>
+<span class="nc" id="L124">                throw new UnsupportedVersionException(&quot;The broker only supports OffsetFetchRequest &quot; +</span>
+                    &quot;v&quot; + version + &quot;, but we need v2 or newer to request all topic partitions.&quot;);
+            }
+<span class="pc bpc" id="L127" title="3 of 4 branches missed.">            if (data.groups().size() &gt; 1 &amp;&amp; version &lt; 8) {</span>
+<span class="nc" id="L128">                throw new NoBatchedOffsetFetchRequestException(&quot;Broker does not support&quot;</span>
+                    + &quot; batching groups for fetch offset request on version &quot; + version);
+            }
+<span class="pc bpc" id="L131" title="1 of 4 branches missed.">            if (data.requireStable() &amp;&amp; version &lt; 7) {</span>
+<span class="pc bpc" id="L132" title="1 of 2 branches missed.">                if (throwOnFetchStableOffsetsUnsupported) {</span>
+<span class="fc" id="L133">                    throw new UnsupportedVersionException(&quot;Broker unexpectedly &quot; +</span>
+                        &quot;doesn't support requireStable flag on version &quot; + version);
+                } else {
+<span class="nc" id="L136">                    log.trace(&quot;Fallback the requireStable flag to false as broker &quot; +</span>
+                        &quot;only supports OffsetFetchRequest version {}. Need &quot; +
+<span class="nc" id="L138">                        &quot;v7 or newer to enable this feature&quot;, version);</span>
+<span class="nc" id="L139">                    data.setRequireStable(false);</span>
+                }
+            }
+            // convert data to use the appropriate version since version 8 uses different format
+<span class="fc bfc" id="L143" title="All 2 branches covered.">            if (version &lt; 8) {</span>
+<span class="fc" id="L144">                OffsetFetchRequestData oldDataFormat = null;</span>
+<span class="pc bpc" id="L145" title="1 of 2 branches missed.">                if (!data.groups().isEmpty()) {</span>
+<span class="nc" id="L146">                    OffsetFetchRequestGroup group = data.groups().get(0);</span>
+<span class="nc" id="L147">                    String groupName = group.groupId();</span>
+<span class="nc" id="L148">                    List&lt;OffsetFetchRequestTopics&gt; topics = group.topics();</span>
+<span class="nc" id="L149">                    List&lt;OffsetFetchRequestTopic&gt; oldFormatTopics = null;</span>
+<span class="nc bnc" id="L150" title="All 2 branches missed.">                    if (topics != null) {</span>
+<span class="nc" id="L151">                        oldFormatTopics = topics</span>
+<span class="nc" id="L152">                            .stream()</span>
+<span class="nc" id="L153">                            .map(t -&gt;</span>
+<span class="nc" id="L154">                                new OffsetFetchRequestTopic()</span>
+<span class="nc" id="L155">                                    .setName(t.name())</span>
+<span class="nc" id="L156">                                    .setPartitionIndexes(t.partitionIndexes()))</span>
+<span class="nc" id="L157">                            .collect(Collectors.toList());</span>
+                    }
+<span class="nc" id="L159">                    oldDataFormat = new OffsetFetchRequestData()</span>
+<span class="nc" id="L160">                        .setGroupId(groupName)</span>
+<span class="nc" id="L161">                        .setTopics(oldFormatTopics)</span>
+<span class="nc" id="L162">                        .setRequireStable(data.requireStable());</span>
+                }
+<span class="pc bpc" id="L164" title="1 of 2 branches missed.">                return new OffsetFetchRequest(oldDataFormat == null ? data : oldDataFormat, version);</span>
+            } else {
+<span class="pc bpc" id="L166" title="1 of 2 branches missed.">                if (data.groups().isEmpty()) {</span>
+<span class="fc" id="L167">                    String groupName = data.groupId();</span>
+<span class="fc" id="L168">                    List&lt;OffsetFetchRequestTopic&gt; oldFormatTopics = data.topics();</span>
+<span class="fc" id="L169">                    List&lt;OffsetFetchRequestTopics&gt; topics = null;</span>
+<span class="pc bpc" id="L170" title="1 of 2 branches missed.">                    if (oldFormatTopics != null) {</span>
+<span class="fc" id="L171">                        topics = oldFormatTopics</span>
+<span class="fc" id="L172">                            .stream()</span>
+<span class="fc" id="L173">                            .map(t -&gt; new OffsetFetchRequestTopics()</span>
+<span class="fc" id="L174">                                .setName(t.name())</span>
+<span class="fc" id="L175">                                .setPartitionIndexes(t.partitionIndexes()))</span>
+<span class="fc" id="L176">                            .collect(Collectors.toList());</span>
+                    }
+<span class="fc" id="L178">                    OffsetFetchRequestData convertedDataFormat =</span>
+                        new OffsetFetchRequestData()
+<span class="fc" id="L180">                            .setGroups(Collections.singletonList(</span>
+                                new OffsetFetchRequestGroup()
+<span class="fc" id="L182">                                    .setGroupId(groupName)</span>
+<span class="fc" id="L183">                                    .setTopics(topics)))</span>
+<span class="fc" id="L184">                            .setRequireStable(data.requireStable());</span>
+<span class="fc" id="L185">                    return new OffsetFetchRequest(convertedDataFormat, version);</span>
+                }
+            }
+<span class="nc" id="L188">            return new OffsetFetchRequest(data, version);</span>
+        }
+
+        @Override
+        public String toString() {
+<span class="nc" id="L193">            return data.toString();</span>
+        }
+    }
+
+    /**
+     * Indicates that it is not possible to fetch consumer groups in batches with FetchOffset.
+     * Instead consumer groups' offsets must be fetched one by one.
+     */
+    public static class NoBatchedOffsetFetchRequestException extends UnsupportedVersionException {
+        private static final long serialVersionUID = 1L;
+
+        public NoBatchedOffsetFetchRequestException(String message) {
+<span class="nc" id="L205">            super(message);</span>
+<span class="nc" id="L206">        }</span>
+    }
+
+    public List&lt;TopicPartition&gt; partitions() {
+<span class="nc bnc" id="L210" title="All 2 branches missed.">        if (isAllPartitions()) {</span>
+<span class="nc" id="L211">            return null;</span>
+        }
+<span class="nc" id="L213">        List&lt;TopicPartition&gt; partitions = new ArrayList&lt;&gt;();</span>
+<span class="nc bnc" id="L214" title="All 2 branches missed.">        for (OffsetFetchRequestTopic topic : data.topics()) {</span>
+<span class="nc bnc" id="L215" title="All 2 branches missed.">            for (Integer partitionIndex : topic.partitionIndexes()) {</span>
+<span class="nc" id="L216">                partitions.add(new TopicPartition(topic.name(), partitionIndex));</span>
+<span class="nc" id="L217">            }</span>
+<span class="nc" id="L218">        }</span>
+<span class="nc" id="L219">        return partitions;</span>
+    }
+
+    public String groupId() {
+<span class="nc" id="L223">        return data.groupId();</span>
+    }
+
+    public boolean requireStable() {
+<span class="nc" id="L227">        return data.requireStable();</span>
+    }
+
+    public Map&lt;String, List&lt;TopicPartition&gt;&gt; groupIdsToPartitions() {
+<span class="nc" id="L231">        Map&lt;String, List&lt;TopicPartition&gt;&gt; groupIdsToPartitions = new HashMap&lt;&gt;();</span>
+<span class="nc bnc" id="L232" title="All 2 branches missed.">        for (OffsetFetchRequestGroup group : data.groups()) {</span>
+<span class="nc" id="L233">            List&lt;TopicPartition&gt; tpList = null;</span>
+<span class="nc bnc" id="L234" title="All 2 branches missed.">            if (group.topics() != ALL_TOPIC_PARTITIONS_BATCH) {</span>
+<span class="nc" id="L235">                tpList = new ArrayList&lt;&gt;();</span>
+<span class="nc bnc" id="L236" title="All 2 branches missed.">                for (OffsetFetchRequestTopics topic : group.topics()) {</span>
+<span class="nc bnc" id="L237" title="All 2 branches missed.">                    for (Integer partitionIndex : topic.partitionIndexes()) {</span>
+<span class="nc" id="L238">                        tpList.add(new TopicPartition(topic.name(), partitionIndex));</span>
+<span class="nc" id="L239">                    }</span>
+<span class="nc" id="L240">                }</span>
+            }
+<span class="nc" id="L242">            groupIdsToPartitions.put(group.groupId(), tpList);</span>
+<span class="nc" id="L243">        }</span>
+<span class="nc" id="L244">        return groupIdsToPartitions;</span>
+    }
+
+    public Map&lt;String, List&lt;OffsetFetchRequestTopics&gt;&gt; groupIdsToTopics() {
+<span class="nc" id="L248">        Map&lt;String, List&lt;OffsetFetchRequestTopics&gt;&gt; groupIdsToTopics =</span>
+<span class="nc" id="L249">            new HashMap&lt;&gt;(data.groups().size());</span>
+<span class="nc" id="L250">        data.groups().forEach(g -&gt; groupIdsToTopics.put(g.groupId(), g.topics()));</span>
+<span class="nc" id="L251">        return groupIdsToTopics;</span>
+    }
+
+    public List&lt;String&gt; groupIds() {
+<span class="nc" id="L255">        return data.groups()</span>
+<span class="nc" id="L256">            .stream()</span>
+<span class="nc" id="L257">            .map(OffsetFetchRequestGroup::groupId)</span>
+<span class="nc" id="L258">            .collect(Collectors.toList());</span>
+    }
+
+    private OffsetFetchRequest(OffsetFetchRequestData data, short version) {
+<span class="fc" id="L262">        super(ApiKeys.OFFSET_FETCH, version);</span>
+<span class="fc" id="L263">        this.data = data;</span>
+<span class="fc" id="L264">    }</span>
+
+    public OffsetFetchResponse getErrorResponse(Errors error) {
+<span class="nc" id="L267">        return getErrorResponse(AbstractResponse.DEFAULT_THROTTLE_TIME, error);</span>
+    }
+
+    public OffsetFetchResponse getErrorResponse(int throttleTimeMs, Errors error) {
+<span class="nc" id="L271">        Map&lt;TopicPartition, OffsetFetchResponse.PartitionData&gt; responsePartitions = new HashMap&lt;&gt;();</span>
+<span class="nc bnc" id="L272" title="All 2 branches missed.">        if (version() &lt; 2) {</span>
+<span class="nc" id="L273">            OffsetFetchResponse.PartitionData partitionError = new OffsetFetchResponse.PartitionData(</span>
+                    OffsetFetchResponse.INVALID_OFFSET,
+<span class="nc" id="L275">                    Optional.empty(),</span>
+                    OffsetFetchResponse.NO_METADATA,
+                    error);
+
+<span class="nc bnc" id="L279" title="All 2 branches missed.">            for (OffsetFetchRequestTopic topic : this.data.topics()) {</span>
+<span class="nc bnc" id="L280" title="All 2 branches missed.">                for (int partitionIndex : topic.partitionIndexes()) {</span>
+<span class="nc" id="L281">                    responsePartitions.put(</span>
+<span class="nc" id="L282">                        new TopicPartition(topic.name(), partitionIndex), partitionError);</span>
+<span class="nc" id="L283">                }</span>
+<span class="nc" id="L284">            }</span>
+<span class="nc" id="L285">            return new OffsetFetchResponse(error, responsePartitions);</span>
+        }
+<span class="nc bnc" id="L287" title="All 2 branches missed.">        if (version() == 2) {</span>
+<span class="nc" id="L288">            return new OffsetFetchResponse(error, responsePartitions);</span>
+        }
+<span class="nc bnc" id="L290" title="All 4 branches missed.">        if (version() &gt;= 3 &amp;&amp; version() &lt; 8) {</span>
+<span class="nc" id="L291">            return new OffsetFetchResponse(throttleTimeMs, error, responsePartitions);</span>
+        }
+<span class="nc" id="L293">        List&lt;String&gt; groupIds = groupIds();</span>
+<span class="nc" id="L294">        Map&lt;String, Errors&gt; errorsMap = new HashMap&lt;&gt;(groupIds.size());</span>
+<span class="nc" id="L295">        Map&lt;String, Map&lt;TopicPartition, OffsetFetchResponse.PartitionData&gt;&gt; partitionMap =</span>
+<span class="nc" id="L296">            new HashMap&lt;&gt;(groupIds.size());</span>
+<span class="nc bnc" id="L297" title="All 2 branches missed.">        for (String g : groupIds) {</span>
+<span class="nc" id="L298">            errorsMap.put(g, error);</span>
+<span class="nc" id="L299">            partitionMap.put(g, responsePartitions);</span>
+<span class="nc" id="L300">        }</span>
+<span class="nc" id="L301">        return new OffsetFetchResponse(throttleTimeMs, errorsMap, partitionMap);</span>
+    }
+
+    @Override
+    public OffsetFetchResponse getErrorResponse(int throttleTimeMs, Throwable e) {
+<span class="nc" id="L306">        return getErrorResponse(throttleTimeMs, Errors.forException(e));</span>
+    }
+
+    public static OffsetFetchRequest parse(ByteBuffer buffer, short version) {
+<span class="nc" id="L310">        return new OffsetFetchRequest(new OffsetFetchRequestData(new ByteBufferAccessor(buffer), version), version);</span>
+    }
+
+    public boolean isAllPartitions() {
+<span class="nc bnc" id="L314" title="All 2 branches missed.">        return data.topics() == ALL_TOPIC_PARTITIONS;</span>
+    }
+
+    public boolean isAllPartitionsForGroup(String groupId) {
+<span class="nc" id="L318">        OffsetFetchRequestGroup group = data</span>
+<span class="nc" id="L319">            .groups()</span>
+<span class="nc" id="L320">            .stream()</span>
+<span class="nc" id="L321">            .filter(g -&gt; g.groupId().equals(groupId))</span>
+<span class="nc" id="L322">            .collect(Collectors.toList())</span>
+<span class="nc" id="L323">            .get(0);</span>
+<span class="nc bnc" id="L324" title="All 2 branches missed.">        return group.topics() == ALL_TOPIC_PARTITIONS_BATCH;</span>
+    }
+
+    @Override
+    public OffsetFetchRequestData data() {
+<span class="nc" id="L329">        return data;</span>
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

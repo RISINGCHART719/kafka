@@ -1,0 +1,150 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>OffsetsForLeaderEpochClient.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.clients.consumer.internals</a> &gt; <span class="el_source">OffsetsForLeaderEpochClient.java</span></div><h1>OffsetsForLeaderEpochClient.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.clients.consumer.internals;
+
+import org.apache.kafka.common.Node;
+import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.errors.TopicAuthorizationException;
+import org.apache.kafka.common.message.OffsetForLeaderEpochRequestData.OffsetForLeaderPartition;
+import org.apache.kafka.common.message.OffsetForLeaderEpochRequestData.OffsetForLeaderTopic;
+import org.apache.kafka.common.message.OffsetForLeaderEpochRequestData.OffsetForLeaderTopicCollection;
+import org.apache.kafka.common.message.OffsetForLeaderEpochResponseData.EpochEndOffset;
+import org.apache.kafka.common.message.OffsetForLeaderEpochResponseData.OffsetForLeaderTopicResult;
+import org.apache.kafka.common.protocol.Errors;
+import org.apache.kafka.common.record.RecordBatch;
+import org.apache.kafka.common.requests.AbstractRequest;
+import org.apache.kafka.common.requests.OffsetsForLeaderEpochRequest;
+import org.apache.kafka.common.requests.OffsetsForLeaderEpochResponse;
+import org.apache.kafka.common.utils.LogContext;
+
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * Convenience class for making asynchronous requests to the OffsetsForLeaderEpoch API
+ */
+public class OffsetsForLeaderEpochClient extends AsyncClient&lt;
+        Map&lt;TopicPartition, SubscriptionState.FetchPosition&gt;,
+        OffsetsForLeaderEpochRequest,
+        OffsetsForLeaderEpochResponse,
+        OffsetsForLeaderEpochClient.OffsetForEpochResult&gt; {
+
+    OffsetsForLeaderEpochClient(ConsumerNetworkClient client, LogContext logContext) {
+<span class="fc" id="L49">        super(client, logContext);</span>
+<span class="fc" id="L50">    }</span>
+
+    @Override
+    protected AbstractRequest.Builder&lt;OffsetsForLeaderEpochRequest&gt; prepareRequest(
+            Node node, Map&lt;TopicPartition, SubscriptionState.FetchPosition&gt; requestData) {
+<span class="fc" id="L55">        OffsetForLeaderTopicCollection topics = new OffsetForLeaderTopicCollection(requestData.size());</span>
+<span class="fc" id="L56">        requestData.forEach((topicPartition, fetchPosition) -&gt;</span>
+<span class="fc" id="L57">            fetchPosition.offsetEpoch.ifPresent(fetchEpoch -&gt; {</span>
+<span class="fc" id="L58">                OffsetForLeaderTopic topic = topics.find(topicPartition.topic());</span>
+<span class="fc bfc" id="L59" title="All 2 branches covered.">                if (topic == null) {</span>
+<span class="fc" id="L60">                    topic = new OffsetForLeaderTopic().setTopic(topicPartition.topic());</span>
+<span class="fc" id="L61">                    topics.add(topic);</span>
+                }
+<span class="fc" id="L63">                topic.partitions().add(new OffsetForLeaderPartition()</span>
+<span class="fc" id="L64">                    .setPartition(topicPartition.partition())</span>
+<span class="fc" id="L65">                    .setLeaderEpoch(fetchEpoch)</span>
+<span class="fc" id="L66">                    .setCurrentLeaderEpoch(fetchPosition.currentLeader.epoch</span>
+<span class="fc" id="L67">                        .orElse(RecordBatch.NO_PARTITION_LEADER_EPOCH))</span>
+                );
+<span class="fc" id="L69">            })</span>
+        );
+<span class="fc" id="L71">        return OffsetsForLeaderEpochRequest.Builder.forConsumer(topics);</span>
+    }
+
+    @Override
+    protected OffsetForEpochResult handleResponse(
+            Node node,
+            Map&lt;TopicPartition, SubscriptionState.FetchPosition&gt; requestData,
+            OffsetsForLeaderEpochResponse response) {
+
+<span class="fc" id="L80">        Set&lt;TopicPartition&gt; partitionsToRetry = new HashSet&lt;&gt;(requestData.keySet());</span>
+<span class="fc" id="L81">        Set&lt;String&gt; unauthorizedTopics = new HashSet&lt;&gt;();</span>
+<span class="fc" id="L82">        Map&lt;TopicPartition, EpochEndOffset&gt; endOffsets = new HashMap&lt;&gt;();</span>
+
+<span class="fc bfc" id="L84" title="All 2 branches covered.">        for (OffsetForLeaderTopicResult topic : response.data().topics()) {</span>
+<span class="fc bfc" id="L85" title="All 2 branches covered.">            for (EpochEndOffset partition : topic.partitions()) {</span>
+<span class="fc" id="L86">                TopicPartition topicPartition = new TopicPartition(topic.topic(), partition.partition());</span>
+
+<span class="pc bpc" id="L88" title="1 of 2 branches missed.">                if (!requestData.containsKey(topicPartition)) {</span>
+<span class="nc" id="L89">                    logger().warn(&quot;Received unrequested topic or partition {} from response, ignoring.&quot;, topicPartition);</span>
+<span class="nc" id="L90">                    continue;</span>
+                }
+
+<span class="fc" id="L93">                Errors error = Errors.forCode(partition.errorCode());</span>
+<span class="pc bpc" id="L94" title="2 of 5 branches missed.">                switch (error) {</span>
+                    case NONE:
+<span class="fc" id="L96">                        logger().debug(&quot;Handling OffsetsForLeaderEpoch response for {}. Got offset {} for epoch {}.&quot;,</span>
+<span class="fc" id="L97">                            topicPartition, partition.endOffset(), partition.leaderEpoch());</span>
+<span class="fc" id="L98">                        endOffsets.put(topicPartition, partition);</span>
+<span class="fc" id="L99">                        partitionsToRetry.remove(topicPartition);</span>
+<span class="fc" id="L100">                        break;</span>
+                    case NOT_LEADER_OR_FOLLOWER:
+                    case REPLICA_NOT_AVAILABLE:
+                    case KAFKA_STORAGE_ERROR:
+                    case OFFSET_NOT_AVAILABLE:
+                    case LEADER_NOT_AVAILABLE:
+                    case FENCED_LEADER_EPOCH:
+                    case UNKNOWN_LEADER_EPOCH:
+<span class="fc" id="L108">                        logger().debug(&quot;Attempt to fetch offsets for partition {} failed due to {}, retrying.&quot;,</span>
+                            topicPartition, error);
+<span class="fc" id="L110">                        break;</span>
+                    case UNKNOWN_TOPIC_OR_PARTITION:
+<span class="nc" id="L112">                        logger().warn(&quot;Received unknown topic or partition error in OffsetsForLeaderEpoch request for partition {}.&quot;,</span>
+                            topicPartition);
+<span class="nc" id="L114">                        break;</span>
+                    case TOPIC_AUTHORIZATION_FAILED:
+<span class="fc" id="L116">                        unauthorizedTopics.add(topicPartition.topic());</span>
+<span class="fc" id="L117">                        partitionsToRetry.remove(topicPartition);</span>
+<span class="fc" id="L118">                        break;</span>
+                    default:
+<span class="nc" id="L120">                        logger().warn(&quot;Attempt to fetch offsets for partition {} failed due to: {}, retrying.&quot;,</span>
+<span class="nc" id="L121">                            topicPartition, error.message());</span>
+                }
+<span class="fc" id="L123">            }</span>
+<span class="fc" id="L124">        }</span>
+
+<span class="fc bfc" id="L126" title="All 2 branches covered.">        if (!unauthorizedTopics.isEmpty())</span>
+<span class="fc" id="L127">            throw new TopicAuthorizationException(unauthorizedTopics);</span>
+        else
+<span class="fc" id="L129">            return new OffsetForEpochResult(endOffsets, partitionsToRetry);</span>
+    }
+
+    public static class OffsetForEpochResult {
+        private final Map&lt;TopicPartition, EpochEndOffset&gt; endOffsets;
+        private final Set&lt;TopicPartition&gt; partitionsToRetry;
+
+<span class="fc" id="L136">        OffsetForEpochResult(Map&lt;TopicPartition, EpochEndOffset&gt; endOffsets, Set&lt;TopicPartition&gt; partitionsNeedingRetry) {</span>
+<span class="fc" id="L137">            this.endOffsets = endOffsets;</span>
+<span class="fc" id="L138">            this.partitionsToRetry = partitionsNeedingRetry;</span>
+<span class="fc" id="L139">        }</span>
+
+        public Map&lt;TopicPartition, EpochEndOffset&gt; endOffsets() {
+<span class="fc" id="L142">            return endOffsets;</span>
+        }
+
+        public Set&lt;TopicPartition&gt; partitionsToRetry() {
+<span class="fc" id="L146">            return partitionsToRetry;</span>
+        }
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

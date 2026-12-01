@@ -1,0 +1,416 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>LeaderChangeMessage.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common.message</a> &gt; <span class="el_source">LeaderChangeMessage.java</span></div><h1>LeaderChangeMessage.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+// THIS CODE IS AUTOMATICALLY GENERATED.  DO NOT EDIT.
+
+package org.apache.kafka.common.message;
+
+import java.util.ArrayList;
+import java.util.List;
+import org.apache.kafka.common.protocol.ApiMessage;
+import org.apache.kafka.common.protocol.Message;
+import org.apache.kafka.common.protocol.MessageSizeAccumulator;
+import org.apache.kafka.common.protocol.MessageUtil;
+import org.apache.kafka.common.protocol.ObjectSerializationCache;
+import org.apache.kafka.common.protocol.Readable;
+import org.apache.kafka.common.protocol.Writable;
+import org.apache.kafka.common.protocol.types.CompactArrayOf;
+import org.apache.kafka.common.protocol.types.Field;
+import org.apache.kafka.common.protocol.types.RawTaggedField;
+import org.apache.kafka.common.protocol.types.RawTaggedFieldWriter;
+import org.apache.kafka.common.protocol.types.Schema;
+import org.apache.kafka.common.protocol.types.Type;
+import org.apache.kafka.common.utils.ByteUtils;
+
+import static org.apache.kafka.common.protocol.types.Field.TaggedFieldsSection;
+
+
+public class LeaderChangeMessage implements ApiMessage {
+    short version;
+    int leaderId;
+    List&lt;Voter&gt; voters;
+    List&lt;Voter&gt; grantingVoters;
+    private List&lt;RawTaggedField&gt; _unknownTaggedFields;
+    
+<span class="nc" id="L49">    public static final Schema SCHEMA_0 =</span>
+        new Schema(
+            new Field(&quot;version&quot;, Type.INT16, &quot;The version of the leader change message&quot;),
+            new Field(&quot;leader_id&quot;, Type.INT32, &quot;The ID of the newly elected leader&quot;),
+            new Field(&quot;voters&quot;, new CompactArrayOf(Voter.SCHEMA_0), &quot;The set of voters in the quorum for this epoch&quot;),
+            new Field(&quot;granting_voters&quot;, new CompactArrayOf(Voter.SCHEMA_0), &quot;The voters who voted for the leader at the time of election&quot;),
+<span class="nc" id="L55">            TaggedFieldsSection.of(</span>
+            )
+        );
+    
+<span class="nc" id="L59">    public static final Schema[] SCHEMAS = new Schema[] {</span>
+        SCHEMA_0
+    };
+    
+    public static final short LOWEST_SUPPORTED_VERSION = 0;
+    public static final short HIGHEST_SUPPORTED_VERSION = 0;
+    
+<span class="nc" id="L66">    public LeaderChangeMessage(Readable _readable, short _version) {</span>
+<span class="nc" id="L67">        read(_readable, _version);</span>
+<span class="nc" id="L68">    }</span>
+    
+<span class="nc" id="L70">    public LeaderChangeMessage() {</span>
+<span class="nc" id="L71">        this.version = (short) 0;</span>
+<span class="nc" id="L72">        this.leaderId = 0;</span>
+<span class="nc" id="L73">        this.voters = new ArrayList&lt;Voter&gt;(0);</span>
+<span class="nc" id="L74">        this.grantingVoters = new ArrayList&lt;Voter&gt;(0);</span>
+<span class="nc" id="L75">    }</span>
+    
+    @Override
+    public short apiKey() {
+<span class="nc" id="L79">        return -1;</span>
+    }
+    
+    @Override
+    public short lowestSupportedVersion() {
+<span class="nc" id="L84">        return 0;</span>
+    }
+    
+    @Override
+    public short highestSupportedVersion() {
+<span class="nc" id="L89">        return 0;</span>
+    }
+    
+    @Override
+    public void read(Readable _readable, short _version) {
+<span class="nc" id="L94">        this.version = _readable.readShort();</span>
+<span class="nc" id="L95">        this.leaderId = _readable.readInt();</span>
+        {
+            int arrayLength;
+<span class="nc" id="L98">            arrayLength = _readable.readUnsignedVarint() - 1;</span>
+<span class="nc bnc" id="L99" title="All 2 branches missed.">            if (arrayLength &lt; 0) {</span>
+<span class="nc" id="L100">                throw new RuntimeException(&quot;non-nullable field voters was serialized as null&quot;);</span>
+            } else {
+<span class="nc" id="L102">                ArrayList&lt;Voter&gt; newCollection = new ArrayList&lt;&gt;(arrayLength);</span>
+<span class="nc bnc" id="L103" title="All 2 branches missed.">                for (int i = 0; i &lt; arrayLength; i++) {</span>
+<span class="nc" id="L104">                    newCollection.add(new Voter(_readable, _version));</span>
+                }
+<span class="nc" id="L106">                this.voters = newCollection;</span>
+            }
+        }
+        {
+            int arrayLength;
+<span class="nc" id="L111">            arrayLength = _readable.readUnsignedVarint() - 1;</span>
+<span class="nc bnc" id="L112" title="All 2 branches missed.">            if (arrayLength &lt; 0) {</span>
+<span class="nc" id="L113">                throw new RuntimeException(&quot;non-nullable field grantingVoters was serialized as null&quot;);</span>
+            } else {
+<span class="nc" id="L115">                ArrayList&lt;Voter&gt; newCollection = new ArrayList&lt;&gt;(arrayLength);</span>
+<span class="nc bnc" id="L116" title="All 2 branches missed.">                for (int i = 0; i &lt; arrayLength; i++) {</span>
+<span class="nc" id="L117">                    newCollection.add(new Voter(_readable, _version));</span>
+                }
+<span class="nc" id="L119">                this.grantingVoters = newCollection;</span>
+            }
+        }
+<span class="nc" id="L122">        this._unknownTaggedFields = null;</span>
+<span class="nc" id="L123">        int _numTaggedFields = _readable.readUnsignedVarint();</span>
+<span class="nc bnc" id="L124" title="All 2 branches missed.">        for (int _i = 0; _i &lt; _numTaggedFields; _i++) {</span>
+<span class="nc" id="L125">            int _tag = _readable.readUnsignedVarint();</span>
+<span class="nc" id="L126">            int _size = _readable.readUnsignedVarint();</span>
+<span class="nc" id="L127">            switch (_tag) {</span>
+                default:
+<span class="nc" id="L129">                    this._unknownTaggedFields = _readable.readUnknownTaggedField(this._unknownTaggedFields, _tag, _size);</span>
+                    break;
+            }
+        }
+<span class="nc" id="L133">    }</span>
+    
+    @Override
+    public void write(Writable _writable, ObjectSerializationCache _cache, short _version) {
+<span class="nc" id="L137">        doWrite(_writable, _cache, _version);</span>
+<span class="nc" id="L138">    }</span>
+    
+    public void doWrite(Writable _writable, ObjectSerializationCache _cache, short _version) {
+<span class="nc" id="L141">        int _numTaggedFields = 0;</span>
+<span class="nc" id="L142">        _writable.writeShort(version);</span>
+<span class="nc" id="L143">        _writable.writeInt(leaderId);</span>
+<span class="nc" id="L144">        _writable.writeUnsignedVarint(voters.size() + 1);</span>
+<span class="nc bnc" id="L145" title="All 2 branches missed.">        for (Voter votersElement : voters) {</span>
+<span class="nc" id="L146">            votersElement.write(_writable, _cache, _version);</span>
+<span class="nc" id="L147">        }</span>
+<span class="nc" id="L148">        _writable.writeUnsignedVarint(grantingVoters.size() + 1);</span>
+<span class="nc bnc" id="L149" title="All 2 branches missed.">        for (Voter grantingVotersElement : grantingVoters) {</span>
+<span class="nc" id="L150">            grantingVotersElement.write(_writable, _cache, _version);</span>
+<span class="nc" id="L151">        }</span>
+<span class="nc" id="L152">        RawTaggedFieldWriter _rawWriter = RawTaggedFieldWriter.forFields(_unknownTaggedFields);</span>
+<span class="nc" id="L153">        _numTaggedFields += _rawWriter.numFields();</span>
+<span class="nc" id="L154">        _writable.writeUnsignedVarint(_numTaggedFields);</span>
+<span class="nc" id="L155">        _rawWriter.writeRawTags(_writable, Integer.MAX_VALUE);</span>
+<span class="nc" id="L156">    }</span>
+    
+    @Override
+    public void addSize(MessageSizeAccumulator _size, ObjectSerializationCache _cache, short _version) {
+<span class="nc" id="L160">        int _numTaggedFields = 0;</span>
+<span class="nc" id="L161">        _size.addBytes(2);</span>
+<span class="nc" id="L162">        _size.addBytes(4);</span>
+        {
+<span class="nc" id="L164">            _size.addBytes(ByteUtils.sizeOfUnsignedVarint(voters.size() + 1));</span>
+<span class="nc bnc" id="L165" title="All 2 branches missed.">            for (Voter votersElement : voters) {</span>
+<span class="nc" id="L166">                votersElement.addSize(_size, _cache, _version);</span>
+<span class="nc" id="L167">            }</span>
+        }
+        {
+<span class="nc" id="L170">            _size.addBytes(ByteUtils.sizeOfUnsignedVarint(grantingVoters.size() + 1));</span>
+<span class="nc bnc" id="L171" title="All 2 branches missed.">            for (Voter grantingVotersElement : grantingVoters) {</span>
+<span class="nc" id="L172">                grantingVotersElement.addSize(_size, _cache, _version);</span>
+<span class="nc" id="L173">            }</span>
+        }
+<span class="nc bnc" id="L175" title="All 2 branches missed.">        if (_unknownTaggedFields != null) {</span>
+<span class="nc" id="L176">            _numTaggedFields += _unknownTaggedFields.size();</span>
+<span class="nc bnc" id="L177" title="All 2 branches missed.">            for (RawTaggedField _field : _unknownTaggedFields) {</span>
+<span class="nc" id="L178">                _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_field.tag()));</span>
+<span class="nc" id="L179">                _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_field.size()));</span>
+<span class="nc" id="L180">                _size.addBytes(_field.size());</span>
+<span class="nc" id="L181">            }</span>
+        }
+<span class="nc" id="L183">        _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_numTaggedFields));</span>
+<span class="nc" id="L184">    }</span>
+    
+    @Override
+    public boolean equals(Object obj) {
+<span class="nc bnc" id="L188" title="All 2 branches missed.">        if (!(obj instanceof LeaderChangeMessage)) return false;</span>
+<span class="nc" id="L189">        LeaderChangeMessage other = (LeaderChangeMessage) obj;</span>
+<span class="nc bnc" id="L190" title="All 2 branches missed.">        if (version != other.version) return false;</span>
+<span class="nc bnc" id="L191" title="All 2 branches missed.">        if (leaderId != other.leaderId) return false;</span>
+<span class="nc bnc" id="L192" title="All 2 branches missed.">        if (this.voters == null) {</span>
+<span class="nc bnc" id="L193" title="All 2 branches missed.">            if (other.voters != null) return false;</span>
+        } else {
+<span class="nc bnc" id="L195" title="All 2 branches missed.">            if (!this.voters.equals(other.voters)) return false;</span>
+        }
+<span class="nc bnc" id="L197" title="All 2 branches missed.">        if (this.grantingVoters == null) {</span>
+<span class="nc bnc" id="L198" title="All 2 branches missed.">            if (other.grantingVoters != null) return false;</span>
+        } else {
+<span class="nc bnc" id="L200" title="All 2 branches missed.">            if (!this.grantingVoters.equals(other.grantingVoters)) return false;</span>
+        }
+<span class="nc" id="L202">        return MessageUtil.compareRawTaggedFields(_unknownTaggedFields, other._unknownTaggedFields);</span>
+    }
+    
+    @Override
+    public int hashCode() {
+<span class="nc" id="L207">        int hashCode = 0;</span>
+<span class="nc" id="L208">        hashCode = 31 * hashCode + version;</span>
+<span class="nc" id="L209">        hashCode = 31 * hashCode + leaderId;</span>
+<span class="nc bnc" id="L210" title="All 2 branches missed.">        hashCode = 31 * hashCode + (voters == null ? 0 : voters.hashCode());</span>
+<span class="nc bnc" id="L211" title="All 2 branches missed.">        hashCode = 31 * hashCode + (grantingVoters == null ? 0 : grantingVoters.hashCode());</span>
+<span class="nc" id="L212">        return hashCode;</span>
+    }
+    
+    @Override
+    public LeaderChangeMessage duplicate() {
+<span class="nc" id="L217">        LeaderChangeMessage _duplicate = new LeaderChangeMessage();</span>
+<span class="nc" id="L218">        _duplicate.version = version;</span>
+<span class="nc" id="L219">        _duplicate.leaderId = leaderId;</span>
+<span class="nc" id="L220">        ArrayList&lt;Voter&gt; newVoters = new ArrayList&lt;Voter&gt;(voters.size());</span>
+<span class="nc bnc" id="L221" title="All 2 branches missed.">        for (Voter _element : voters) {</span>
+<span class="nc" id="L222">            newVoters.add(_element.duplicate());</span>
+<span class="nc" id="L223">        }</span>
+<span class="nc" id="L224">        _duplicate.voters = newVoters;</span>
+<span class="nc" id="L225">        ArrayList&lt;Voter&gt; newGrantingVoters = new ArrayList&lt;Voter&gt;(grantingVoters.size());</span>
+<span class="nc bnc" id="L226" title="All 2 branches missed.">        for (Voter _element : grantingVoters) {</span>
+<span class="nc" id="L227">            newGrantingVoters.add(_element.duplicate());</span>
+<span class="nc" id="L228">        }</span>
+<span class="nc" id="L229">        _duplicate.grantingVoters = newGrantingVoters;</span>
+<span class="nc" id="L230">        return _duplicate;</span>
+    }
+    
+    @Override
+    public String toString() {
+<span class="nc" id="L235">        return &quot;LeaderChangeMessage(&quot;</span>
+            + &quot;version=&quot; + version
+            + &quot;, leaderId=&quot; + leaderId
+<span class="nc" id="L238">            + &quot;, voters=&quot; + MessageUtil.deepToString(voters.iterator())</span>
+<span class="nc" id="L239">            + &quot;, grantingVoters=&quot; + MessageUtil.deepToString(grantingVoters.iterator())</span>
+            + &quot;)&quot;;
+    }
+    
+    public short version() {
+<span class="nc" id="L244">        return this.version;</span>
+    }
+    
+    public int leaderId() {
+<span class="nc" id="L248">        return this.leaderId;</span>
+    }
+    
+    public List&lt;Voter&gt; voters() {
+<span class="nc" id="L252">        return this.voters;</span>
+    }
+    
+    public List&lt;Voter&gt; grantingVoters() {
+<span class="nc" id="L256">        return this.grantingVoters;</span>
+    }
+    
+    @Override
+    public List&lt;RawTaggedField&gt; unknownTaggedFields() {
+<span class="nc bnc" id="L261" title="All 2 branches missed.">        if (_unknownTaggedFields == null) {</span>
+<span class="nc" id="L262">            _unknownTaggedFields = new ArrayList&lt;&gt;(0);</span>
+        }
+<span class="nc" id="L264">        return _unknownTaggedFields;</span>
+    }
+    
+    public LeaderChangeMessage setVersion(short v) {
+<span class="nc" id="L268">        this.version = v;</span>
+<span class="nc" id="L269">        return this;</span>
+    }
+    
+    public LeaderChangeMessage setLeaderId(int v) {
+<span class="nc" id="L273">        this.leaderId = v;</span>
+<span class="nc" id="L274">        return this;</span>
+    }
+    
+    public LeaderChangeMessage setVoters(List&lt;Voter&gt; v) {
+<span class="nc" id="L278">        this.voters = v;</span>
+<span class="nc" id="L279">        return this;</span>
+    }
+    
+    public LeaderChangeMessage setGrantingVoters(List&lt;Voter&gt; v) {
+<span class="nc" id="L283">        this.grantingVoters = v;</span>
+<span class="nc" id="L284">        return this;</span>
+    }
+    
+    public static class Voter implements Message {
+        int voterId;
+        private List&lt;RawTaggedField&gt; _unknownTaggedFields;
+        
+<span class="nc" id="L291">        public static final Schema SCHEMA_0 =</span>
+            new Schema(
+                new Field(&quot;voter_id&quot;, Type.INT32, &quot;&quot;),
+<span class="nc" id="L294">                TaggedFieldsSection.of(</span>
+                )
+            );
+        
+<span class="nc" id="L298">        public static final Schema[] SCHEMAS = new Schema[] {</span>
+            SCHEMA_0
+        };
+        
+        public static final short LOWEST_SUPPORTED_VERSION = 0;
+        public static final short HIGHEST_SUPPORTED_VERSION = 0;
+        
+<span class="nc" id="L305">        public Voter(Readable _readable, short _version) {</span>
+<span class="nc" id="L306">            read(_readable, _version);</span>
+<span class="nc" id="L307">        }</span>
+        
+<span class="nc" id="L309">        public Voter() {</span>
+<span class="nc" id="L310">            this.voterId = 0;</span>
+<span class="nc" id="L311">        }</span>
+        
+        
+        @Override
+        public short lowestSupportedVersion() {
+<span class="nc" id="L316">            return 0;</span>
+        }
+        
+        @Override
+        public short highestSupportedVersion() {
+<span class="nc" id="L321">            return 32767;</span>
+        }
+        
+        @Override
+        public void read(Readable _readable, short _version) {
+<span class="nc" id="L326">            this.voterId = _readable.readInt();</span>
+<span class="nc" id="L327">            this._unknownTaggedFields = null;</span>
+<span class="nc" id="L328">            int _numTaggedFields = _readable.readUnsignedVarint();</span>
+<span class="nc bnc" id="L329" title="All 2 branches missed.">            for (int _i = 0; _i &lt; _numTaggedFields; _i++) {</span>
+<span class="nc" id="L330">                int _tag = _readable.readUnsignedVarint();</span>
+<span class="nc" id="L331">                int _size = _readable.readUnsignedVarint();</span>
+<span class="nc" id="L332">                switch (_tag) {</span>
+                    default:
+<span class="nc" id="L334">                        this._unknownTaggedFields = _readable.readUnknownTaggedField(this._unknownTaggedFields, _tag, _size);</span>
+                        break;
+                }
+            }
+<span class="nc" id="L338">        }</span>
+        
+        @Override
+        public void write(Writable _writable, ObjectSerializationCache _cache, short _version) {
+<span class="nc" id="L342">            doWrite(_writable, _cache, _version);</span>
+<span class="nc" id="L343">        }</span>
+        
+        public void doWrite(Writable _writable, ObjectSerializationCache _cache, short _version) {
+<span class="nc" id="L346">            int _numTaggedFields = 0;</span>
+<span class="nc" id="L347">            _writable.writeInt(voterId);</span>
+<span class="nc" id="L348">            RawTaggedFieldWriter _rawWriter = RawTaggedFieldWriter.forFields(_unknownTaggedFields);</span>
+<span class="nc" id="L349">            _numTaggedFields += _rawWriter.numFields();</span>
+<span class="nc" id="L350">            _writable.writeUnsignedVarint(_numTaggedFields);</span>
+<span class="nc" id="L351">            _rawWriter.writeRawTags(_writable, Integer.MAX_VALUE);</span>
+<span class="nc" id="L352">        }</span>
+        
+        @Override
+        public void addSize(MessageSizeAccumulator _size, ObjectSerializationCache _cache, short _version) {
+<span class="nc" id="L356">            int _numTaggedFields = 0;</span>
+<span class="nc" id="L357">            _size.addBytes(4);</span>
+<span class="nc bnc" id="L358" title="All 2 branches missed.">            if (_unknownTaggedFields != null) {</span>
+<span class="nc" id="L359">                _numTaggedFields += _unknownTaggedFields.size();</span>
+<span class="nc bnc" id="L360" title="All 2 branches missed.">                for (RawTaggedField _field : _unknownTaggedFields) {</span>
+<span class="nc" id="L361">                    _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_field.tag()));</span>
+<span class="nc" id="L362">                    _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_field.size()));</span>
+<span class="nc" id="L363">                    _size.addBytes(_field.size());</span>
+<span class="nc" id="L364">                }</span>
+            }
+<span class="nc" id="L366">            _size.addBytes(ByteUtils.sizeOfUnsignedVarint(_numTaggedFields));</span>
+<span class="nc" id="L367">        }</span>
+        
+        @Override
+        public boolean equals(Object obj) {
+<span class="nc bnc" id="L371" title="All 2 branches missed.">            if (!(obj instanceof Voter)) return false;</span>
+<span class="nc" id="L372">            Voter other = (Voter) obj;</span>
+<span class="nc bnc" id="L373" title="All 2 branches missed.">            if (voterId != other.voterId) return false;</span>
+<span class="nc" id="L374">            return MessageUtil.compareRawTaggedFields(_unknownTaggedFields, other._unknownTaggedFields);</span>
+        }
+        
+        @Override
+        public int hashCode() {
+<span class="nc" id="L379">            int hashCode = 0;</span>
+<span class="nc" id="L380">            hashCode = 31 * hashCode + voterId;</span>
+<span class="nc" id="L381">            return hashCode;</span>
+        }
+        
+        @Override
+        public Voter duplicate() {
+<span class="nc" id="L386">            Voter _duplicate = new Voter();</span>
+<span class="nc" id="L387">            _duplicate.voterId = voterId;</span>
+<span class="nc" id="L388">            return _duplicate;</span>
+        }
+        
+        @Override
+        public String toString() {
+<span class="nc" id="L393">            return &quot;Voter(&quot;</span>
+                + &quot;voterId=&quot; + voterId
+                + &quot;)&quot;;
+        }
+        
+        public int voterId() {
+<span class="nc" id="L399">            return this.voterId;</span>
+        }
+        
+        @Override
+        public List&lt;RawTaggedField&gt; unknownTaggedFields() {
+<span class="nc bnc" id="L404" title="All 2 branches missed.">            if (_unknownTaggedFields == null) {</span>
+<span class="nc" id="L405">                _unknownTaggedFields = new ArrayList&lt;&gt;(0);</span>
+            }
+<span class="nc" id="L407">            return _unknownTaggedFields;</span>
+        }
+        
+        public Voter setVoterId(int v) {
+<span class="nc" id="L411">            this.voterId = v;</span>
+<span class="nc" id="L412">            return this;</span>
+        }
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

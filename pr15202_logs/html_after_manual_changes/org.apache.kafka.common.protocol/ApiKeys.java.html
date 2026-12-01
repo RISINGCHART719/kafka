@@ -1,0 +1,291 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>ApiKeys.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common.protocol</a> &gt; <span class="el_source">ApiKeys.java</span></div><h1>ApiKeys.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.common.protocol;
+
+import org.apache.kafka.common.message.ApiMessageType;
+import org.apache.kafka.common.protocol.types.Schema;
+import org.apache.kafka.common.protocol.types.Type;
+import org.apache.kafka.common.record.RecordBatch;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.EnumMap;
+import java.util.EnumSet;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Function;
+import java.util.stream.Collectors;
+
+import static org.apache.kafka.common.protocol.types.Type.BYTES;
+import static org.apache.kafka.common.protocol.types.Type.COMPACT_BYTES;
+import static org.apache.kafka.common.protocol.types.Type.COMPACT_NULLABLE_BYTES;
+import static org.apache.kafka.common.protocol.types.Type.NULLABLE_BYTES;
+import static org.apache.kafka.common.protocol.types.Type.RECORDS;
+
+/**
+ * Identifiers for all the Kafka APIs
+ */
+<span class="fc" id="L43">public enum ApiKeys {</span>
+<span class="fc" id="L44">    PRODUCE(ApiMessageType.PRODUCE),</span>
+<span class="fc" id="L45">    FETCH(ApiMessageType.FETCH),</span>
+<span class="fc" id="L46">    LIST_OFFSETS(ApiMessageType.LIST_OFFSETS),</span>
+<span class="fc" id="L47">    METADATA(ApiMessageType.METADATA),</span>
+<span class="fc" id="L48">    LEADER_AND_ISR(ApiMessageType.LEADER_AND_ISR, true),</span>
+<span class="fc" id="L49">    STOP_REPLICA(ApiMessageType.STOP_REPLICA, true),</span>
+<span class="fc" id="L50">    UPDATE_METADATA(ApiMessageType.UPDATE_METADATA, true),</span>
+<span class="fc" id="L51">    CONTROLLED_SHUTDOWN(ApiMessageType.CONTROLLED_SHUTDOWN, true),</span>
+<span class="fc" id="L52">    OFFSET_COMMIT(ApiMessageType.OFFSET_COMMIT),</span>
+<span class="fc" id="L53">    OFFSET_FETCH(ApiMessageType.OFFSET_FETCH),</span>
+<span class="fc" id="L54">    FIND_COORDINATOR(ApiMessageType.FIND_COORDINATOR),</span>
+<span class="fc" id="L55">    JOIN_GROUP(ApiMessageType.JOIN_GROUP),</span>
+<span class="fc" id="L56">    HEARTBEAT(ApiMessageType.HEARTBEAT),</span>
+<span class="fc" id="L57">    LEAVE_GROUP(ApiMessageType.LEAVE_GROUP),</span>
+<span class="fc" id="L58">    SYNC_GROUP(ApiMessageType.SYNC_GROUP),</span>
+<span class="fc" id="L59">    DESCRIBE_GROUPS(ApiMessageType.DESCRIBE_GROUPS),</span>
+<span class="fc" id="L60">    LIST_GROUPS(ApiMessageType.LIST_GROUPS),</span>
+<span class="fc" id="L61">    SASL_HANDSHAKE(ApiMessageType.SASL_HANDSHAKE),</span>
+<span class="fc" id="L62">    API_VERSIONS(ApiMessageType.API_VERSIONS),</span>
+<span class="fc" id="L63">    CREATE_TOPICS(ApiMessageType.CREATE_TOPICS, false, true),</span>
+<span class="fc" id="L64">    DELETE_TOPICS(ApiMessageType.DELETE_TOPICS, false, true),</span>
+<span class="fc" id="L65">    DELETE_RECORDS(ApiMessageType.DELETE_RECORDS),</span>
+<span class="fc" id="L66">    INIT_PRODUCER_ID(ApiMessageType.INIT_PRODUCER_ID),</span>
+<span class="fc" id="L67">    OFFSET_FOR_LEADER_EPOCH(ApiMessageType.OFFSET_FOR_LEADER_EPOCH),</span>
+<span class="fc" id="L68">    ADD_PARTITIONS_TO_TXN(ApiMessageType.ADD_PARTITIONS_TO_TXN, false, RecordBatch.MAGIC_VALUE_V2, false),</span>
+<span class="fc" id="L69">    ADD_OFFSETS_TO_TXN(ApiMessageType.ADD_OFFSETS_TO_TXN, false, RecordBatch.MAGIC_VALUE_V2, false),</span>
+<span class="fc" id="L70">    END_TXN(ApiMessageType.END_TXN, false, RecordBatch.MAGIC_VALUE_V2, false),</span>
+<span class="fc" id="L71">    WRITE_TXN_MARKERS(ApiMessageType.WRITE_TXN_MARKERS, true, RecordBatch.MAGIC_VALUE_V2, false),</span>
+<span class="fc" id="L72">    TXN_OFFSET_COMMIT(ApiMessageType.TXN_OFFSET_COMMIT, false, RecordBatch.MAGIC_VALUE_V2, false),</span>
+<span class="fc" id="L73">    DESCRIBE_ACLS(ApiMessageType.DESCRIBE_ACLS),</span>
+<span class="fc" id="L74">    CREATE_ACLS(ApiMessageType.CREATE_ACLS, false, true),</span>
+<span class="fc" id="L75">    DELETE_ACLS(ApiMessageType.DELETE_ACLS, false, true),</span>
+<span class="fc" id="L76">    DESCRIBE_CONFIGS(ApiMessageType.DESCRIBE_CONFIGS),</span>
+<span class="fc" id="L77">    ALTER_CONFIGS(ApiMessageType.ALTER_CONFIGS, false, true),</span>
+<span class="fc" id="L78">    ALTER_REPLICA_LOG_DIRS(ApiMessageType.ALTER_REPLICA_LOG_DIRS),</span>
+<span class="fc" id="L79">    DESCRIBE_LOG_DIRS(ApiMessageType.DESCRIBE_LOG_DIRS),</span>
+<span class="fc" id="L80">    SASL_AUTHENTICATE(ApiMessageType.SASL_AUTHENTICATE),</span>
+<span class="fc" id="L81">    CREATE_PARTITIONS(ApiMessageType.CREATE_PARTITIONS, false, true),</span>
+<span class="fc" id="L82">    CREATE_DELEGATION_TOKEN(ApiMessageType.CREATE_DELEGATION_TOKEN, false, true),</span>
+<span class="fc" id="L83">    RENEW_DELEGATION_TOKEN(ApiMessageType.RENEW_DELEGATION_TOKEN, false, true),</span>
+<span class="fc" id="L84">    EXPIRE_DELEGATION_TOKEN(ApiMessageType.EXPIRE_DELEGATION_TOKEN, false, true),</span>
+<span class="fc" id="L85">    DESCRIBE_DELEGATION_TOKEN(ApiMessageType.DESCRIBE_DELEGATION_TOKEN),</span>
+<span class="fc" id="L86">    DELETE_GROUPS(ApiMessageType.DELETE_GROUPS),</span>
+<span class="fc" id="L87">    ELECT_LEADERS(ApiMessageType.ELECT_LEADERS),</span>
+<span class="fc" id="L88">    INCREMENTAL_ALTER_CONFIGS(ApiMessageType.INCREMENTAL_ALTER_CONFIGS, false, true),</span>
+<span class="fc" id="L89">    ALTER_PARTITION_REASSIGNMENTS(ApiMessageType.ALTER_PARTITION_REASSIGNMENTS, false, true),</span>
+<span class="fc" id="L90">    LIST_PARTITION_REASSIGNMENTS(ApiMessageType.LIST_PARTITION_REASSIGNMENTS, false, true),</span>
+<span class="fc" id="L91">    OFFSET_DELETE(ApiMessageType.OFFSET_DELETE),</span>
+<span class="fc" id="L92">    DESCRIBE_CLIENT_QUOTAS(ApiMessageType.DESCRIBE_CLIENT_QUOTAS),</span>
+<span class="fc" id="L93">    ALTER_CLIENT_QUOTAS(ApiMessageType.ALTER_CLIENT_QUOTAS, false, true),</span>
+<span class="fc" id="L94">    DESCRIBE_USER_SCRAM_CREDENTIALS(ApiMessageType.DESCRIBE_USER_SCRAM_CREDENTIALS),</span>
+<span class="fc" id="L95">    ALTER_USER_SCRAM_CREDENTIALS(ApiMessageType.ALTER_USER_SCRAM_CREDENTIALS, false, true),</span>
+<span class="fc" id="L96">    VOTE(ApiMessageType.VOTE, true, RecordBatch.MAGIC_VALUE_V0, false),</span>
+<span class="fc" id="L97">    BEGIN_QUORUM_EPOCH(ApiMessageType.BEGIN_QUORUM_EPOCH, true, RecordBatch.MAGIC_VALUE_V0, false),</span>
+<span class="fc" id="L98">    END_QUORUM_EPOCH(ApiMessageType.END_QUORUM_EPOCH, true, RecordBatch.MAGIC_VALUE_V0, false),</span>
+<span class="fc" id="L99">    DESCRIBE_QUORUM(ApiMessageType.DESCRIBE_QUORUM, true, RecordBatch.MAGIC_VALUE_V0, true),</span>
+<span class="fc" id="L100">    ALTER_ISR(ApiMessageType.ALTER_ISR, true),</span>
+<span class="fc" id="L101">    UPDATE_FEATURES(ApiMessageType.UPDATE_FEATURES, false, true),</span>
+<span class="fc" id="L102">    ENVELOPE(ApiMessageType.ENVELOPE, true, RecordBatch.MAGIC_VALUE_V0, false),</span>
+<span class="fc" id="L103">    FETCH_SNAPSHOT(ApiMessageType.FETCH_SNAPSHOT, false, RecordBatch.MAGIC_VALUE_V0, false),</span>
+<span class="fc" id="L104">    DESCRIBE_CLUSTER(ApiMessageType.DESCRIBE_CLUSTER),</span>
+<span class="fc" id="L105">    DESCRIBE_PRODUCERS(ApiMessageType.DESCRIBE_PRODUCERS),</span>
+<span class="fc" id="L106">    BROKER_REGISTRATION(ApiMessageType.BROKER_REGISTRATION, true, RecordBatch.MAGIC_VALUE_V0, false),</span>
+<span class="fc" id="L107">    BROKER_HEARTBEAT(ApiMessageType.BROKER_HEARTBEAT, true, RecordBatch.MAGIC_VALUE_V0, false),</span>
+<span class="fc" id="L108">    UNREGISTER_BROKER(ApiMessageType.UNREGISTER_BROKER, false, RecordBatch.MAGIC_VALUE_V0, true),</span>
+<span class="fc" id="L109">    DESCRIBE_TRANSACTIONS(ApiMessageType.DESCRIBE_TRANSACTIONS),</span>
+<span class="fc" id="L110">    LIST_TRANSACTIONS(ApiMessageType.LIST_TRANSACTIONS),</span>
+<span class="fc" id="L111">    ALLOCATE_PRODUCER_IDS(ApiMessageType.ALLOCATE_PRODUCER_IDS, true, true),</span>
+
+    // LinkedIn API keys for APIs not yet upstreamed.
+<span class="fc" id="L114">    LI_CONTROLLED_SHUTDOWN_SKIP_SAFETY_CHECK(ApiMessageType.LI_CONTROLLED_SHUTDOWN_SKIP_SAFETY_CHECK, true, true),</span>
+<span class="fc" id="L115">    LI_COMBINED_CONTROL(ApiMessageType.LI_COMBINED_CONTROL, true),</span>
+<span class="fc" id="L116">    LI_MOVE_CONTROLLER(ApiMessageType.LI_MOVE_CONTROLLER, true),</span>
+
+<span class="fc" id="L118">    LI_CREATE_FEDERATED_TOPIC_ZNODES(ApiMessageType.LI_CREATE_FEDERATED_TOPIC_ZNODES, false, true),</span>
+<span class="fc" id="L119">    LI_DELETE_FEDERATED_TOPIC_ZNODES(ApiMessageType.LI_DELETE_FEDERATED_TOPIC_ZNODES, false, true),</span>
+<span class="fc" id="L120">    LI_LIST_FEDERATED_TOPIC_ZNODES(ApiMessageType.LI_LIST_FEDERATED_TOPIC_ZNODES);</span>
+
+<span class="fc" id="L122">    private static final Map&lt;ApiMessageType.ListenerType, EnumSet&lt;ApiKeys&gt;&gt; APIS_BY_LISTENER =</span>
+        new EnumMap&lt;&gt;(ApiMessageType.ListenerType.class);
+
+    static {
+<span class="fc bfc" id="L126" title="All 2 branches covered.">        for (ApiMessageType.ListenerType listenerType : ApiMessageType.ListenerType.values()) {</span>
+<span class="fc" id="L127">            APIS_BY_LISTENER.put(listenerType, filterApisForListener(listenerType));</span>
+        }
+    }
+
+    // The generator ensures every `ApiMessageType` has a unique id
+<span class="fc" id="L132">    private static final Map&lt;Integer, ApiKeys&gt; ID_TO_TYPE = Arrays.stream(ApiKeys.values())</span>
+<span class="fc" id="L133">        .collect(Collectors.toMap(key -&gt; (int) key.id, Function.identity()));</span>
+
+    /** the permanent and immutable id of an API - this can't change ever */
+    public final short id;
+
+    /** An english description of the api - used for debugging and metric names, it can potentially be changed via a KIP */
+    public final String name;
+
+    /** indicates if this is a ClusterAction request used only by brokers */
+    public final boolean clusterAction;
+
+    /** indicates the minimum required inter broker magic required to support the API */
+    public final byte minRequiredInterBrokerMagic;
+
+    /** indicates whether the API is enabled for forwarding **/
+    public final boolean forwardable;
+
+    public final boolean requiresDelayedAllocation;
+
+    public final ApiMessageType messageType;
+
+    ApiKeys(ApiMessageType messageType) {
+<span class="fc" id="L155">        this(messageType, false);</span>
+<span class="fc" id="L156">    }</span>
+
+    ApiKeys(ApiMessageType messageType, boolean clusterAction) {
+<span class="fc" id="L159">        this(messageType, clusterAction, RecordBatch.MAGIC_VALUE_V0, false);</span>
+<span class="fc" id="L160">    }</span>
+
+    ApiKeys(ApiMessageType messageType, boolean clusterAction, boolean forwardable) {
+<span class="fc" id="L163">        this(messageType, clusterAction, RecordBatch.MAGIC_VALUE_V0, forwardable);</span>
+<span class="fc" id="L164">    }</span>
+
+    ApiKeys(
+        ApiMessageType messageType,
+        boolean clusterAction,
+        byte minRequiredInterBrokerMagic,
+        boolean forwardable
+<span class="fc" id="L171">    ) {</span>
+<span class="fc" id="L172">        this.messageType = messageType;</span>
+<span class="fc" id="L173">        this.id = messageType.apiKey();</span>
+<span class="fc" id="L174">        this.name = messageType.name;</span>
+<span class="fc" id="L175">        this.clusterAction = clusterAction;</span>
+<span class="fc" id="L176">        this.minRequiredInterBrokerMagic = minRequiredInterBrokerMagic;</span>
+<span class="fc bfc" id="L177" title="All 4 branches covered.">        this.requiresDelayedAllocation = forwardable || shouldRetainsBufferReference(messageType.requestSchemas());</span>
+<span class="fc" id="L178">        this.forwardable = forwardable;</span>
+<span class="fc" id="L179">    }</span>
+
+    private static boolean shouldRetainsBufferReference(Schema[] requestSchemas) {
+<span class="fc" id="L182">        boolean requestRetainsBufferReference = false;</span>
+<span class="fc bfc" id="L183" title="All 2 branches covered.">        for (Schema requestVersionSchema : requestSchemas) {</span>
+<span class="fc bfc" id="L184" title="All 2 branches covered.">            if (retainsBufferReference(requestVersionSchema)) {</span>
+<span class="fc" id="L185">                requestRetainsBufferReference = true;</span>
+<span class="fc" id="L186">                break;</span>
+            }
+        }
+<span class="fc" id="L189">        return requestRetainsBufferReference;</span>
+    }
+
+    public static ApiKeys forId(int id) {
+<span class="fc" id="L193">        ApiKeys apiKey = ID_TO_TYPE.get(id);</span>
+<span class="pc bpc" id="L194" title="1 of 2 branches missed.">        if (apiKey == null) {</span>
+<span class="nc" id="L195">            throw new IllegalArgumentException(&quot;Unexpected api key: &quot; + id);</span>
+        }
+<span class="fc" id="L197">        return apiKey;</span>
+    }
+
+    public static boolean hasId(int id) {
+<span class="fc" id="L201">        return ID_TO_TYPE.containsKey(id);</span>
+    }
+
+    public short latestVersion() {
+<span class="fc" id="L205">        return messageType.highestSupportedVersion();</span>
+    }
+
+    public short oldestVersion() {
+<span class="fc" id="L209">        return messageType.lowestSupportedVersion();</span>
+    }
+
+    public List&lt;Short&gt; allVersions() {
+<span class="nc" id="L213">        List&lt;Short&gt; versions = new ArrayList&lt;&gt;(latestVersion() - oldestVersion() + 1);</span>
+<span class="nc bnc" id="L214" title="All 2 branches missed.">        for (short version = oldestVersion(); version &lt;= latestVersion(); version++) {</span>
+<span class="nc" id="L215">            versions.add(version);</span>
+        }
+<span class="nc" id="L217">        return versions;</span>
+    }
+
+    public boolean isVersionSupported(short apiVersion) {
+<span class="pc bpc" id="L221" title="2 of 4 branches missed.">        return apiVersion &gt;= oldestVersion() &amp;&amp; apiVersion &lt;= latestVersion();</span>
+    }
+
+    public short requestHeaderVersion(short apiVersion) {
+<span class="fc" id="L225">        return messageType.requestHeaderVersion(apiVersion);</span>
+    }
+
+    public short responseHeaderVersion(short apiVersion) {
+<span class="fc" id="L229">        return messageType.responseHeaderVersion(apiVersion);</span>
+    }
+
+    public boolean inScope(ApiMessageType.ListenerType listener) {
+<span class="nc" id="L233">        return messageType.listeners().contains(listener);</span>
+    }
+
+    private static String toHtml() {
+<span class="nc" id="L237">        final StringBuilder b = new StringBuilder();</span>
+<span class="nc" id="L238">        b.append(&quot;&lt;table class=\&quot;data-table\&quot;&gt;&lt;tbody&gt;\n&quot;);</span>
+<span class="nc" id="L239">        b.append(&quot;&lt;tr&gt;&quot;);</span>
+<span class="nc" id="L240">        b.append(&quot;&lt;th&gt;Name&lt;/th&gt;\n&quot;);</span>
+<span class="nc" id="L241">        b.append(&quot;&lt;th&gt;Key&lt;/th&gt;\n&quot;);</span>
+<span class="nc" id="L242">        b.append(&quot;&lt;/tr&gt;&quot;);</span>
+<span class="nc bnc" id="L243" title="All 2 branches missed.">        for (ApiKeys key : zkBrokerApis()) {</span>
+<span class="nc" id="L244">            b.append(&quot;&lt;tr&gt;\n&quot;);</span>
+<span class="nc" id="L245">            b.append(&quot;&lt;td&gt;&quot;);</span>
+<span class="nc" id="L246">            b.append(&quot;&lt;a href=\&quot;#The_Messages_&quot; + key.name + &quot;\&quot;&gt;&quot; + key.name + &quot;&lt;/a&gt;&quot;);</span>
+<span class="nc" id="L247">            b.append(&quot;&lt;/td&gt;&quot;);</span>
+<span class="nc" id="L248">            b.append(&quot;&lt;td&gt;&quot;);</span>
+<span class="nc" id="L249">            b.append(key.id);</span>
+<span class="nc" id="L250">            b.append(&quot;&lt;/td&gt;&quot;);</span>
+<span class="nc" id="L251">            b.append(&quot;&lt;/tr&gt;\n&quot;);</span>
+<span class="nc" id="L252">        }</span>
+<span class="nc" id="L253">        b.append(&quot;&lt;/table&gt;\n&quot;);</span>
+<span class="nc" id="L254">        return b.toString();</span>
+    }
+
+    public static void main(String[] args) {
+<span class="nc" id="L258">        System.out.println(toHtml());</span>
+<span class="nc" id="L259">    }</span>
+
+    private static boolean retainsBufferReference(Schema schema) {
+<span class="fc" id="L262">        final AtomicBoolean hasBuffer = new AtomicBoolean(false);</span>
+<span class="fc" id="L263">        Schema.Visitor detector = new Schema.Visitor() {</span>
+            @Override
+            public void visit(Type field) {
+<span class="pc bpc" id="L266" title="1 of 10 branches missed.">                if (field == BYTES || field == NULLABLE_BYTES || field == RECORDS ||</span>
+                    field == COMPACT_BYTES || field == COMPACT_NULLABLE_BYTES)
+<span class="fc" id="L268">                    hasBuffer.set(true);</span>
+<span class="fc" id="L269">            }</span>
+        };
+<span class="fc" id="L271">        schema.walk(detector);</span>
+<span class="fc" id="L272">        return hasBuffer.get();</span>
+    }
+
+    public static EnumSet&lt;ApiKeys&gt; zkBrokerApis() {
+<span class="fc" id="L276">        return apisForListener(ApiMessageType.ListenerType.ZK_BROKER);</span>
+    }
+
+    public static EnumSet&lt;ApiKeys&gt; apisForListener(ApiMessageType.ListenerType listener) {
+<span class="fc" id="L280">        return APIS_BY_LISTENER.get(listener);</span>
+    }
+
+    private static EnumSet&lt;ApiKeys&gt; filterApisForListener(ApiMessageType.ListenerType listener) {
+<span class="fc" id="L284">        List&lt;ApiKeys&gt; controllerApis = Arrays.stream(ApiKeys.values())</span>
+<span class="fc" id="L285">            .filter(apiKey -&gt; apiKey.messageType.listeners().contains(listener))</span>
+<span class="fc" id="L286">            .collect(Collectors.toList());</span>
+<span class="fc" id="L287">        return EnumSet.copyOf(controllerApis);</span>
+    }
+
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

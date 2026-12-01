@@ -1,0 +1,204 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>AlterConsumerGroupOffsetsHandler.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.clients.admin.internals</a> &gt; <span class="el_source">AlterConsumerGroupOffsetsHandler.java</span></div><h1>AlterConsumerGroupOffsetsHandler.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.clients.admin.internals;
+
+import static java.util.Collections.singleton;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.Set;
+
+import org.apache.kafka.clients.consumer.OffsetAndMetadata;
+import org.apache.kafka.common.Node;
+import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.message.OffsetCommitRequestData;
+import org.apache.kafka.common.message.OffsetCommitRequestData.OffsetCommitRequestPartition;
+import org.apache.kafka.common.message.OffsetCommitRequestData.OffsetCommitRequestTopic;
+import org.apache.kafka.common.message.OffsetCommitResponseData.OffsetCommitResponsePartition;
+import org.apache.kafka.common.message.OffsetCommitResponseData.OffsetCommitResponseTopic;
+import org.apache.kafka.common.protocol.Errors;
+import org.apache.kafka.common.requests.AbstractResponse;
+import org.apache.kafka.common.requests.OffsetCommitRequest;
+import org.apache.kafka.common.requests.OffsetCommitResponse;
+import org.apache.kafka.common.requests.FindCoordinatorRequest.CoordinatorType;
+import org.apache.kafka.common.utils.LogContext;
+import org.slf4j.Logger;
+
+public class AlterConsumerGroupOffsetsHandler implements AdminApiHandler&lt;CoordinatorKey, Map&lt;TopicPartition, Errors&gt;&gt; {
+
+    private final CoordinatorKey groupId;
+    private final Map&lt;TopicPartition, OffsetAndMetadata&gt; offsets;
+    private final Logger log;
+    private final AdminApiLookupStrategy&lt;CoordinatorKey&gt; lookupStrategy;
+
+    public AlterConsumerGroupOffsetsHandler(
+        String groupId,
+        Map&lt;TopicPartition, OffsetAndMetadata&gt; offsets,
+        LogContext logContext
+<span class="nc" id="L55">    ) {</span>
+<span class="nc" id="L56">        this.groupId = CoordinatorKey.byGroupId(groupId);</span>
+<span class="nc" id="L57">        this.offsets = offsets;</span>
+<span class="nc" id="L58">        this.log = logContext.logger(AlterConsumerGroupOffsetsHandler.class);</span>
+<span class="nc" id="L59">        this.lookupStrategy = new CoordinatorStrategy(CoordinatorType.GROUP, logContext);</span>
+<span class="nc" id="L60">    }</span>
+
+    @Override
+    public String apiName() {
+<span class="nc" id="L64">        return &quot;offsetCommit&quot;;</span>
+    }
+
+    @Override
+    public AdminApiLookupStrategy&lt;CoordinatorKey&gt; lookupStrategy() {
+<span class="nc" id="L69">        return lookupStrategy;</span>
+    }
+
+    public static AdminApiFuture.SimpleAdminApiFuture&lt;CoordinatorKey, Map&lt;TopicPartition, Errors&gt;&gt; newFuture(
+        String groupId
+    ) {
+<span class="nc" id="L75">        return AdminApiFuture.forKeys(Collections.singleton(CoordinatorKey.byGroupId(groupId)));</span>
+    }
+
+    private void validateKeys(Set&lt;CoordinatorKey&gt; groupIds) {
+<span class="nc bnc" id="L79" title="All 2 branches missed.">        if (!groupIds.equals(singleton(groupId))) {</span>
+<span class="nc" id="L80">            throw new IllegalArgumentException(&quot;Received unexpected group ids &quot; + groupIds +</span>
+<span class="nc" id="L81">                &quot; (expected only &quot; + singleton(groupId) + &quot;)&quot;);</span>
+        }
+<span class="nc" id="L83">    }</span>
+
+    @Override
+    public OffsetCommitRequest.Builder buildRequest(
+        int coordinatorId,
+        Set&lt;CoordinatorKey&gt; groupIds
+    ) {
+<span class="nc" id="L90">        validateKeys(groupIds);</span>
+
+<span class="nc" id="L92">        Map&lt;String, OffsetCommitRequestTopic&gt; offsetData = new HashMap&lt;&gt;();</span>
+<span class="nc" id="L93">        offsets.forEach((topicPartition, offsetAndMetadata) -&gt; {</span>
+<span class="nc" id="L94">            OffsetCommitRequestTopic topic = offsetData.computeIfAbsent(</span>
+<span class="nc" id="L95">                topicPartition.topic(),</span>
+<span class="nc" id="L96">                key -&gt; new OffsetCommitRequestTopic().setName(topicPartition.topic())</span>
+            );
+
+<span class="nc" id="L99">            topic.partitions().add(new OffsetCommitRequestPartition()</span>
+<span class="nc" id="L100">                .setCommittedOffset(offsetAndMetadata.offset())</span>
+<span class="nc" id="L101">                .setCommittedLeaderEpoch(offsetAndMetadata.leaderEpoch().orElse(-1))</span>
+<span class="nc" id="L102">                .setCommittedMetadata(offsetAndMetadata.metadata())</span>
+<span class="nc" id="L103">                .setPartitionIndex(topicPartition.partition()));</span>
+<span class="nc" id="L104">        });</span>
+
+<span class="nc" id="L106">        OffsetCommitRequestData data = new OffsetCommitRequestData()</span>
+<span class="nc" id="L107">            .setGroupId(groupId.idValue)</span>
+<span class="nc" id="L108">            .setTopics(new ArrayList&lt;&gt;(offsetData.values()));</span>
+
+<span class="nc" id="L110">        return new OffsetCommitRequest.Builder(data);</span>
+    }
+
+    @Override
+    public ApiResult&lt;CoordinatorKey, Map&lt;TopicPartition, Errors&gt;&gt; handleResponse(
+        Node coordinator,
+        Set&lt;CoordinatorKey&gt; groupIds,
+        AbstractResponse abstractResponse
+    ) {
+<span class="nc" id="L119">        validateKeys(groupIds);</span>
+
+<span class="nc" id="L121">        final OffsetCommitResponse response = (OffsetCommitResponse) abstractResponse;</span>
+<span class="nc" id="L122">        final Set&lt;CoordinatorKey&gt; groupsToUnmap = new HashSet&lt;&gt;();</span>
+<span class="nc" id="L123">        final Set&lt;CoordinatorKey&gt; groupsToRetry = new HashSet&lt;&gt;();</span>
+<span class="nc" id="L124">        final Map&lt;TopicPartition, Errors&gt; partitionResults = new HashMap&lt;&gt;();</span>
+
+<span class="nc bnc" id="L126" title="All 2 branches missed.">        for (OffsetCommitResponseTopic topic : response.data().topics()) {</span>
+<span class="nc bnc" id="L127" title="All 2 branches missed.">            for (OffsetCommitResponsePartition partition : topic.partitions()) {</span>
+<span class="nc" id="L128">                TopicPartition topicPartition = new TopicPartition(topic.name(), partition.partitionIndex());</span>
+<span class="nc" id="L129">                Errors error = Errors.forCode(partition.errorCode());</span>
+
+<span class="nc bnc" id="L131" title="All 2 branches missed.">                if (error != Errors.NONE) {</span>
+<span class="nc" id="L132">                    handleError(</span>
+                        groupId,
+                        topicPartition,
+                        error,
+                        partitionResults,
+                        groupsToUnmap,
+                        groupsToRetry
+                    );
+                } else {
+<span class="nc" id="L141">                    partitionResults.put(topicPartition, error);</span>
+                }
+<span class="nc" id="L143">            }</span>
+<span class="nc" id="L144">        }</span>
+
+<span class="nc bnc" id="L146" title="All 4 branches missed.">        if (groupsToUnmap.isEmpty() &amp;&amp; groupsToRetry.isEmpty()) {</span>
+<span class="nc" id="L147">            return ApiResult.completed(groupId, partitionResults);</span>
+        } else {
+<span class="nc" id="L149">            return ApiResult.unmapped(new ArrayList&lt;&gt;(groupsToUnmap));</span>
+        }
+    }
+
+    private void handleError(
+        CoordinatorKey groupId,
+        TopicPartition topicPartition,
+        Errors error,
+        Map&lt;TopicPartition, Errors&gt; partitionResults,
+        Set&lt;CoordinatorKey&gt; groupsToUnmap,
+        Set&lt;CoordinatorKey&gt; groupsToRetry
+    ) {
+<span class="nc bnc" id="L161" title="All 5 branches missed.">        switch (error) {</span>
+            // If the coordinator is in the middle of loading, then we just need to retry.
+            case COORDINATOR_LOAD_IN_PROGRESS:
+<span class="nc" id="L164">                log.debug(&quot;OffsetCommit request for group id {} failed because the coordinator&quot; +</span>
+                    &quot; is still in the process of loading state. Will retry.&quot;, groupId.idValue);
+<span class="nc" id="L166">                groupsToRetry.add(groupId);</span>
+<span class="nc" id="L167">                break;</span>
+
+            // If the coordinator is not available, then we unmap and retry.
+            case COORDINATOR_NOT_AVAILABLE:
+            case NOT_COORDINATOR:
+<span class="nc" id="L172">                log.debug(&quot;OffsetCommit request for group id {} returned error {}. Will retry.&quot;,</span>
+                    groupId.idValue, error);
+<span class="nc" id="L174">                groupsToUnmap.add(groupId);</span>
+<span class="nc" id="L175">                break;</span>
+
+            // Group level errors.
+            case INVALID_GROUP_ID:
+            case REBALANCE_IN_PROGRESS:
+            case INVALID_COMMIT_OFFSET_SIZE:
+            case GROUP_AUTHORIZATION_FAILED:
+<span class="nc" id="L182">                log.debug(&quot;OffsetCommit request for group id {} failed due to error {}.&quot;,</span>
+                    groupId.idValue, error);
+<span class="nc" id="L184">                partitionResults.put(topicPartition, error);</span>
+<span class="nc" id="L185">                break;</span>
+
+            // TopicPartition level errors.
+            case UNKNOWN_TOPIC_OR_PARTITION:
+            case OFFSET_METADATA_TOO_LARGE:
+            case TOPIC_AUTHORIZATION_FAILED:
+<span class="nc" id="L191">                log.debug(&quot;OffsetCommit request for group id {} and partition {} failed due&quot; +</span>
+                    &quot; to error {}.&quot;, groupId.idValue, topicPartition, error);
+<span class="nc" id="L193">                partitionResults.put(topicPartition, error);</span>
+<span class="nc" id="L194">                break;</span>
+
+            // Unexpected errors.
+            default:
+<span class="nc" id="L198">                log.error(&quot;OffsetCommit request for group id {} and partition {} failed due&quot; +</span>
+                    &quot; to unexpected error {}.&quot;, groupId.idValue, topicPartition, error);
+<span class="nc" id="L200">                partitionResults.put(topicPartition, error);</span>
+        }
+<span class="nc" id="L202">    }</span>
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

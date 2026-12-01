@@ -1,0 +1,144 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>DeleteAclsResponse.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common.requests</a> &gt; <span class="el_source">DeleteAclsResponse.java</span></div><h1>DeleteAclsResponse.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.common.requests;
+
+import org.apache.kafka.common.acl.AccessControlEntry;
+import org.apache.kafka.common.acl.AclBinding;
+import org.apache.kafka.common.protocol.ApiKeys;
+import org.apache.kafka.common.protocol.ByteBufferAccessor;
+import org.apache.kafka.common.resource.ResourcePattern;
+import org.apache.kafka.common.acl.AclOperation;
+import org.apache.kafka.common.acl.AclPermissionType;
+import org.apache.kafka.common.errors.UnsupportedVersionException;
+import org.apache.kafka.common.message.DeleteAclsResponseData;
+import org.apache.kafka.common.message.DeleteAclsResponseData.DeleteAclsFilterResult;
+import org.apache.kafka.common.message.DeleteAclsResponseData.DeleteAclsMatchingAcl;
+import org.apache.kafka.common.protocol.Errors;
+import org.apache.kafka.common.resource.PatternType;
+import org.apache.kafka.common.resource.ResourceType;
+import org.apache.kafka.server.authorizer.AclDeleteResult;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.nio.ByteBuffer;
+import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
+
+public class DeleteAclsResponse extends AbstractResponse {
+<span class="nc" id="L43">    public static final Logger log = LoggerFactory.getLogger(DeleteAclsResponse.class);</span>
+
+    private final DeleteAclsResponseData data;
+
+    public DeleteAclsResponse(DeleteAclsResponseData data, short version) {
+<span class="nc" id="L48">        super(ApiKeys.DELETE_ACLS);</span>
+<span class="nc" id="L49">        this.data = data;</span>
+<span class="nc" id="L50">        validate(version);</span>
+<span class="nc" id="L51">    }</span>
+
+    @Override
+    public DeleteAclsResponseData data() {
+<span class="nc" id="L55">        return data;</span>
+    }
+
+    @Override
+    public int throttleTimeMs() {
+<span class="nc" id="L60">        return data.throttleTimeMs();</span>
+    }
+
+    public List&lt;DeleteAclsResponseData.DeleteAclsFilterResult&gt; filterResults() {
+<span class="nc" id="L64">        return data.filterResults();</span>
+    }
+
+    @Override
+    public Map&lt;Errors, Integer&gt; errorCounts() {
+<span class="nc" id="L69">        return errorCounts(filterResults().stream().map(r -&gt; Errors.forCode(r.errorCode())));</span>
+    }
+
+    public static DeleteAclsResponse parse(ByteBuffer buffer, short version) {
+<span class="nc" id="L73">        return new DeleteAclsResponse(new DeleteAclsResponseData(new ByteBufferAccessor(buffer), version), version);</span>
+    }
+
+    public String toString() {
+<span class="nc" id="L77">        return data.toString();</span>
+    }
+
+    @Override
+    public boolean shouldClientThrottle(short version) {
+<span class="nc bnc" id="L82" title="All 2 branches missed.">        return version &gt;= 1;</span>
+    }
+
+    private void validate(short version) {
+<span class="nc bnc" id="L86" title="All 2 branches missed.">        if (version == 0) {</span>
+<span class="nc" id="L87">            final boolean unsupported = filterResults().stream()</span>
+<span class="nc" id="L88">                .flatMap(r -&gt; r.matchingAcls().stream())</span>
+<span class="nc bnc" id="L89" title="All 2 branches missed.">                .anyMatch(matchingAcl -&gt; matchingAcl.patternType() != PatternType.LITERAL.code());</span>
+<span class="nc bnc" id="L90" title="All 2 branches missed.">            if (unsupported)</span>
+<span class="nc" id="L91">                throw new UnsupportedVersionException(&quot;Version 0 only supports literal resource pattern types&quot;);</span>
+        }
+
+<span class="nc" id="L94">        final boolean unknown = filterResults().stream()</span>
+<span class="nc" id="L95">                .flatMap(r -&gt; r.matchingAcls().stream())</span>
+<span class="nc bnc" id="L96" title="All 2 branches missed.">                .anyMatch(matchingAcl -&gt; matchingAcl.patternType() == PatternType.UNKNOWN.code()</span>
+<span class="nc bnc" id="L97" title="All 2 branches missed.">                    || matchingAcl.resourceType() == ResourceType.UNKNOWN.code()</span>
+<span class="nc bnc" id="L98" title="All 2 branches missed.">                    || matchingAcl.permissionType() == AclPermissionType.UNKNOWN.code()</span>
+<span class="nc bnc" id="L99" title="All 2 branches missed.">                    || matchingAcl.operation() == AclOperation.UNKNOWN.code());</span>
+<span class="nc bnc" id="L100" title="All 2 branches missed.">        if (unknown)</span>
+<span class="nc" id="L101">            throw new IllegalArgumentException(&quot;DeleteAclsMatchingAcls contain UNKNOWN elements&quot;);</span>
+<span class="nc" id="L102">    }</span>
+
+    public static DeleteAclsFilterResult filterResult(AclDeleteResult result) {
+<span class="nc" id="L105">        ApiError error = result.exception().map(e -&gt; ApiError.fromThrowable(e)).orElse(ApiError.NONE);</span>
+<span class="nc" id="L106">        List&lt;DeleteAclsMatchingAcl&gt; matchingAcls = result.aclBindingDeleteResults().stream()</span>
+<span class="nc" id="L107">            .map(DeleteAclsResponse::matchingAcl)</span>
+<span class="nc" id="L108">            .collect(Collectors.toList());</span>
+<span class="nc" id="L109">        return new DeleteAclsFilterResult()</span>
+<span class="nc" id="L110">            .setErrorCode(error.error().code())</span>
+<span class="nc" id="L111">            .setErrorMessage(error.message())</span>
+<span class="nc" id="L112">            .setMatchingAcls(matchingAcls);</span>
+    }
+
+    private static DeleteAclsMatchingAcl matchingAcl(AclDeleteResult.AclBindingDeleteResult result) {
+<span class="nc" id="L116">        ApiError error = result.exception().map(e -&gt; ApiError.fromThrowable(e)).orElse(ApiError.NONE);</span>
+<span class="nc" id="L117">        AclBinding acl = result.aclBinding();</span>
+<span class="nc" id="L118">        return matchingAcl(acl, error);</span>
+    }
+
+    // Visible for testing
+    public static DeleteAclsMatchingAcl matchingAcl(AclBinding acl, ApiError error) {
+<span class="nc" id="L123">        return new DeleteAclsMatchingAcl()</span>
+<span class="nc" id="L124">            .setErrorCode(error.error().code())</span>
+<span class="nc" id="L125">            .setErrorMessage(error.message())</span>
+<span class="nc" id="L126">            .setResourceName(acl.pattern().name())</span>
+<span class="nc" id="L127">            .setResourceType(acl.pattern().resourceType().code())</span>
+<span class="nc" id="L128">            .setPatternType(acl.pattern().patternType().code())</span>
+<span class="nc" id="L129">            .setHost(acl.entry().host())</span>
+<span class="nc" id="L130">            .setOperation(acl.entry().operation().code())</span>
+<span class="nc" id="L131">            .setPermissionType(acl.entry().permissionType().code())</span>
+<span class="nc" id="L132">            .setPrincipal(acl.entry().principal());</span>
+    }
+
+    public static AclBinding aclBinding(DeleteAclsMatchingAcl matchingAcl) {
+<span class="nc" id="L136">        ResourcePattern resourcePattern = new ResourcePattern(ResourceType.fromCode(matchingAcl.resourceType()),</span>
+<span class="nc" id="L137">            matchingAcl.resourceName(), PatternType.fromCode(matchingAcl.patternType()));</span>
+<span class="nc" id="L138">        AccessControlEntry accessControlEntry = new AccessControlEntry(matchingAcl.principal(), matchingAcl.host(),</span>
+<span class="nc" id="L139">            AclOperation.fromCode(matchingAcl.operation()), AclPermissionType.fromCode(matchingAcl.permissionType()));</span>
+<span class="nc" id="L140">        return new AclBinding(resourcePattern, accessControlEntry);</span>
+    }
+
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

@@ -1,0 +1,633 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>DefaultRecord.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common.record</a> &gt; <span class="el_source">DefaultRecord.java</span></div><h1>DefaultRecord.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.common.record;
+
+import org.apache.kafka.common.InvalidRecordException;
+import org.apache.kafka.common.header.Header;
+import org.apache.kafka.common.header.internals.RecordHeader;
+import org.apache.kafka.common.utils.ByteUtils;
+import org.apache.kafka.common.utils.PrimitiveRef;
+import org.apache.kafka.common.utils.PrimitiveRef.IntRef;
+import org.apache.kafka.common.utils.Utils;
+
+import java.io.DataInput;
+import java.io.DataOutputStream;
+import java.io.IOException;
+import java.nio.BufferUnderflowException;
+import java.nio.ByteBuffer;
+import java.util.Arrays;
+import java.util.Objects;
+
+import static org.apache.kafka.common.record.RecordBatch.MAGIC_VALUE_V2;
+
+/**
+ * This class implements the inner record format for magic 2 and above. The schema is as follows:
+ *
+ *
+ * Record =&gt;
+ *   Length =&gt; Varint
+ *   Attributes =&gt; Int8
+ *   TimestampDelta =&gt; Varlong
+ *   OffsetDelta =&gt; Varint
+ *   Key =&gt; Bytes
+ *   Value =&gt; Bytes
+ *   Headers =&gt; [HeaderKey HeaderValue]
+ *     HeaderKey =&gt; String
+ *     HeaderValue =&gt; Bytes
+ *
+ * Note that in this schema, the Bytes and String types use a variable length integer to represent
+ * the length of the field. The array type used for the headers also uses a Varint for the number of
+ * headers.
+ *
+ * The current record attributes are depicted below:
+ *
+ *  ----------------
+ *  | Unused (0-7) |
+ *  ----------------
+ *
+ * The offset and timestamp deltas compute the difference relative to the base offset and
+ * base timestamp of the batch that this record is contained in.
+ */
+public class DefaultRecord implements Record {
+
+    // excluding key, value and headers: 5 bytes length + 10 bytes timestamp + 5 bytes offset + 1 byte attributes
+    public static final int MAX_RECORD_OVERHEAD = 21;
+
+<span class="fc" id="L70">    private static final int NULL_VARINT_SIZE_BYTES = ByteUtils.sizeOfVarint(-1);</span>
+
+    private final int sizeInBytes;
+    private final byte attributes;
+    private final long offset;
+    private final long timestamp;
+    private final int sequence;
+    private final ByteBuffer key;
+    private final ByteBuffer value;
+    private final Header[] headers;
+
+    DefaultRecord(int sizeInBytes,
+                  byte attributes,
+                  long offset,
+                  long timestamp,
+                  int sequence,
+                  ByteBuffer key,
+                  ByteBuffer value,
+<span class="fc" id="L88">                  Header[] headers) {</span>
+<span class="fc" id="L89">        this.sizeInBytes = sizeInBytes;</span>
+<span class="fc" id="L90">        this.attributes = attributes;</span>
+<span class="fc" id="L91">        this.offset = offset;</span>
+<span class="fc" id="L92">        this.timestamp = timestamp;</span>
+<span class="fc" id="L93">        this.sequence = sequence;</span>
+<span class="fc" id="L94">        this.key = key;</span>
+<span class="fc" id="L95">        this.value = value;</span>
+<span class="fc" id="L96">        this.headers = headers;</span>
+<span class="fc" id="L97">    }</span>
+
+    @Override
+    public long offset() {
+<span class="fc" id="L101">        return offset;</span>
+    }
+
+    @Override
+    public int sequence() {
+<span class="nc" id="L106">        return sequence;</span>
+    }
+
+    @Override
+    public int sizeInBytes() {
+<span class="fc" id="L111">        return sizeInBytes;</span>
+    }
+
+    @Override
+    public long timestamp() {
+<span class="fc" id="L116">        return timestamp;</span>
+    }
+
+    public byte attributes() {
+<span class="nc" id="L120">        return attributes;</span>
+    }
+
+    @Override
+<span class="fc" id="L124">    public void ensureValid() {}</span>
+
+    @Override
+    public int keySize() {
+<span class="nc bnc" id="L128" title="All 2 branches missed.">        return key == null ? -1 : key.remaining();</span>
+    }
+
+    @Override
+    public int valueSize() {
+<span class="nc bnc" id="L133" title="All 2 branches missed.">        return value == null ? -1 : value.remaining();</span>
+    }
+
+    @Override
+    public boolean hasKey() {
+<span class="nc bnc" id="L138" title="All 2 branches missed.">        return key != null;</span>
+    }
+
+    @Override
+    public ByteBuffer key() {
+<span class="fc bfc" id="L143" title="All 2 branches covered.">        return key == null ? null : key.duplicate();</span>
+    }
+
+    @Override
+    public boolean hasValue() {
+<span class="nc bnc" id="L148" title="All 2 branches missed.">        return value != null;</span>
+    }
+
+    @Override
+    public ByteBuffer value() {
+<span class="fc bfc" id="L153" title="All 2 branches covered.">        return value == null ? null : value.duplicate();</span>
+    }
+
+    @Override
+    public Header[] headers() {
+<span class="fc" id="L158">        return headers;</span>
+    }
+
+    /**
+     * Write the record to `out` and return its size.
+     */
+    public static int writeTo(DataOutputStream out,
+                              int offsetDelta,
+                              long timestampDelta,
+                              ByteBuffer key,
+                              ByteBuffer value,
+                              Header[] headers) throws IOException {
+<span class="fc" id="L170">        int sizeInBytes = sizeOfBodyInBytes(offsetDelta, timestampDelta, key, value, headers);</span>
+<span class="fc" id="L171">        ByteUtils.writeVarint(sizeInBytes, out);</span>
+
+<span class="fc" id="L173">        byte attributes = 0; // there are no used record attributes at the moment</span>
+<span class="fc" id="L174">        out.write(attributes);</span>
+
+<span class="fc" id="L176">        ByteUtils.writeVarlong(timestampDelta, out);</span>
+<span class="fc" id="L177">        ByteUtils.writeVarint(offsetDelta, out);</span>
+
+<span class="fc bfc" id="L179" title="All 2 branches covered.">        if (key == null) {</span>
+<span class="fc" id="L180">            ByteUtils.writeVarint(-1, out);</span>
+        } else {
+<span class="fc" id="L182">            int keySize = key.remaining();</span>
+<span class="fc" id="L183">            ByteUtils.writeVarint(keySize, out);</span>
+<span class="fc" id="L184">            Utils.writeTo(out, key, keySize);</span>
+        }
+
+<span class="fc bfc" id="L187" title="All 2 branches covered.">        if (value == null) {</span>
+<span class="fc" id="L188">            ByteUtils.writeVarint(-1, out);</span>
+        } else {
+<span class="fc" id="L190">            int valueSize = value.remaining();</span>
+<span class="fc" id="L191">            ByteUtils.writeVarint(valueSize, out);</span>
+<span class="fc" id="L192">            Utils.writeTo(out, value, valueSize);</span>
+        }
+
+<span class="pc bpc" id="L195" title="1 of 2 branches missed.">        if (headers == null)</span>
+<span class="nc" id="L196">            throw new IllegalArgumentException(&quot;Headers cannot be null&quot;);</span>
+
+<span class="fc" id="L198">        ByteUtils.writeVarint(headers.length, out);</span>
+
+<span class="fc bfc" id="L200" title="All 2 branches covered.">        for (Header header : headers) {</span>
+<span class="fc" id="L201">            String headerKey = header.key();</span>
+<span class="pc bpc" id="L202" title="1 of 2 branches missed.">            if (headerKey == null)</span>
+<span class="nc" id="L203">                throw new IllegalArgumentException(&quot;Invalid null header key found in headers&quot;);</span>
+
+<span class="fc" id="L205">            byte[] utf8Bytes = Utils.utf8(headerKey);</span>
+<span class="fc" id="L206">            ByteUtils.writeVarint(utf8Bytes.length, out);</span>
+<span class="fc" id="L207">            out.write(utf8Bytes);</span>
+
+<span class="fc" id="L209">            byte[] headerValue = header.value();</span>
+<span class="pc bpc" id="L210" title="1 of 2 branches missed.">            if (headerValue == null) {</span>
+<span class="nc" id="L211">                ByteUtils.writeVarint(-1, out);</span>
+            } else {
+<span class="fc" id="L213">                ByteUtils.writeVarint(headerValue.length, out);</span>
+<span class="fc" id="L214">                out.write(headerValue);</span>
+            }
+        }
+
+<span class="fc" id="L218">        return ByteUtils.sizeOfVarint(sizeInBytes) + sizeInBytes;</span>
+    }
+
+    @Override
+    public boolean hasMagic(byte magic) {
+<span class="pc bpc" id="L223" title="1 of 2 branches missed.">        return magic &gt;= MAGIC_VALUE_V2;</span>
+    }
+
+    @Override
+    public boolean isCompressed() {
+<span class="nc" id="L228">        return false;</span>
+    }
+
+    @Override
+    public boolean hasTimestampType(TimestampType timestampType) {
+<span class="nc" id="L233">        return false;</span>
+    }
+
+    @Override
+    public String toString() {
+<span class="nc" id="L238">        return String.format(&quot;DefaultRecord(offset=%d, timestamp=%d, key=%d bytes, value=%d bytes)&quot;,</span>
+<span class="nc" id="L239">                offset,</span>
+<span class="nc" id="L240">                timestamp,</span>
+<span class="nc bnc" id="L241" title="All 2 branches missed.">                key == null ? 0 : key.limit(),</span>
+<span class="nc bnc" id="L242" title="All 2 branches missed.">                value == null ? 0 : value.limit());</span>
+    }
+
+    @Override
+    public boolean equals(Object o) {
+<span class="nc bnc" id="L247" title="All 2 branches missed.">        if (this == o)</span>
+<span class="nc" id="L248">            return true;</span>
+<span class="nc bnc" id="L249" title="All 4 branches missed.">        if (o == null || getClass() != o.getClass())</span>
+<span class="nc" id="L250">            return false;</span>
+
+<span class="nc" id="L252">        DefaultRecord that = (DefaultRecord) o;</span>
+<span class="nc bnc" id="L253" title="All 10 branches missed.">        return sizeInBytes == that.sizeInBytes &amp;&amp;</span>
+                attributes == that.attributes &amp;&amp;
+                offset == that.offset &amp;&amp;
+                timestamp == that.timestamp &amp;&amp;
+                sequence == that.sequence &amp;&amp;
+<span class="nc bnc" id="L258" title="All 2 branches missed.">                Objects.equals(key, that.key) &amp;&amp;</span>
+<span class="nc bnc" id="L259" title="All 2 branches missed.">                Objects.equals(value, that.value) &amp;&amp;</span>
+<span class="nc bnc" id="L260" title="All 2 branches missed.">                Arrays.equals(headers, that.headers);</span>
+    }
+
+    @Override
+    public int hashCode() {
+<span class="nc" id="L265">        int result = sizeInBytes;</span>
+<span class="nc" id="L266">        result = 31 * result + (int) attributes;</span>
+<span class="nc" id="L267">        result = 31 * result + Long.hashCode(offset);</span>
+<span class="nc" id="L268">        result = 31 * result + Long.hashCode(timestamp);</span>
+<span class="nc" id="L269">        result = 31 * result + sequence;</span>
+<span class="nc bnc" id="L270" title="All 2 branches missed.">        result = 31 * result + (key != null ? key.hashCode() : 0);</span>
+<span class="nc bnc" id="L271" title="All 2 branches missed.">        result = 31 * result + (value != null ? value.hashCode() : 0);</span>
+<span class="nc" id="L272">        result = 31 * result + Arrays.hashCode(headers);</span>
+<span class="nc" id="L273">        return result;</span>
+    }
+
+    public static DefaultRecord readFrom(DataInput input,
+                                         long baseOffset,
+                                         long baseTimestamp,
+                                         int baseSequence,
+                                         Long logAppendTime) throws IOException {
+<span class="nc" id="L281">        int sizeOfBodyInBytes = ByteUtils.readVarint(input);</span>
+<span class="nc" id="L282">        ByteBuffer recordBuffer = ByteBuffer.allocate(sizeOfBodyInBytes);</span>
+<span class="nc" id="L283">        input.readFully(recordBuffer.array(), 0, sizeOfBodyInBytes);</span>
+<span class="nc" id="L284">        int totalSizeInBytes = ByteUtils.sizeOfVarint(sizeOfBodyInBytes) + sizeOfBodyInBytes;</span>
+<span class="nc" id="L285">        return readFrom(recordBuffer, totalSizeInBytes, sizeOfBodyInBytes, baseOffset, baseTimestamp,</span>
+                baseSequence, logAppendTime);
+    }
+
+    public static DefaultRecord readFrom(ByteBuffer buffer,
+                                         long baseOffset,
+                                         long baseTimestamp,
+                                         int baseSequence,
+                                         Long logAppendTime) {
+<span class="fc" id="L294">        int sizeOfBodyInBytes = ByteUtils.readVarint(buffer);</span>
+<span class="pc bpc" id="L295" title="1 of 2 branches missed.">        if (buffer.remaining() &lt; sizeOfBodyInBytes)</span>
+<span class="nc" id="L296">            throw new InvalidRecordException(&quot;Invalid record size: expected &quot; + sizeOfBodyInBytes +</span>
+<span class="nc" id="L297">                &quot; bytes in record payload, but instead the buffer has only &quot; + buffer.remaining() +</span>
+                &quot; remaining bytes.&quot;);
+
+<span class="fc" id="L300">        int totalSizeInBytes = ByteUtils.sizeOfVarint(sizeOfBodyInBytes) + sizeOfBodyInBytes;</span>
+<span class="fc" id="L301">        return readFrom(buffer, totalSizeInBytes, sizeOfBodyInBytes, baseOffset, baseTimestamp,</span>
+                baseSequence, logAppendTime);
+    }
+
+    public static DefaultRecord readAllRecords(int sizeInBytes,
+        byte attributes,
+        long offset,
+        long timestamp,
+        int sequence,
+        ByteBuffer buffer) {
+<span class="fc" id="L311">        return new DefaultRecord(sizeInBytes, attributes, offset,</span>
+            timestamp, sequence, null, buffer, Record.EMPTY_HEADERS);
+    }
+
+    private static DefaultRecord readFrom(ByteBuffer buffer,
+                                          int sizeInBytes,
+                                          int sizeOfBodyInBytes,
+                                          long baseOffset,
+                                          long baseTimestamp,
+                                          int baseSequence,
+                                          Long logAppendTime) {
+        try {
+<span class="fc" id="L323">            int recordStart = buffer.position();</span>
+<span class="fc" id="L324">            byte attributes = buffer.get();</span>
+<span class="fc" id="L325">            long timestampDelta = ByteUtils.readVarlong(buffer);</span>
+<span class="fc" id="L326">            long timestamp = baseTimestamp + timestampDelta;</span>
+<span class="pc bpc" id="L327" title="1 of 2 branches missed.">            if (logAppendTime != null)</span>
+<span class="nc" id="L328">                timestamp = logAppendTime;</span>
+
+<span class="fc" id="L330">            int offsetDelta = ByteUtils.readVarint(buffer);</span>
+<span class="fc" id="L331">            long offset = baseOffset + offsetDelta;</span>
+<span class="fc bfc" id="L332" title="All 2 branches covered.">            int sequence = baseSequence &gt;= 0 ?</span>
+<span class="fc" id="L333">                    DefaultRecordBatch.incrementSequence(baseSequence, offsetDelta) :</span>
+<span class="fc" id="L334">                    RecordBatch.NO_SEQUENCE;</span>
+
+<span class="fc" id="L336">            ByteBuffer key = null;</span>
+<span class="fc" id="L337">            int keySize = ByteUtils.readVarint(buffer);</span>
+<span class="fc bfc" id="L338" title="All 2 branches covered.">            if (keySize &gt;= 0) {</span>
+<span class="fc" id="L339">                key = buffer.slice();</span>
+<span class="fc" id="L340">                key.limit(keySize);</span>
+<span class="fc" id="L341">                buffer.position(buffer.position() + keySize);</span>
+            }
+
+<span class="fc" id="L344">            ByteBuffer value = null;</span>
+<span class="fc" id="L345">            int valueSize = ByteUtils.readVarint(buffer);</span>
+<span class="fc bfc" id="L346" title="All 2 branches covered.">            if (valueSize &gt;= 0) {</span>
+<span class="fc" id="L347">                value = buffer.slice();</span>
+<span class="fc" id="L348">                value.limit(valueSize);</span>
+<span class="fc" id="L349">                buffer.position(buffer.position() + valueSize);</span>
+            }
+
+<span class="fc" id="L352">            int numHeaders = ByteUtils.readVarint(buffer);</span>
+<span class="pc bpc" id="L353" title="1 of 2 branches missed.">            if (numHeaders &lt; 0)</span>
+<span class="nc" id="L354">                throw new InvalidRecordException(&quot;Found invalid number of record headers &quot; + numHeaders);</span>
+
+            final Header[] headers;
+<span class="fc bfc" id="L357" title="All 2 branches covered.">            if (numHeaders == 0)</span>
+<span class="fc" id="L358">                headers = Record.EMPTY_HEADERS;</span>
+            else
+<span class="fc" id="L360">                headers = readHeaders(buffer, numHeaders);</span>
+
+            // validate whether we have read all header bytes in the current record
+<span class="pc bpc" id="L363" title="1 of 2 branches missed.">            if (buffer.position() - recordStart != sizeOfBodyInBytes)</span>
+<span class="nc" id="L364">                throw new InvalidRecordException(&quot;Invalid record size: expected to read &quot; + sizeOfBodyInBytes +</span>
+<span class="nc" id="L365">                        &quot; bytes in record payload, but instead read &quot; + (buffer.position() - recordStart));</span>
+
+<span class="fc" id="L367">            return new DefaultRecord(sizeInBytes, attributes, offset, timestamp, sequence, key, value, headers);</span>
+<span class="nc" id="L368">        } catch (BufferUnderflowException | IllegalArgumentException e) {</span>
+<span class="nc" id="L369">            throw new InvalidRecordException(&quot;Found invalid record structure&quot;, e);</span>
+        }
+    }
+
+    public static PartialDefaultRecord readPartiallyFrom(DataInput input,
+                                                         byte[] skipArray,
+                                                         long baseOffset,
+                                                         long baseTimestamp,
+                                                         int baseSequence,
+                                                         Long logAppendTime) throws IOException {
+<span class="nc" id="L379">        int sizeOfBodyInBytes = ByteUtils.readVarint(input);</span>
+<span class="nc" id="L380">        int totalSizeInBytes = ByteUtils.sizeOfVarint(sizeOfBodyInBytes) + sizeOfBodyInBytes;</span>
+
+<span class="nc" id="L382">        return readPartiallyFrom(input, skipArray, totalSizeInBytes, sizeOfBodyInBytes, baseOffset, baseTimestamp,</span>
+            baseSequence, logAppendTime);
+    }
+
+    private static PartialDefaultRecord readPartiallyFrom(DataInput input,
+                                                          byte[] skipArray,
+                                                          int sizeInBytes,
+                                                          int sizeOfBodyInBytes,
+                                                          long baseOffset,
+                                                          long baseTimestamp,
+                                                          int baseSequence,
+                                                          Long logAppendTime) throws IOException {
+<span class="nc" id="L394">        ByteBuffer skipBuffer = ByteBuffer.wrap(skipArray);</span>
+        // set its limit to 0 to indicate no bytes readable yet
+<span class="nc" id="L396">        skipBuffer.limit(0);</span>
+
+        try {
+            // reading the attributes / timestamp / offset and key-size does not require
+            // any byte array allocation and therefore we can just read them straight-forwardly
+<span class="nc" id="L401">            IntRef bytesRemaining = PrimitiveRef.ofInt(sizeOfBodyInBytes);</span>
+
+<span class="nc" id="L403">            byte attributes = readByte(skipBuffer, input, bytesRemaining);</span>
+<span class="nc" id="L404">            long timestampDelta = readVarLong(skipBuffer, input, bytesRemaining);</span>
+<span class="nc" id="L405">            long timestamp = baseTimestamp + timestampDelta;</span>
+<span class="nc bnc" id="L406" title="All 2 branches missed.">            if (logAppendTime != null)</span>
+<span class="nc" id="L407">                timestamp = logAppendTime;</span>
+
+<span class="nc" id="L409">            int offsetDelta = readVarInt(skipBuffer, input, bytesRemaining);</span>
+<span class="nc" id="L410">            long offset = baseOffset + offsetDelta;</span>
+<span class="nc bnc" id="L411" title="All 2 branches missed.">            int sequence = baseSequence &gt;= 0 ?</span>
+<span class="nc" id="L412">                DefaultRecordBatch.incrementSequence(baseSequence, offsetDelta) :</span>
+<span class="nc" id="L413">                RecordBatch.NO_SEQUENCE;</span>
+
+            // first skip key
+<span class="nc" id="L416">            int keySize = skipLengthDelimitedField(skipBuffer, input, bytesRemaining);</span>
+
+            // then skip value
+<span class="nc" id="L419">            int valueSize = skipLengthDelimitedField(skipBuffer, input, bytesRemaining);</span>
+
+            // then skip header
+<span class="nc" id="L422">            int numHeaders = readVarInt(skipBuffer, input, bytesRemaining);</span>
+<span class="nc bnc" id="L423" title="All 2 branches missed.">            if (numHeaders &lt; 0)</span>
+<span class="nc" id="L424">                throw new InvalidRecordException(&quot;Found invalid number of record headers &quot; + numHeaders);</span>
+<span class="nc bnc" id="L425" title="All 2 branches missed.">            for (int i = 0; i &lt; numHeaders; i++) {</span>
+<span class="nc" id="L426">                int headerKeySize = skipLengthDelimitedField(skipBuffer, input, bytesRemaining);</span>
+<span class="nc bnc" id="L427" title="All 2 branches missed.">                if (headerKeySize &lt; 0)</span>
+<span class="nc" id="L428">                    throw new InvalidRecordException(&quot;Invalid negative header key size &quot; + headerKeySize);</span>
+
+                // headerValueSize
+<span class="nc" id="L431">                skipLengthDelimitedField(skipBuffer, input, bytesRemaining);</span>
+            }
+
+<span class="nc bnc" id="L434" title="All 4 branches missed.">            if (bytesRemaining.value &gt; 0 || skipBuffer.remaining() &gt; 0)</span>
+<span class="nc" id="L435">                throw new InvalidRecordException(&quot;Invalid record size: expected to read &quot; + sizeOfBodyInBytes +</span>
+                    &quot; bytes in record payload, but there are still bytes remaining&quot;);
+
+<span class="nc" id="L438">            return new PartialDefaultRecord(sizeInBytes, attributes, offset, timestamp, sequence, keySize, valueSize);</span>
+<span class="nc" id="L439">        } catch (BufferUnderflowException | IllegalArgumentException e) {</span>
+<span class="nc" id="L440">            throw new InvalidRecordException(&quot;Found invalid record structure&quot;, e);</span>
+        }
+    }
+
+    private static byte readByte(ByteBuffer buffer, DataInput input, IntRef bytesRemaining) throws IOException {
+<span class="nc bnc" id="L445" title="All 4 branches missed.">        if (buffer.remaining() &lt; 1 &amp;&amp; bytesRemaining.value &gt; 0) {</span>
+<span class="nc" id="L446">            readMore(buffer, input, bytesRemaining);</span>
+        }
+
+<span class="nc" id="L449">        return buffer.get();</span>
+    }
+
+    private static long readVarLong(ByteBuffer buffer, DataInput input, IntRef bytesRemaining) throws IOException {
+<span class="nc bnc" id="L453" title="All 4 branches missed.">        if (buffer.remaining() &lt; 10 &amp;&amp; bytesRemaining.value &gt; 0) {</span>
+<span class="nc" id="L454">            readMore(buffer, input, bytesRemaining);</span>
+        }
+
+<span class="nc" id="L457">        return ByteUtils.readVarlong(buffer);</span>
+    }
+
+    private static int readVarInt(ByteBuffer buffer, DataInput input, IntRef bytesRemaining) throws IOException {
+<span class="nc bnc" id="L461" title="All 4 branches missed.">        if (buffer.remaining() &lt; 5 &amp;&amp; bytesRemaining.value &gt; 0) {</span>
+<span class="nc" id="L462">            readMore(buffer, input, bytesRemaining);</span>
+        }
+
+<span class="nc" id="L465">        return ByteUtils.readVarint(buffer);</span>
+    }
+
+    private static int skipLengthDelimitedField(ByteBuffer buffer, DataInput input, IntRef bytesRemaining) throws IOException {
+<span class="nc" id="L469">        boolean needMore = false;</span>
+<span class="nc" id="L470">        int sizeInBytes = -1;</span>
+<span class="nc" id="L471">        int bytesToSkip = -1;</span>
+
+        while (true) {
+<span class="nc bnc" id="L474" title="All 2 branches missed.">            if (needMore) {</span>
+<span class="nc" id="L475">                readMore(buffer, input, bytesRemaining);</span>
+<span class="nc" id="L476">                needMore = false;</span>
+            }
+
+<span class="nc bnc" id="L479" title="All 2 branches missed.">            if (bytesToSkip &lt; 0) {</span>
+<span class="nc bnc" id="L480" title="All 4 branches missed.">                if (buffer.remaining() &lt; 5 &amp;&amp; bytesRemaining.value &gt; 0) {</span>
+<span class="nc" id="L481">                    needMore = true;</span>
+                } else {
+<span class="nc" id="L483">                    sizeInBytes = ByteUtils.readVarint(buffer);</span>
+<span class="nc bnc" id="L484" title="All 2 branches missed.">                    if (sizeInBytes &lt;= 0)</span>
+<span class="nc" id="L485">                        return sizeInBytes;</span>
+                    else
+<span class="nc" id="L487">                        bytesToSkip = sizeInBytes;</span>
+
+                }
+            } else {
+<span class="nc bnc" id="L491" title="All 2 branches missed.">                if (bytesToSkip &gt; buffer.remaining()) {</span>
+<span class="nc" id="L492">                    bytesToSkip -= buffer.remaining();</span>
+<span class="nc" id="L493">                    buffer.position(buffer.limit());</span>
+<span class="nc" id="L494">                    needMore = true;</span>
+                } else {
+<span class="nc" id="L496">                    buffer.position(buffer.position() + bytesToSkip);</span>
+<span class="nc" id="L497">                    return sizeInBytes;</span>
+                }
+            }
+        }
+    }
+
+    private static void readMore(ByteBuffer buffer, DataInput input, IntRef bytesRemaining) throws IOException {
+<span class="nc bnc" id="L504" title="All 2 branches missed.">        if (bytesRemaining.value &gt; 0) {</span>
+<span class="nc" id="L505">            byte[] array = buffer.array();</span>
+
+            // first copy the remaining bytes to the beginning of the array;
+            // at most 4 bytes would be shifted here
+<span class="nc" id="L509">            int stepsToLeftShift = buffer.position();</span>
+<span class="nc" id="L510">            int bytesToLeftShift = buffer.remaining();</span>
+<span class="nc bnc" id="L511" title="All 2 branches missed.">            for (int i = 0; i &lt; bytesToLeftShift; i++) {</span>
+<span class="nc" id="L512">                array[i] = array[i + stepsToLeftShift];</span>
+            }
+
+            // then try to read more bytes to the remaining of the array
+<span class="nc" id="L516">            int bytesRead = Math.min(bytesRemaining.value, array.length - bytesToLeftShift);</span>
+<span class="nc" id="L517">            input.readFully(array, bytesToLeftShift, bytesRead);</span>
+<span class="nc" id="L518">            buffer.rewind();</span>
+            // only those many bytes are readable
+<span class="nc" id="L520">            buffer.limit(bytesToLeftShift + bytesRead);</span>
+
+<span class="nc" id="L522">            bytesRemaining.value -= bytesRead;</span>
+<span class="nc" id="L523">        } else {</span>
+<span class="nc" id="L524">            throw new InvalidRecordException(&quot;Invalid record size: expected to read more bytes in record payload&quot;);</span>
+        }
+<span class="nc" id="L526">    }</span>
+
+    private static Header[] readHeaders(ByteBuffer buffer, int numHeaders) {
+<span class="fc" id="L529">        Header[] headers = new Header[numHeaders];</span>
+<span class="fc bfc" id="L530" title="All 2 branches covered.">        for (int i = 0; i &lt; numHeaders; i++) {</span>
+<span class="fc" id="L531">            int headerKeySize = ByteUtils.readVarint(buffer);</span>
+<span class="pc bpc" id="L532" title="1 of 2 branches missed.">            if (headerKeySize &lt; 0)</span>
+<span class="nc" id="L533">                throw new InvalidRecordException(&quot;Invalid negative header key size &quot; + headerKeySize);</span>
+
+<span class="fc" id="L535">            ByteBuffer headerKeyBuffer = buffer.slice();</span>
+<span class="fc" id="L536">            headerKeyBuffer.limit(headerKeySize);</span>
+<span class="fc" id="L537">            buffer.position(buffer.position() + headerKeySize);</span>
+
+<span class="fc" id="L539">            ByteBuffer headerValue = null;</span>
+<span class="fc" id="L540">            int headerValueSize = ByteUtils.readVarint(buffer);</span>
+<span class="pc bpc" id="L541" title="1 of 2 branches missed.">            if (headerValueSize &gt;= 0) {</span>
+<span class="fc" id="L542">                headerValue = buffer.slice();</span>
+<span class="fc" id="L543">                headerValue.limit(headerValueSize);</span>
+<span class="fc" id="L544">                buffer.position(buffer.position() + headerValueSize);</span>
+            }
+
+<span class="fc" id="L547">            headers[i] = new RecordHeader(headerKeyBuffer, headerValue);</span>
+        }
+
+<span class="fc" id="L550">        return headers;</span>
+    }
+
+    public static int sizeInBytes(int offsetDelta,
+                                  long timestampDelta,
+                                  ByteBuffer key,
+                                  ByteBuffer value,
+                                  Header[] headers) {
+<span class="fc" id="L558">        int bodySize = sizeOfBodyInBytes(offsetDelta, timestampDelta, key, value, headers);</span>
+<span class="fc" id="L559">        return bodySize + ByteUtils.sizeOfVarint(bodySize);</span>
+    }
+
+    public static int sizeInBytes(int offsetDelta,
+                                  long timestampDelta,
+                                  int keySize,
+                                  int valueSize,
+                                  Header[] headers) {
+<span class="fc" id="L567">        int bodySize = sizeOfBodyInBytes(offsetDelta, timestampDelta, keySize, valueSize, headers);</span>
+<span class="fc" id="L568">        return bodySize + ByteUtils.sizeOfVarint(bodySize);</span>
+    }
+
+    private static int sizeOfBodyInBytes(int offsetDelta,
+                                         long timestampDelta,
+                                         ByteBuffer key,
+                                         ByteBuffer value,
+                                         Header[] headers) {
+<span class="fc bfc" id="L576" title="All 2 branches covered.">        int keySize = key == null ? -1 : key.remaining();</span>
+<span class="fc bfc" id="L577" title="All 2 branches covered.">        int valueSize = value == null ? -1 : value.remaining();</span>
+<span class="fc" id="L578">        return sizeOfBodyInBytes(offsetDelta, timestampDelta, keySize, valueSize, headers);</span>
+    }
+
+    public static int sizeOfBodyInBytes(int offsetDelta,
+                                        long timestampDelta,
+                                        int keySize,
+                                        int valueSize,
+                                        Header[] headers) {
+<span class="fc" id="L586">        int size = 1; // always one byte for attributes</span>
+<span class="fc" id="L587">        size += ByteUtils.sizeOfVarint(offsetDelta);</span>
+<span class="fc" id="L588">        size += ByteUtils.sizeOfVarlong(timestampDelta);</span>
+<span class="fc" id="L589">        size += sizeOf(keySize, valueSize, headers);</span>
+<span class="fc" id="L590">        return size;</span>
+    }
+
+    private static int sizeOf(int keySize, int valueSize, Header[] headers) {
+<span class="fc" id="L594">        int size = 0;</span>
+<span class="fc bfc" id="L595" title="All 2 branches covered.">        if (keySize &lt; 0)</span>
+<span class="fc" id="L596">            size += NULL_VARINT_SIZE_BYTES;</span>
+        else
+<span class="fc" id="L598">            size += ByteUtils.sizeOfVarint(keySize) + keySize;</span>
+
+<span class="fc bfc" id="L600" title="All 2 branches covered.">        if (valueSize &lt; 0)</span>
+<span class="fc" id="L601">            size += NULL_VARINT_SIZE_BYTES;</span>
+        else
+<span class="fc" id="L603">            size += ByteUtils.sizeOfVarint(valueSize) + valueSize;</span>
+
+<span class="pc bpc" id="L605" title="1 of 2 branches missed.">        if (headers == null)</span>
+<span class="nc" id="L606">            throw new IllegalArgumentException(&quot;Headers cannot be null&quot;);</span>
+
+<span class="fc" id="L608">        size += ByteUtils.sizeOfVarint(headers.length);</span>
+<span class="fc bfc" id="L609" title="All 2 branches covered.">        for (Header header : headers) {</span>
+<span class="fc" id="L610">            String headerKey = header.key();</span>
+<span class="pc bpc" id="L611" title="1 of 2 branches missed.">            if (headerKey == null)</span>
+<span class="nc" id="L612">                throw new IllegalArgumentException(&quot;Invalid null header key found in headers&quot;);</span>
+
+<span class="fc" id="L614">            int headerKeySize = Utils.utf8Length(headerKey);</span>
+<span class="fc" id="L615">            size += ByteUtils.sizeOfVarint(headerKeySize) + headerKeySize;</span>
+
+<span class="fc" id="L617">            byte[] headerValue = header.value();</span>
+<span class="pc bpc" id="L618" title="1 of 2 branches missed.">            if (headerValue == null) {</span>
+<span class="nc" id="L619">                size += NULL_VARINT_SIZE_BYTES;</span>
+            } else {
+<span class="fc" id="L621">                size += ByteUtils.sizeOfVarint(headerValue.length) + headerValue.length;</span>
+            }
+        }
+<span class="fc" id="L624">        return size;</span>
+    }
+
+    static int recordSizeUpperBound(ByteBuffer key, ByteBuffer value, Header[] headers) {
+<span class="nc bnc" id="L628" title="All 2 branches missed.">        int keySize = key == null ? -1 : key.remaining();</span>
+<span class="nc bnc" id="L629" title="All 2 branches missed.">        int valueSize = value == null ? -1 : value.remaining();</span>
+<span class="nc" id="L630">        return MAX_RECORD_OVERHEAD + sizeOf(keySize, valueSize, headers);</span>
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

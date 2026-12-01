@@ -1,0 +1,1954 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>Fetcher.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.clients.consumer.internals</a> &gt; <span class="el_source">Fetcher.java</span></div><h1>Fetcher.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.clients.consumer.internals;
+
+import org.apache.kafka.clients.ApiVersions;
+import org.apache.kafka.clients.ClientResponse;
+import org.apache.kafka.clients.FetchSessionHandler;
+import org.apache.kafka.clients.Metadata;
+import org.apache.kafka.clients.NodeApiVersions;
+import org.apache.kafka.clients.StaleMetadataException;
+import org.apache.kafka.clients.consumer.ConsumerConfig;
+import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.kafka.clients.consumer.LogTruncationException;
+import org.apache.kafka.clients.consumer.OffsetAndMetadata;
+import org.apache.kafka.clients.consumer.OffsetAndTimestamp;
+import org.apache.kafka.clients.consumer.OffsetOutOfRangeException;
+import org.apache.kafka.clients.consumer.OffsetResetStrategy;
+import org.apache.kafka.clients.consumer.internals.OffsetsForLeaderEpochClient.OffsetForEpochResult;
+import org.apache.kafka.clients.consumer.internals.SubscriptionState.FetchPosition;
+import org.apache.kafka.common.Cluster;
+import org.apache.kafka.common.IsolationLevel;
+import org.apache.kafka.common.KafkaException;
+import org.apache.kafka.common.MetricName;
+import org.apache.kafka.common.Node;
+import org.apache.kafka.common.PartitionInfo;
+import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.errors.CorruptRecordException;
+import org.apache.kafka.common.errors.InvalidTopicException;
+import org.apache.kafka.common.errors.RecordDeserializationException;
+import org.apache.kafka.common.errors.RecordTooLargeException;
+import org.apache.kafka.common.errors.RetriableException;
+import org.apache.kafka.common.errors.SerializationException;
+import org.apache.kafka.common.errors.TimeoutException;
+import org.apache.kafka.common.errors.TopicAuthorizationException;
+import org.apache.kafka.common.header.Headers;
+import org.apache.kafka.common.header.internals.RecordHeaders;
+import org.apache.kafka.common.message.FetchResponseData;
+import org.apache.kafka.common.message.ApiVersionsResponseData.ApiVersion;
+import org.apache.kafka.common.message.ListOffsetsRequestData.ListOffsetsPartition;
+import org.apache.kafka.common.message.ListOffsetsResponseData.ListOffsetsPartitionResponse;
+import org.apache.kafka.common.message.ListOffsetsResponseData.ListOffsetsTopicResponse;
+import org.apache.kafka.common.metrics.Gauge;
+import org.apache.kafka.common.metrics.Metrics;
+import org.apache.kafka.common.metrics.Sensor;
+import org.apache.kafka.common.metrics.stats.Avg;
+import org.apache.kafka.common.metrics.stats.Max;
+import org.apache.kafka.common.metrics.stats.Meter;
+import org.apache.kafka.common.metrics.stats.Min;
+import org.apache.kafka.common.metrics.stats.Value;
+import org.apache.kafka.common.metrics.stats.WindowedCount;
+import org.apache.kafka.common.protocol.ApiKeys;
+import org.apache.kafka.common.protocol.Errors;
+import org.apache.kafka.common.utils.BufferSupplier;
+import org.apache.kafka.common.record.AbstractLegacyRecordBatch;
+import org.apache.kafka.common.record.ControlRecordType;
+import org.apache.kafka.common.record.Record;
+import org.apache.kafka.common.record.RecordBatch;
+import org.apache.kafka.common.record.TimestampType;
+import org.apache.kafka.common.requests.FetchRequest;
+import org.apache.kafka.common.requests.FetchResponse;
+import org.apache.kafka.common.requests.ListOffsetsRequest;
+import org.apache.kafka.common.requests.ListOffsetsResponse;
+import org.apache.kafka.common.requests.MetadataRequest;
+import org.apache.kafka.common.requests.MetadataResponse;
+import org.apache.kafka.common.requests.OffsetsForLeaderEpochRequest;
+import org.apache.kafka.common.serialization.Deserializer;
+import org.apache.kafka.common.utils.CloseableIterator;
+import org.apache.kafka.common.utils.LogContext;
+import org.apache.kafka.common.utils.Time;
+import org.apache.kafka.common.utils.Timer;
+import org.apache.kafka.common.utils.Utils;
+import org.slf4j.Logger;
+import org.slf4j.helpers.MessageFormatter;
+
+import java.io.Closeable;
+import java.nio.ByteBuffer;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.PriorityQueue;
+import java.util.Queue;
+import java.util.Set;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
+import java.util.stream.Collectors;
+
+import static java.util.Collections.emptyList;
+import static org.apache.kafka.common.record.RecordBatch.MAGIC_VALUE_V2;
+
+
+/**
+ * This class manages the fetching process with the brokers.
+ * &lt;p&gt;
+ * Thread-safety:
+ * Requests and responses of Fetcher may be processed by different threads since heartbeat
+ * thread may process responses. Other operations are single-threaded and invoked only from
+ * the thread polling the consumer.
+ * &lt;ul&gt;
+ *     &lt;li&gt;If a response handler accesses any shared state of the Fetcher (e.g. FetchSessionHandler),
+ *     all access to that state must be synchronized on the Fetcher instance.&lt;/li&gt;
+ *     &lt;li&gt;If a response handler accesses any shared state of the coordinator (e.g. SubscriptionState),
+ *     it is assumed that all access to that state is synchronized on the coordinator instance by
+ *     the caller.&lt;/li&gt;
+ *     &lt;li&gt;Responses that collate partial responses from multiple brokers (e.g. to list offsets) are
+ *     synchronized on the response future.&lt;/li&gt;
+ *     &lt;li&gt;At most one request is pending for each node at any time. Nodes with pending requests are
+ *     tracked and updated after processing the response. This ensures that any state (e.g. epoch)
+ *     updated while processing responses on one thread are visible while creating the subsequent request
+ *     on a different thread.&lt;/li&gt;
+ * &lt;/ul&gt;
+ */
+public class Fetcher&lt;K, V&gt; implements Closeable {
+    private final Logger log;
+    private final LogContext logContext;
+    private final ConsumerNetworkClient client;
+    private final Time time;
+    private final int minBytes;
+    private final int maxBytes;
+    private final int maxWaitMs;
+    private final int fetchSize;
+    private final long retryBackoffMs;
+    private final long requestTimeoutMs;
+    private final int maxPollRecords;
+    private final boolean checkCrcs;
+    private final String clientRackId;
+    private final boolean enableShallowIteration;
+    private final ConsumerMetadata metadata;
+    private final FetchManagerMetrics sensors;
+    private final SubscriptionState subscriptions;
+    private final ConcurrentLinkedQueue&lt;CompletedFetch&gt; completedFetches;
+<span class="fc" id="L156">    private final BufferSupplier decompressionBufferSupplier = BufferSupplier.create();</span>
+    private final Deserializer&lt;K&gt; keyDeserializer;
+    private final Deserializer&lt;V&gt; valueDeserializer;
+    private final IsolationLevel isolationLevel;
+    private final Map&lt;Integer, FetchSessionHandler&gt; sessionHandlers;
+<span class="fc" id="L161">    private final AtomicReference&lt;RuntimeException&gt; cachedListOffsetsException = new AtomicReference&lt;&gt;();</span>
+<span class="fc" id="L162">    private final AtomicReference&lt;RuntimeException&gt; cachedOffsetForLeaderException = new AtomicReference&lt;&gt;();</span>
+    private final OffsetsForLeaderEpochClient offsetsForLeaderEpochClient;
+    private final Set&lt;Integer&gt; nodesWithPendingFetchRequests;
+    private final ApiVersions apiVersions;
+<span class="fc" id="L166">    private final AtomicInteger metadataUpdateVersion = new AtomicInteger(-1);</span>
+
+<span class="fc" id="L168">    private CompletedFetch nextInLineFetch = null;</span>
+
+    public Fetcher(LogContext logContext,
+                   ConsumerNetworkClient client,
+                   int minBytes,
+                   int maxBytes,
+                   int maxWaitMs,
+                   int fetchSize,
+                   int maxPollRecords,
+                   boolean checkCrcs,
+                   String clientRackId,
+                   boolean enableShallowIteration,
+                   Deserializer&lt;K&gt; keyDeserializer,
+                   Deserializer&lt;V&gt; valueDeserializer,
+                   ConsumerMetadata metadata,
+                   SubscriptionState subscriptions,
+                   Metrics metrics,
+                   FetcherMetricsRegistry metricsRegistry,
+                   Time time,
+                   long retryBackoffMs,
+                   long requestTimeoutMs,
+                   IsolationLevel isolationLevel,
+<span class="fc" id="L190">                   ApiVersions apiVersions) {</span>
+<span class="fc" id="L191">        this.log = logContext.logger(Fetcher.class);</span>
+<span class="fc" id="L192">        this.logContext = logContext;</span>
+<span class="fc" id="L193">        this.time = time;</span>
+<span class="fc" id="L194">        this.client = client;</span>
+<span class="fc" id="L195">        this.metadata = metadata;</span>
+<span class="fc" id="L196">        this.subscriptions = subscriptions;</span>
+<span class="fc" id="L197">        this.minBytes = minBytes;</span>
+<span class="fc" id="L198">        this.maxBytes = maxBytes;</span>
+<span class="fc" id="L199">        this.maxWaitMs = maxWaitMs;</span>
+<span class="fc" id="L200">        this.fetchSize = fetchSize;</span>
+<span class="fc" id="L201">        this.maxPollRecords = maxPollRecords;</span>
+<span class="fc" id="L202">        this.checkCrcs = checkCrcs;</span>
+<span class="fc" id="L203">        this.clientRackId = clientRackId;</span>
+<span class="fc" id="L204">        this.keyDeserializer = keyDeserializer;</span>
+<span class="fc" id="L205">        this.valueDeserializer = valueDeserializer;</span>
+<span class="fc" id="L206">        this.enableShallowIteration = enableShallowIteration;</span>
+<span class="fc" id="L207">        this.completedFetches = new ConcurrentLinkedQueue&lt;&gt;();</span>
+<span class="fc" id="L208">        this.sensors = new FetchManagerMetrics(metrics, metricsRegistry);</span>
+<span class="fc" id="L209">        this.retryBackoffMs = retryBackoffMs;</span>
+<span class="fc" id="L210">        this.requestTimeoutMs = requestTimeoutMs;</span>
+<span class="fc" id="L211">        this.isolationLevel = isolationLevel;</span>
+<span class="fc" id="L212">        this.apiVersions = apiVersions;</span>
+<span class="fc" id="L213">        this.sessionHandlers = new HashMap&lt;&gt;();</span>
+<span class="fc" id="L214">        this.offsetsForLeaderEpochClient = new OffsetsForLeaderEpochClient(client, logContext);</span>
+<span class="fc" id="L215">        this.nodesWithPendingFetchRequests = new HashSet&lt;&gt;();</span>
+<span class="fc" id="L216">    }</span>
+
+    /**
+     * Represents data about an offset returned by a broker.
+     */
+    static class ListOffsetData {
+        final long offset;
+        final Long timestamp; //  null if the broker does not support returning timestamps
+        final Optional&lt;Integer&gt; leaderEpoch; // empty if the leader epoch is not known
+
+<span class="fc" id="L226">        ListOffsetData(long offset, Long timestamp, Optional&lt;Integer&gt; leaderEpoch) {</span>
+<span class="fc" id="L227">            this.offset = offset;</span>
+<span class="fc" id="L228">            this.timestamp = timestamp;</span>
+<span class="fc" id="L229">            this.leaderEpoch = leaderEpoch;</span>
+<span class="fc" id="L230">        }</span>
+    }
+
+    /**
+     * Return whether we have any completed fetches pending return to the user. This method is thread-safe. Has
+     * visibility for testing.
+     * @return true if there are completed fetches, false otherwise
+     */
+    protected boolean hasCompletedFetches() {
+<span class="fc bfc" id="L239" title="All 2 branches covered.">        return !completedFetches.isEmpty();</span>
+    }
+
+    /**
+     * Return whether we have any completed fetches that are fetchable. This method is thread-safe.
+     * @return true if there are completed fetches that can be returned, false otherwise
+     */
+    public boolean hasAvailableFetches() {
+<span class="fc" id="L247">        return completedFetches.stream().anyMatch(fetch -&gt; subscriptions.isFetchable(fetch.partition));</span>
+    }
+
+    /**
+     * Set-up a fetch request for any node that we have assigned partitions for which doesn't already have
+     * an in-flight fetch or pending fetch data.
+     * @return number of fetches sent
+     */
+    public synchronized int sendFetches() {
+        // Update metrics in case there was an assignment change
+<span class="fc" id="L257">        sensors.maybeUpdateAssignment(subscriptions);</span>
+
+<span class="fc" id="L259">        Map&lt;Node, FetchSessionHandler.FetchRequestData&gt; fetchRequestMap = prepareFetchRequests();</span>
+<span class="fc bfc" id="L260" title="All 2 branches covered.">        for (Map.Entry&lt;Node, FetchSessionHandler.FetchRequestData&gt; entry : fetchRequestMap.entrySet()) {</span>
+<span class="fc" id="L261">            final Node fetchTarget = entry.getKey();</span>
+<span class="fc" id="L262">            final FetchSessionHandler.FetchRequestData data = entry.getValue();</span>
+<span class="fc" id="L263">            final FetchRequest.Builder request = FetchRequest.Builder</span>
+<span class="fc" id="L264">                    .forConsumer(this.maxWaitMs, this.minBytes, data.toSend())</span>
+<span class="fc" id="L265">                    .isolationLevel(isolationLevel)</span>
+<span class="fc" id="L266">                    .setMaxBytes(this.maxBytes)</span>
+<span class="fc" id="L267">                    .metadata(data.metadata())</span>
+<span class="fc" id="L268">                    .toForget(data.toForget())</span>
+<span class="fc" id="L269">                    .rackId(clientRackId);</span>
+
+<span class="pc bpc" id="L271" title="1 of 2 branches missed.">            if (log.isDebugEnabled()) {</span>
+<span class="nc" id="L272">                log.debug(&quot;Sending {} {} to broker {}&quot;, isolationLevel, data.toString(), fetchTarget);</span>
+            }
+<span class="fc" id="L274">            RequestFuture&lt;ClientResponse&gt; future = client.send(fetchTarget, request);</span>
+            // We add the node to the set of nodes with pending fetch requests before adding the
+            // listener because the future may have been fulfilled on another thread (e.g. during a
+            // disconnection being handled by the heartbeat thread) which will mean the listener
+            // will be invoked synchronously.
+<span class="fc" id="L279">            this.nodesWithPendingFetchRequests.add(entry.getKey().id());</span>
+<span class="fc" id="L280">            future.addListener(new RequestFutureListener&lt;ClientResponse&gt;() {</span>
+                @Override
+                public void onSuccess(ClientResponse resp) {
+<span class="fc" id="L283">                    synchronized (Fetcher.this) {</span>
+                        try {
+<span class="fc" id="L285">                            FetchResponse response = (FetchResponse) resp.responseBody();</span>
+<span class="fc" id="L286">                            FetchSessionHandler handler = sessionHandler(fetchTarget.id());</span>
+<span class="pc bpc" id="L287" title="1 of 2 branches missed.">                            if (handler == null) {</span>
+<span class="nc" id="L288">                                log.error(&quot;Unable to find FetchSessionHandler for node {}. Ignoring fetch response.&quot;,</span>
+<span class="nc" id="L289">                                        fetchTarget.id());</span>
+<span class="nc" id="L290">                                return;</span>
+                            }
+<span class="pc bpc" id="L292" title="1 of 2 branches missed.">                            if (!handler.handleResponse(response)) {</span>
+<span class="nc" id="L293">                                return;</span>
+                            }
+
+<span class="fc" id="L296">                            Set&lt;TopicPartition&gt; partitions = new HashSet&lt;&gt;(response.responseData().keySet());</span>
+<span class="fc" id="L297">                            FetchResponseMetricAggregator metricAggregator = new FetchResponseMetricAggregator(sensors, partitions);</span>
+
+<span class="fc bfc" id="L299" title="All 2 branches covered.">                            for (Map.Entry&lt;TopicPartition, FetchResponseData.PartitionData&gt; entry : response.responseData().entrySet()) {</span>
+<span class="fc" id="L300">                                TopicPartition partition = entry.getKey();</span>
+<span class="fc" id="L301">                                FetchRequest.PartitionData requestData = data.sessionPartitions().get(partition);</span>
+<span class="pc bpc" id="L302" title="1 of 2 branches missed.">                                if (requestData == null) {</span>
+                                    String message;
+<span class="nc bnc" id="L304" title="All 2 branches missed.">                                    if (data.metadata().isFull()) {</span>
+<span class="nc" id="L305">                                        message = MessageFormatter.arrayFormat(</span>
+                                                &quot;Response for missing full request partition: partition={}; metadata={}&quot;,
+<span class="nc" id="L307">                                                new Object[]{partition, data.metadata()}).getMessage();</span>
+                                    } else {
+<span class="nc" id="L309">                                        message = MessageFormatter.arrayFormat(</span>
+                                                &quot;Response for missing session request partition: partition={}; metadata={}; toSend={}; toForget={}&quot;,
+<span class="nc" id="L311">                                                new Object[]{partition, data.metadata(), data.toSend(), data.toForget()}).getMessage();</span>
+                                    }
+
+                                    // Received fetch response for missing session partition
+<span class="nc" id="L315">                                    throw new IllegalStateException(message);</span>
+                                } else {
+<span class="fc" id="L317">                                    long fetchOffset = requestData.fetchOffset;</span>
+<span class="fc" id="L318">                                    FetchResponseData.PartitionData partitionData = entry.getValue();</span>
+
+<span class="fc" id="L320">                                    log.debug(&quot;Fetch {} at offset {} for partition {} returned fetch data {}&quot;,</span>
+<span class="fc" id="L321">                                            isolationLevel, fetchOffset, partition, partitionData);</span>
+
+<span class="fc" id="L323">                                    Iterator&lt;? extends RecordBatch&gt; batches = FetchResponse.recordsOrFail(partitionData).batches().iterator();</span>
+<span class="fc" id="L324">                                    short responseVersion = resp.requestHeader().apiVersion();</span>
+
+<span class="fc" id="L326">                                    completedFetches.add(new CompletedFetch(partition, partitionData,</span>
+<span class="fc" id="L327">                                            metricAggregator, batches, fetchOffset, responseVersion));</span>
+                                }
+<span class="fc" id="L329">                            }</span>
+
+<span class="fc" id="L331">                            sensors.fetchLatency.record(resp.requestLatencyMs());</span>
+                        } finally {
+<span class="pc" id="L333">                            nodesWithPendingFetchRequests.remove(fetchTarget.id());</span>
+                        }
+<span class="fc" id="L335">                    }</span>
+<span class="fc" id="L336">                }</span>
+
+                @Override
+                public void onFailure(RuntimeException e) {
+<span class="fc" id="L340">                    synchronized (Fetcher.this) {</span>
+                        try {
+<span class="fc" id="L342">                            FetchSessionHandler handler = sessionHandler(fetchTarget.id());</span>
+<span class="pc bpc" id="L343" title="1 of 2 branches missed.">                            if (handler != null) {</span>
+<span class="fc" id="L344">                                handler.handleError(e);</span>
+                            }
+                        } finally {
+<span class="fc" id="L347">                            nodesWithPendingFetchRequests.remove(fetchTarget.id());</span>
+                        }
+<span class="fc" id="L349">                    }</span>
+<span class="fc" id="L350">                }</span>
+            });
+
+<span class="fc" id="L353">        }</span>
+<span class="fc" id="L354">        return fetchRequestMap.size();</span>
+    }
+
+    /**
+     * Get topic metadata for all topics in the cluster
+     * @param timer Timer bounding how long this method can block
+     * @return The map of topics with their partition information
+     */
+    public Map&lt;String, List&lt;PartitionInfo&gt;&gt; getAllTopicMetadata(Timer timer) {
+<span class="fc" id="L363">        return getTopicMetadata(MetadataRequest.Builder.allTopics(), timer);</span>
+    }
+
+    /**
+     * Get metadata for all topics present in Kafka cluster
+     *
+     * @param request The MetadataRequest to send
+     * @param timer Timer bounding how long this method can block
+     * @return The map of topics with their partition information
+     */
+    public Map&lt;String, List&lt;PartitionInfo&gt;&gt; getTopicMetadata(MetadataRequest.Builder request, Timer timer) {
+        // Save the round trip if no topics are requested.
+<span class="pc bpc" id="L375" title="1 of 4 branches missed.">        if (!request.isAllTopics() &amp;&amp; request.emptyTopicList())</span>
+<span class="nc" id="L376">            return Collections.emptyMap();</span>
+
+        do {
+<span class="fc" id="L379">            RequestFuture&lt;ClientResponse&gt; future = sendMetadataRequest(request);</span>
+<span class="fc" id="L380">            client.poll(future, timer);</span>
+
+<span class="pc bpc" id="L382" title="1 of 4 branches missed.">            if (future.failed() &amp;&amp; !future.isRetriable())</span>
+<span class="nc" id="L383">                throw future.exception();</span>
+
+<span class="fc bfc" id="L385" title="All 2 branches covered.">            if (future.succeeded()) {</span>
+<span class="fc" id="L386">                MetadataResponse response = (MetadataResponse) future.value().responseBody();</span>
+<span class="fc" id="L387">                Cluster cluster = response.buildCluster();</span>
+
+<span class="fc" id="L389">                Set&lt;String&gt; unauthorizedTopics = cluster.unauthorizedTopics();</span>
+<span class="fc bfc" id="L390" title="All 2 branches covered.">                if (!unauthorizedTopics.isEmpty())</span>
+<span class="fc" id="L391">                    throw new TopicAuthorizationException(unauthorizedTopics);</span>
+
+<span class="fc" id="L393">                boolean shouldRetry = false;</span>
+<span class="fc" id="L394">                Map&lt;String, Errors&gt; errors = response.errors();</span>
+<span class="fc bfc" id="L395" title="All 2 branches covered.">                if (!errors.isEmpty()) {</span>
+                    // if there were errors, we need to check whether they were fatal or whether
+                    // we should just retry
+
+<span class="fc" id="L399">                    log.debug(&quot;Topic metadata fetch included errors: {}&quot;, errors);</span>
+
+<span class="fc bfc" id="L401" title="All 2 branches covered.">                    for (Map.Entry&lt;String, Errors&gt; errorEntry : errors.entrySet()) {</span>
+<span class="fc" id="L402">                        String topic = errorEntry.getKey();</span>
+<span class="fc" id="L403">                        Errors error = errorEntry.getValue();</span>
+
+<span class="fc bfc" id="L405" title="All 2 branches covered.">                        if (error == Errors.INVALID_TOPIC_EXCEPTION)</span>
+<span class="fc" id="L406">                            throw new InvalidTopicException(&quot;Topic '&quot; + topic + &quot;' is invalid&quot;);</span>
+<span class="fc bfc" id="L407" title="All 2 branches covered.">                        else if (error == Errors.UNKNOWN_TOPIC_OR_PARTITION)</span>
+                            // if a requested topic is unknown, we just continue and let it be absent
+                            // in the returned map
+<span class="fc" id="L410">                            continue;</span>
+<span class="pc bpc" id="L411" title="1 of 2 branches missed.">                        else if (error.exception() instanceof RetriableException)</span>
+<span class="fc" id="L412">                            shouldRetry = true;</span>
+                        else
+<span class="nc" id="L414">                            throw new KafkaException(&quot;Unexpected error fetching metadata for topic &quot; + topic,</span>
+<span class="nc" id="L415">                                    error.exception());</span>
+<span class="fc" id="L416">                    }</span>
+                }
+
+<span class="fc bfc" id="L419" title="All 2 branches covered.">                if (!shouldRetry) {</span>
+<span class="fc" id="L420">                    HashMap&lt;String, List&lt;PartitionInfo&gt;&gt; topicsPartitionInfos = new HashMap&lt;&gt;();</span>
+<span class="fc bfc" id="L421" title="All 2 branches covered.">                    for (String topic : cluster.topics())</span>
+<span class="fc" id="L422">                        topicsPartitionInfos.put(topic, cluster.partitionsForTopic(topic));</span>
+<span class="fc" id="L423">                    return topicsPartitionInfos;</span>
+                }
+            }
+
+<span class="fc" id="L427">            timer.sleep(retryBackoffMs);</span>
+<span class="fc bfc" id="L428" title="All 2 branches covered.">        } while (timer.notExpired());</span>
+
+<span class="fc" id="L430">        throw new TimeoutException(&quot;Timeout expired while fetching topic metadata&quot;);</span>
+    }
+
+    /**
+     * Send Metadata Request to least loaded node in Kafka cluster asynchronously
+     * @return A future that indicates result of sent metadata request
+     */
+    private RequestFuture&lt;ClientResponse&gt; sendMetadataRequest(MetadataRequest.Builder request) {
+<span class="fc" id="L438">        final Node node = client.leastLoadedNode();</span>
+<span class="pc bpc" id="L439" title="1 of 2 branches missed.">        if (node == null)</span>
+<span class="nc" id="L440">            return RequestFuture.noBrokersAvailable();</span>
+        else
+<span class="fc" id="L442">            return client.send(node, request);</span>
+    }
+
+    private Long offsetResetStrategyTimestamp(final TopicPartition partition) {
+<span class="fc" id="L446">        OffsetResetStrategy strategy = subscriptions.resetStrategy(partition);</span>
+<span class="fc bfc" id="L447" title="All 2 branches covered.">        if (strategy == OffsetResetStrategy.EARLIEST)</span>
+<span class="fc" id="L448">            return ListOffsetsRequest.EARLIEST_TIMESTAMP;</span>
+<span class="pc bpc" id="L449" title="1 of 2 branches missed.">        else if (strategy == OffsetResetStrategy.LATEST)</span>
+<span class="fc" id="L450">            return ListOffsetsRequest.LATEST_TIMESTAMP;</span>
+        else
+<span class="nc" id="L452">            return null;</span>
+    }
+
+    private OffsetResetStrategy timestampToOffsetResetStrategy(long timestamp) {
+<span class="fc bfc" id="L456" title="All 2 branches covered.">        if (timestamp == ListOffsetsRequest.EARLIEST_TIMESTAMP)</span>
+<span class="fc" id="L457">            return OffsetResetStrategy.EARLIEST;</span>
+<span class="pc bpc" id="L458" title="1 of 2 branches missed.">        else if (timestamp == ListOffsetsRequest.LATEST_TIMESTAMP)</span>
+<span class="fc" id="L459">            return OffsetResetStrategy.LATEST;</span>
+        else
+<span class="nc" id="L461">            return null;</span>
+    }
+
+    /**
+     * Reset offsets for all assigned partitions that require it.
+     *
+     * @throws org.apache.kafka.clients.consumer.NoOffsetForPartitionException If no offset reset strategy is defined
+     *   and one or more partitions aren't awaiting a seekToBeginning() or seekToEnd().
+     */
+    public void resetOffsetsIfNeeded() {
+        // Raise exception from previous offset fetch if there is one
+<span class="fc" id="L472">        RuntimeException exception = cachedListOffsetsException.getAndSet(null);</span>
+<span class="fc bfc" id="L473" title="All 2 branches covered.">        if (exception != null)</span>
+<span class="fc" id="L474">            throw exception;</span>
+
+<span class="fc" id="L476">        Set&lt;TopicPartition&gt; partitions = subscriptions.partitionsNeedingReset(time.milliseconds());</span>
+<span class="fc bfc" id="L477" title="All 2 branches covered.">        if (partitions.isEmpty())</span>
+<span class="fc" id="L478">            return;</span>
+
+<span class="fc" id="L480">        final Map&lt;TopicPartition, Long&gt; offsetResetTimestamps = new HashMap&lt;&gt;();</span>
+<span class="fc bfc" id="L481" title="All 2 branches covered.">        for (final TopicPartition partition : partitions) {</span>
+<span class="fc" id="L482">            Long timestamp = offsetResetStrategyTimestamp(partition);</span>
+<span class="pc bpc" id="L483" title="1 of 2 branches missed.">            if (timestamp != null)</span>
+<span class="fc" id="L484">                offsetResetTimestamps.put(partition, timestamp);</span>
+<span class="fc" id="L485">        }</span>
+
+<span class="fc" id="L487">        resetOffsetsAsync(offsetResetTimestamps);</span>
+<span class="fc" id="L488">    }</span>
+
+    /**
+     * Validate offsets for all assigned partitions for which a leader change has been detected.
+     */
+    public void validateOffsetsIfNeeded() {
+<span class="fc" id="L494">        RuntimeException exception = cachedOffsetForLeaderException.getAndSet(null);</span>
+<span class="fc bfc" id="L495" title="All 2 branches covered.">        if (exception != null)</span>
+<span class="fc" id="L496">            throw exception;</span>
+
+        // Validate each partition against the current leader and epoch
+        // If we see a new metadata version, check all partitions
+<span class="fc" id="L500">        validatePositionsOnMetadataChange();</span>
+
+        // Collect positions needing validation, with backoff
+<span class="fc" id="L503">        Map&lt;TopicPartition, FetchPosition&gt; partitionsToValidate = subscriptions</span>
+<span class="fc" id="L504">                .partitionsNeedingValidation(time.milliseconds())</span>
+<span class="fc" id="L505">                .stream()</span>
+<span class="pc bpc" id="L506" title="1 of 2 branches missed.">                .filter(tp -&gt; subscriptions.position(tp) != null)</span>
+<span class="fc" id="L507">                .collect(Collectors.toMap(Function.identity(), subscriptions::position));</span>
+
+<span class="fc" id="L509">        validateOffsetsAsync(partitionsToValidate);</span>
+<span class="fc" id="L510">    }</span>
+
+    public Map&lt;TopicPartition, OffsetAndTimestamp&gt; offsetsForTimes(Map&lt;TopicPartition, Long&gt; timestampsToSearch,
+                                                                   Timer timer) {
+<span class="fc" id="L514">        metadata.addTransientTopics(topicsForPartitions(timestampsToSearch.keySet()));</span>
+
+        try {
+<span class="fc" id="L517">            Map&lt;TopicPartition, ListOffsetData&gt; fetchedOffsets = fetchOffsetsByTimes(timestampsToSearch,</span>
+<span class="fc" id="L518">                    timer, true).fetchedOffsets;</span>
+
+<span class="fc" id="L520">            HashMap&lt;TopicPartition, OffsetAndTimestamp&gt; offsetsByTimes = new HashMap&lt;&gt;(timestampsToSearch.size());</span>
+<span class="fc bfc" id="L521" title="All 2 branches covered.">            for (Map.Entry&lt;TopicPartition, Long&gt; entry : timestampsToSearch.entrySet())</span>
+<span class="fc" id="L522">                offsetsByTimes.put(entry.getKey(), null);</span>
+
+<span class="fc bfc" id="L524" title="All 2 branches covered.">            for (Map.Entry&lt;TopicPartition, ListOffsetData&gt; entry : fetchedOffsets.entrySet()) {</span>
+                // 'entry.getValue().timestamp' will not be null since we are guaranteed
+                // to work with a v1 (or later) ListOffset request
+<span class="fc" id="L527">                ListOffsetData offsetData = entry.getValue();</span>
+<span class="fc" id="L528">                offsetsByTimes.put(entry.getKey(), new OffsetAndTimestamp(offsetData.offset, offsetData.timestamp,</span>
+                        offsetData.leaderEpoch));
+<span class="fc" id="L530">            }</span>
+
+<span class="fc" id="L532">            return offsetsByTimes;</span>
+        } finally {
+<span class="fc" id="L534">            metadata.clearTransientTopics();</span>
+        }
+    }
+
+    private ListOffsetResult fetchOffsetsByTimes(Map&lt;TopicPartition, Long&gt; timestampsToSearch,
+                                                 Timer timer,
+                                                 boolean requireTimestamps) {
+<span class="fc" id="L541">        ListOffsetResult result = new ListOffsetResult();</span>
+<span class="fc bfc" id="L542" title="All 2 branches covered.">        if (timestampsToSearch.isEmpty())</span>
+<span class="fc" id="L543">            return result;</span>
+
+<span class="fc" id="L545">        Map&lt;TopicPartition, Long&gt; remainingToSearch = new HashMap&lt;&gt;(timestampsToSearch);</span>
+        do {
+<span class="fc" id="L547">            RequestFuture&lt;ListOffsetResult&gt; future = sendListOffsetsRequests(remainingToSearch, requireTimestamps);</span>
+
+<span class="fc" id="L549">            future.addListener(new RequestFutureListener&lt;ListOffsetResult&gt;() {</span>
+                @Override
+                public void onSuccess(ListOffsetResult value) {
+<span class="fc" id="L552">                    synchronized (future) {</span>
+<span class="fc" id="L553">                        result.fetchedOffsets.putAll(value.fetchedOffsets);</span>
+<span class="fc" id="L554">                        remainingToSearch.keySet().retainAll(value.partitionsToRetry);</span>
+
+<span class="fc bfc" id="L556" title="All 2 branches covered.">                        for (final Map.Entry&lt;TopicPartition, ListOffsetData&gt; entry: value.fetchedOffsets.entrySet()) {</span>
+<span class="fc" id="L557">                            final TopicPartition partition = entry.getKey();</span>
+
+                            // if the interested partitions are part of the subscriptions, use the returned offset to update
+                            // the subscription state as well:
+                            //   * with read-committed, the returned offset would be LSO;
+                            //   * with read-uncommitted, the returned offset would be HW;
+<span class="fc bfc" id="L563" title="All 2 branches covered.">                            if (subscriptions.isAssigned(partition)) {</span>
+<span class="fc" id="L564">                                final long offset = entry.getValue().offset;</span>
+<span class="pc bpc" id="L565" title="1 of 2 branches missed.">                                if (isolationLevel == IsolationLevel.READ_COMMITTED) {</span>
+<span class="nc" id="L566">                                    log.trace(&quot;Updating last stable offset for partition {} to {}&quot;, partition, offset);</span>
+<span class="nc" id="L567">                                    subscriptions.updateLastStableOffset(partition, offset);</span>
+                                } else {
+<span class="fc" id="L569">                                    log.trace(&quot;Updating high watermark for partition {} to {}&quot;, partition, offset);</span>
+<span class="fc" id="L570">                                    subscriptions.updateHighWatermark(partition, offset);</span>
+                                }
+                            }
+<span class="fc" id="L573">                        }</span>
+<span class="fc" id="L574">                    }</span>
+<span class="fc" id="L575">                }</span>
+
+                @Override
+                public void onFailure(RuntimeException e) {
+<span class="pc bpc" id="L579" title="1 of 2 branches missed.">                    if (!(e instanceof RetriableException)) {</span>
+<span class="nc" id="L580">                        throw future.exception();</span>
+                    }
+<span class="fc" id="L582">                }</span>
+            });
+
+            // if timeout is set to zero, do not try to poll the network client at all
+            // and return empty immediately; otherwise try to get the results synchronously
+            // and throw timeout exception if cannot complete in time
+<span class="fc bfc" id="L588" title="All 2 branches covered.">            if (timer.timeoutMs() == 0L)</span>
+<span class="fc" id="L589">                return result;</span>
+
+<span class="fc" id="L591">            client.poll(future, timer);</span>
+
+<span class="pc bpc" id="L593" title="1 of 2 branches missed.">            if (!future.isDone()) {</span>
+<span class="nc" id="L594">                break;</span>
+<span class="fc bfc" id="L595" title="All 2 branches covered.">            } else if (remainingToSearch.isEmpty()) {</span>
+<span class="fc" id="L596">                return result;</span>
+            } else {
+<span class="fc" id="L598">                client.awaitMetadataUpdate(timer);</span>
+            }
+<span class="fc bfc" id="L600" title="All 2 branches covered.">        } while (timer.notExpired());</span>
+
+<span class="fc" id="L602">        throw new TimeoutException(&quot;Failed to get offsets by times in &quot; + timer.elapsedMs() + &quot;ms&quot;);</span>
+    }
+
+    public Map&lt;TopicPartition, Long&gt; beginningOffsets(Collection&lt;TopicPartition&gt; partitions, Timer timer) {
+<span class="fc" id="L606">        return beginningOrEndOffset(partitions, ListOffsetsRequest.EARLIEST_TIMESTAMP, timer);</span>
+    }
+
+    public Map&lt;TopicPartition, Long&gt; endOffsets(Collection&lt;TopicPartition&gt; partitions, Timer timer) {
+<span class="fc" id="L610">        return beginningOrEndOffset(partitions, ListOffsetsRequest.LATEST_TIMESTAMP, timer);</span>
+    }
+
+    private Map&lt;TopicPartition, Long&gt; beginningOrEndOffset(Collection&lt;TopicPartition&gt; partitions,
+                                                           long timestamp,
+                                                           Timer timer) {
+<span class="fc" id="L616">        metadata.addTransientTopics(topicsForPartitions(partitions));</span>
+        try {
+<span class="fc" id="L618">            Map&lt;TopicPartition, Long&gt; timestampsToSearch = partitions.stream()</span>
+<span class="fc" id="L619">                    .distinct()</span>
+<span class="fc" id="L620">                    .collect(Collectors.toMap(Function.identity(), tp -&gt; timestamp));</span>
+
+<span class="fc" id="L622">            ListOffsetResult result = fetchOffsetsByTimes(timestampsToSearch, timer, false);</span>
+
+<span class="fc" id="L624">            return result.fetchedOffsets.entrySet().stream()</span>
+<span class="fc" id="L625">                    .collect(Collectors.toMap(Map.Entry::getKey, entry -&gt; entry.getValue().offset));</span>
+        } finally {
+<span class="fc" id="L627">            metadata.clearTransientTopics();</span>
+        }
+    }
+
+    /**
+     * Return the fetched records, empty the record buffer and update the consumed position.
+     *
+     * NOTE: returning empty records guarantees the consumed position are NOT updated.
+     *
+     * @return The fetched records per partition
+     * @throws OffsetOutOfRangeException If there is OffsetOutOfRange error in fetchResponse and
+     *         the defaultResetPolicy is NONE
+     * @throws TopicAuthorizationException If there is TopicAuthorization error in fetchResponse.
+     */
+    public Map&lt;TopicPartition, List&lt;ConsumerRecord&lt;K, V&gt;&gt;&gt; fetchedRecords() {
+<span class="fc" id="L642">        Map&lt;TopicPartition, List&lt;ConsumerRecord&lt;K, V&gt;&gt;&gt; fetched = new HashMap&lt;&gt;();</span>
+<span class="fc" id="L643">        Queue&lt;CompletedFetch&gt; pausedCompletedFetches = new ArrayDeque&lt;&gt;();</span>
+<span class="fc" id="L644">        int recordsRemaining = maxPollRecords;</span>
+
+        try {
+<span class="fc bfc" id="L647" title="All 2 branches covered.">            while (recordsRemaining &gt; 0) {</span>
+<span class="fc bfc" id="L648" title="All 4 branches covered.">                if (nextInLineFetch == null || nextInLineFetch.isConsumed) {</span>
+<span class="fc" id="L649">                    CompletedFetch records = completedFetches.peek();</span>
+<span class="fc bfc" id="L650" title="All 2 branches covered.">                    if (records == null) break;</span>
+
+<span class="fc bfc" id="L652" title="All 2 branches covered.">                    if (records.notInitialized()) {</span>
+                        try {
+<span class="fc" id="L654">                            nextInLineFetch = initializeCompletedFetch(records);</span>
+<span class="fc" id="L655">                        } catch (Exception e) {</span>
+                            // Remove a completedFetch upon a parse with exception if (1) it contains no records, and
+                            // (2) there are no fetched records with actual content preceding this exception.
+                            // The first condition ensures that the completedFetches is not stuck with the same completedFetch
+                            // in cases such as the TopicAuthorizationException, and the second condition ensures that no
+                            // potential data loss due to an exception in a following record.
+<span class="fc" id="L661">                            FetchResponseData.PartitionData partition = records.partitionData;</span>
+<span class="fc bfc" id="L662" title="All 4 branches covered.">                            if (fetched.isEmpty() &amp;&amp; FetchResponse.recordsOrFail(partition).sizeInBytes() == 0) {</span>
+<span class="fc" id="L663">                                completedFetches.poll();</span>
+                            }
+<span class="fc" id="L665">                            throw e;</span>
+<span class="fc" id="L666">                        }</span>
+                    } else {
+<span class="fc" id="L668">                        nextInLineFetch = records;</span>
+                    }
+<span class="fc" id="L670">                    completedFetches.poll();</span>
+<span class="fc bfc" id="L671" title="All 2 branches covered.">                } else if (subscriptions.isPaused(nextInLineFetch.partition)) {</span>
+                    // when the partition is paused we add the records back to the completedFetches queue instead of draining
+                    // them so that they can be returned on a subsequent poll if the partition is resumed at that time
+<span class="fc" id="L674">                    log.debug(&quot;Skipping fetching records for assigned partition {} because it is paused&quot;, nextInLineFetch.partition);</span>
+<span class="fc" id="L675">                    pausedCompletedFetches.add(nextInLineFetch);</span>
+<span class="fc" id="L676">                    nextInLineFetch = null;</span>
+                } else {
+<span class="fc" id="L678">                    List&lt;ConsumerRecord&lt;K, V&gt;&gt; records = fetchRecords(nextInLineFetch, recordsRemaining);</span>
+
+<span class="fc bfc" id="L680" title="All 2 branches covered.">                    if (!records.isEmpty()) {</span>
+<span class="fc" id="L681">                        TopicPartition partition = nextInLineFetch.partition;</span>
+<span class="fc" id="L682">                        List&lt;ConsumerRecord&lt;K, V&gt;&gt; currentRecords = fetched.get(partition);</span>
+<span class="pc bpc" id="L683" title="1 of 2 branches missed.">                        if (currentRecords == null) {</span>
+<span class="fc" id="L684">                            fetched.put(partition, records);</span>
+                        } else {
+                            // this case shouldn't usually happen because we only send one fetch at a time per partition,
+                            // but it might conceivably happen in some rare cases (such as partition leader changes).
+                            // we have to copy to a new list because the old one may be immutable
+<span class="nc" id="L689">                            List&lt;ConsumerRecord&lt;K, V&gt;&gt; newRecords = new ArrayList&lt;&gt;(records.size() + currentRecords.size());</span>
+<span class="nc" id="L690">                            newRecords.addAll(currentRecords);</span>
+<span class="nc" id="L691">                            newRecords.addAll(records);</span>
+<span class="nc" id="L692">                            fetched.put(partition, newRecords);</span>
+                        }
+<span class="fc" id="L694">                        recordsRemaining -= records.size();</span>
+                    }
+<span class="fc" id="L696">                }</span>
+            }
+<span class="fc" id="L698">        } catch (KafkaException e) {</span>
+<span class="fc bfc" id="L699" title="All 2 branches covered.">            if (fetched.isEmpty())</span>
+<span class="fc" id="L700">                throw e;</span>
+        } finally {
+            // add any polled completed fetches for paused partitions back to the completed fetches queue to be
+            // re-evaluated in the next poll
+<span class="fc" id="L704">            completedFetches.addAll(pausedCompletedFetches);</span>
+        }
+
+<span class="fc" id="L707">        return fetched;</span>
+    }
+
+    private List&lt;ConsumerRecord&lt;K, V&gt;&gt; fetchRecords(CompletedFetch completedFetch, int maxRecords) {
+<span class="fc bfc" id="L711" title="All 2 branches covered.">        if (!subscriptions.isAssigned(completedFetch.partition)) {</span>
+            // this can happen when a rebalance happened before fetched records are returned to the consumer's poll call
+<span class="fc" id="L713">            log.debug(&quot;Not returning fetched records for partition {} since it is no longer assigned&quot;,</span>
+<span class="fc" id="L714">                    completedFetch.partition);</span>
+<span class="pc bpc" id="L715" title="1 of 2 branches missed.">        } else if (!subscriptions.isFetchable(completedFetch.partition)) {</span>
+            // this can happen when a partition is paused before fetched records are returned to the consumer's
+            // poll call or if the offset is being reset
+<span class="nc" id="L718">            log.debug(&quot;Not returning fetched records for assigned partition {} since it is no longer fetchable&quot;,</span>
+<span class="nc" id="L719">                    completedFetch.partition);</span>
+        } else {
+<span class="fc" id="L721">            FetchPosition position = subscriptions.position(completedFetch.partition);</span>
+<span class="pc bpc" id="L722" title="1 of 2 branches missed.">            if (position == null) {</span>
+<span class="nc" id="L723">                throw new IllegalStateException(&quot;Missing position for fetchable partition &quot; + completedFetch.partition);</span>
+            }
+
+<span class="fc bfc" id="L726" title="All 2 branches covered.">            if (completedFetch.nextFetchOffset == position.offset) {</span>
+<span class="fc" id="L727">                List&lt;ConsumerRecord&lt;K, V&gt;&gt; partRecords = completedFetch.fetchRecords(maxRecords);</span>
+
+<span class="fc" id="L729">                log.trace(&quot;Returning {} fetched records at offset {} for assigned partition {}&quot;,</span>
+<span class="fc" id="L730">                        partRecords.size(), position, completedFetch.partition);</span>
+
+<span class="fc bfc" id="L732" title="All 2 branches covered.">                if (completedFetch.nextFetchOffset &gt; position.offset) {</span>
+<span class="fc" id="L733">                    FetchPosition nextPosition = new FetchPosition(</span>
+<span class="fc" id="L734">                            completedFetch.nextFetchOffset,</span>
+<span class="fc" id="L735">                            completedFetch.lastEpoch,</span>
+                            position.currentLeader);
+<span class="fc" id="L737">                    log.trace(&quot;Update fetching position to {} for partition {}&quot;, nextPosition, completedFetch.partition);</span>
+<span class="fc" id="L738">                    subscriptions.position(completedFetch.partition, nextPosition);</span>
+                }
+
+<span class="fc" id="L741">                Long partitionLag = subscriptions.partitionLag(completedFetch.partition, isolationLevel);</span>
+<span class="fc bfc" id="L742" title="All 2 branches covered.">                if (partitionLag != null)</span>
+<span class="fc" id="L743">                    this.sensors.recordPartitionLag(completedFetch.partition, partitionLag);</span>
+
+<span class="fc" id="L745">                Long lead = subscriptions.partitionLead(completedFetch.partition);</span>
+<span class="fc bfc" id="L746" title="All 2 branches covered.">                if (lead != null) {</span>
+<span class="fc" id="L747">                    this.sensors.recordPartitionLead(completedFetch.partition, lead);</span>
+                }
+
+<span class="fc" id="L750">                return partRecords;</span>
+            } else {
+                // these records aren't next in line based on the last consumed position, ignore them
+                // they must be from an obsolete request
+<span class="fc" id="L754">                log.debug(&quot;Ignoring fetched records for {} at offset {} since the current position is {}&quot;,</span>
+<span class="fc" id="L755">                        completedFetch.partition, completedFetch.nextFetchOffset, position);</span>
+            }
+        }
+
+<span class="fc" id="L759">        log.trace(&quot;Draining fetched records for partition {}&quot;, completedFetch.partition);</span>
+<span class="fc" id="L760">        completedFetch.drain();</span>
+
+<span class="fc" id="L762">        return emptyList();</span>
+    }
+
+    // Visible for testing
+    void resetOffsetIfNeeded(TopicPartition partition, OffsetResetStrategy requestedResetStrategy, ListOffsetData offsetData) {
+<span class="fc" id="L767">        FetchPosition position = new FetchPosition(</span>
+            offsetData.offset,
+<span class="fc" id="L769">            Optional.empty(), // This will ensure we skip validation</span>
+<span class="fc" id="L770">            metadata.currentLeader(partition));</span>
+<span class="fc" id="L771">        offsetData.leaderEpoch.ifPresent(epoch -&gt; metadata.updateLastSeenEpochIfNewer(partition, epoch));</span>
+<span class="fc" id="L772">        subscriptions.maybeSeekUnvalidated(partition, position, requestedResetStrategy);</span>
+<span class="fc" id="L773">    }</span>
+
+    private void resetOffsetsAsync(Map&lt;TopicPartition, Long&gt; partitionResetTimestamps) {
+<span class="fc" id="L776">        Map&lt;Node, Map&lt;TopicPartition, ListOffsetsPartition&gt;&gt; timestampsToSearchByNode =</span>
+<span class="fc" id="L777">                groupListOffsetRequests(partitionResetTimestamps, new HashSet&lt;&gt;());</span>
+<span class="fc bfc" id="L778" title="All 2 branches covered.">        for (Map.Entry&lt;Node, Map&lt;TopicPartition, ListOffsetsPartition&gt;&gt; entry : timestampsToSearchByNode.entrySet()) {</span>
+<span class="fc" id="L779">            Node node = entry.getKey();</span>
+<span class="fc" id="L780">            final Map&lt;TopicPartition, ListOffsetsPartition&gt; resetTimestamps = entry.getValue();</span>
+<span class="fc" id="L781">            subscriptions.setNextAllowedRetry(resetTimestamps.keySet(), time.milliseconds() + requestTimeoutMs);</span>
+
+<span class="fc" id="L783">            RequestFuture&lt;ListOffsetResult&gt; future = sendListOffsetRequest(node, resetTimestamps, false);</span>
+<span class="fc" id="L784">            future.addListener(new RequestFutureListener&lt;ListOffsetResult&gt;() {</span>
+                @Override
+                public void onSuccess(ListOffsetResult result) {
+<span class="fc bfc" id="L787" title="All 2 branches covered.">                    if (!result.partitionsToRetry.isEmpty()) {</span>
+<span class="fc" id="L788">                        subscriptions.requestFailed(result.partitionsToRetry, time.milliseconds() + retryBackoffMs);</span>
+<span class="fc" id="L789">                        metadata.requestUpdate();</span>
+                    }
+
+<span class="fc bfc" id="L792" title="All 2 branches covered.">                    for (Map.Entry&lt;TopicPartition, ListOffsetData&gt; fetchedOffset : result.fetchedOffsets.entrySet()) {</span>
+<span class="fc" id="L793">                        TopicPartition partition = fetchedOffset.getKey();</span>
+<span class="fc" id="L794">                        ListOffsetData offsetData = fetchedOffset.getValue();</span>
+<span class="fc" id="L795">                        ListOffsetsPartition requestedReset = resetTimestamps.get(partition);</span>
+<span class="fc" id="L796">                        resetOffsetIfNeeded(partition, timestampToOffsetResetStrategy(requestedReset.timestamp()), offsetData);</span>
+<span class="fc" id="L797">                    }</span>
+<span class="fc" id="L798">                }</span>
+
+                @Override
+                public void onFailure(RuntimeException e) {
+<span class="fc" id="L802">                    subscriptions.requestFailed(resetTimestamps.keySet(), time.milliseconds() + retryBackoffMs);</span>
+<span class="fc" id="L803">                    metadata.requestUpdate();</span>
+
+<span class="pc bpc" id="L805" title="1 of 4 branches missed.">                    if (!(e instanceof RetriableException) &amp;&amp; !cachedListOffsetsException.compareAndSet(null, e))</span>
+<span class="nc" id="L806">                        log.error(&quot;Discarding error in ListOffsetResponse because another error is pending&quot;, e);</span>
+<span class="fc" id="L807">                }</span>
+            });
+<span class="fc" id="L809">        }</span>
+<span class="fc" id="L810">    }</span>
+
+    static boolean hasUsableOffsetForLeaderEpochVersion(NodeApiVersions nodeApiVersions) {
+<span class="fc" id="L813">        ApiVersion apiVersion = nodeApiVersions.apiVersion(ApiKeys.OFFSET_FOR_LEADER_EPOCH);</span>
+<span class="pc bpc" id="L814" title="1 of 2 branches missed.">        if (apiVersion == null)</span>
+<span class="nc" id="L815">            return false;</span>
+
+<span class="fc" id="L817">        return OffsetsForLeaderEpochRequest.supportsTopicPermission(apiVersion.maxVersion());</span>
+    }
+
+    /**
+     * For each partition which needs validation, make an asynchronous request to get the end-offsets for the partition
+     * with the epoch less than or equal to the epoch the partition last saw.
+     *
+     * Requests are grouped by Node for efficiency.
+     */
+    private void validateOffsetsAsync(Map&lt;TopicPartition, FetchPosition&gt; partitionsToValidate) {
+<span class="fc" id="L827">        final Map&lt;Node, Map&lt;TopicPartition, FetchPosition&gt;&gt; regrouped =</span>
+<span class="fc" id="L828">            regroupFetchPositionsByLeader(partitionsToValidate);</span>
+
+<span class="fc" id="L830">        long nextResetTimeMs = time.milliseconds() + requestTimeoutMs;</span>
+<span class="fc" id="L831">        regrouped.forEach((node, fetchPositions) -&gt; {</span>
+<span class="pc bpc" id="L832" title="1 of 2 branches missed.">            if (node.isEmpty()) {</span>
+<span class="nc" id="L833">                metadata.requestUpdate();</span>
+<span class="nc" id="L834">                return;</span>
+            }
+
+<span class="fc" id="L837">            NodeApiVersions nodeApiVersions = apiVersions.get(node.idString());</span>
+<span class="fc bfc" id="L838" title="All 2 branches covered.">            if (nodeApiVersions == null) {</span>
+<span class="fc" id="L839">                client.tryConnect(node);</span>
+<span class="fc" id="L840">                return;</span>
+            }
+
+<span class="pc bpc" id="L843" title="1 of 2 branches missed.">            if (!hasUsableOffsetForLeaderEpochVersion(nodeApiVersions)) {</span>
+<span class="nc" id="L844">                log.debug(&quot;Skipping validation of fetch offsets for partitions {} since the broker does not &quot; +</span>
+                              &quot;support the required protocol version (introduced in Kafka 2.3)&quot;,
+<span class="nc" id="L846">                    fetchPositions.keySet());</span>
+<span class="nc bnc" id="L847" title="All 2 branches missed.">                for (TopicPartition partition : fetchPositions.keySet()) {</span>
+<span class="nc" id="L848">                    subscriptions.completeValidation(partition);</span>
+<span class="nc" id="L849">                }</span>
+<span class="nc" id="L850">                return;</span>
+            }
+
+<span class="fc" id="L853">            subscriptions.setNextAllowedRetry(fetchPositions.keySet(), nextResetTimeMs);</span>
+
+<span class="fc" id="L855">            RequestFuture&lt;OffsetForEpochResult&gt; future =</span>
+<span class="fc" id="L856">                offsetsForLeaderEpochClient.sendAsyncRequest(node, fetchPositions);</span>
+
+<span class="fc" id="L858">            future.addListener(new RequestFutureListener&lt;OffsetForEpochResult&gt;() {</span>
+                @Override
+                public void onSuccess(OffsetForEpochResult offsetsResult) {
+<span class="fc" id="L861">                    List&lt;SubscriptionState.LogTruncation&gt; truncations = new ArrayList&lt;&gt;();</span>
+<span class="pc bpc" id="L862" title="1 of 2 branches missed.">                    if (!offsetsResult.partitionsToRetry().isEmpty()) {</span>
+<span class="nc" id="L863">                        subscriptions.setNextAllowedRetry(offsetsResult.partitionsToRetry(), time.milliseconds() + retryBackoffMs);</span>
+<span class="nc" id="L864">                        metadata.requestUpdate();</span>
+                    }
+
+                    // For each OffsetsForLeader response, check if the end-offset is lower than our current offset
+                    // for the partition. If so, it means we have experienced log truncation and need to reposition
+                    // that partition's offset.
+                    //
+                    // In addition, check whether the returned offset and epoch are valid. If not, then we should reset
+                    // its offset if reset policy is configured, or throw out of range exception.
+<span class="fc" id="L873">                    offsetsResult.endOffsets().forEach((topicPartition, respEndOffset) -&gt; {</span>
+<span class="fc" id="L874">                        FetchPosition requestPosition = fetchPositions.get(topicPartition);</span>
+<span class="fc" id="L875">                        Optional&lt;SubscriptionState.LogTruncation&gt; truncationOpt =</span>
+<span class="fc" id="L876">                            subscriptions.maybeCompleteValidation(topicPartition, requestPosition, respEndOffset);</span>
+<span class="fc" id="L877">                        truncationOpt.ifPresent(truncations::add);</span>
+<span class="fc" id="L878">                    });</span>
+
+<span class="fc bfc" id="L880" title="All 2 branches covered.">                    if (!truncations.isEmpty()) {</span>
+<span class="fc" id="L881">                        maybeSetOffsetForLeaderException(buildLogTruncationException(truncations));</span>
+                    }
+<span class="fc" id="L883">                }</span>
+
+                @Override
+                public void onFailure(RuntimeException e) {
+<span class="nc" id="L887">                    subscriptions.requestFailed(fetchPositions.keySet(), time.milliseconds() + retryBackoffMs);</span>
+<span class="nc" id="L888">                    metadata.requestUpdate();</span>
+
+<span class="nc bnc" id="L890" title="All 2 branches missed.">                    if (!(e instanceof RetriableException)) {</span>
+<span class="nc" id="L891">                        maybeSetOffsetForLeaderException(e);</span>
+                    }
+<span class="nc" id="L893">                }</span>
+            });
+<span class="fc" id="L895">        });</span>
+<span class="fc" id="L896">    }</span>
+
+    private LogTruncationException buildLogTruncationException(List&lt;SubscriptionState.LogTruncation&gt; truncations) {
+<span class="fc" id="L899">        Map&lt;TopicPartition, OffsetAndMetadata&gt; divergentOffsets = new HashMap&lt;&gt;();</span>
+<span class="fc" id="L900">        Map&lt;TopicPartition, Long&gt; truncatedFetchOffsets = new HashMap&lt;&gt;();</span>
+<span class="fc bfc" id="L901" title="All 2 branches covered.">        for (SubscriptionState.LogTruncation truncation : truncations) {</span>
+<span class="fc" id="L902">            truncation.divergentOffsetOpt.ifPresent(divergentOffset -&gt;</span>
+<span class="fc" id="L903">                divergentOffsets.put(truncation.topicPartition, divergentOffset));</span>
+<span class="fc" id="L904">            truncatedFetchOffsets.put(truncation.topicPartition, truncation.fetchPosition.offset);</span>
+<span class="fc" id="L905">        }</span>
+<span class="fc" id="L906">        return new LogTruncationException(&quot;Detected truncated partitions: &quot; + truncations,</span>
+            truncatedFetchOffsets, divergentOffsets);
+    }
+
+    private void maybeSetOffsetForLeaderException(RuntimeException e) {
+<span class="pc bpc" id="L911" title="1 of 2 branches missed.">        if (!cachedOffsetForLeaderException.compareAndSet(null, e)) {</span>
+<span class="nc" id="L912">            log.error(&quot;Discarding error in OffsetsForLeaderEpoch because another error is pending&quot;, e);</span>
+        }
+<span class="fc" id="L914">    }</span>
+
+    /**
+     * Search the offsets by target times for the specified partitions.
+     *
+     * @param timestampsToSearch the mapping between partitions and target time
+     * @param requireTimestamps true if we should fail with an UnsupportedVersionException if the broker does
+     *                         not support fetching precise timestamps for offsets
+     * @return A response which can be polled to obtain the corresponding timestamps and offsets.
+     */
+    private RequestFuture&lt;ListOffsetResult&gt; sendListOffsetsRequests(final Map&lt;TopicPartition, Long&gt; timestampsToSearch,
+                                                                    final boolean requireTimestamps) {
+<span class="fc" id="L926">        final Set&lt;TopicPartition&gt; partitionsToRetry = new HashSet&lt;&gt;();</span>
+<span class="fc" id="L927">        Map&lt;Node, Map&lt;TopicPartition, ListOffsetsPartition&gt;&gt; timestampsToSearchByNode =</span>
+<span class="fc" id="L928">                groupListOffsetRequests(timestampsToSearch, partitionsToRetry);</span>
+<span class="fc bfc" id="L929" title="All 2 branches covered.">        if (timestampsToSearchByNode.isEmpty())</span>
+<span class="fc" id="L930">            return RequestFuture.failure(new StaleMetadataException());</span>
+
+<span class="fc" id="L932">        final RequestFuture&lt;ListOffsetResult&gt; listOffsetRequestsFuture = new RequestFuture&lt;&gt;();</span>
+<span class="fc" id="L933">        final Map&lt;TopicPartition, ListOffsetData&gt; fetchedTimestampOffsets = new HashMap&lt;&gt;();</span>
+<span class="fc" id="L934">        final AtomicInteger remainingResponses = new AtomicInteger(timestampsToSearchByNode.size());</span>
+
+<span class="fc bfc" id="L936" title="All 2 branches covered.">        for (Map.Entry&lt;Node, Map&lt;TopicPartition, ListOffsetsPartition&gt;&gt; entry : timestampsToSearchByNode.entrySet()) {</span>
+<span class="fc" id="L937">            RequestFuture&lt;ListOffsetResult&gt; future = sendListOffsetRequest(entry.getKey(), entry.getValue(), requireTimestamps);</span>
+<span class="fc" id="L938">            future.addListener(new RequestFutureListener&lt;ListOffsetResult&gt;() {</span>
+                @Override
+                public void onSuccess(ListOffsetResult partialResult) {
+<span class="fc" id="L941">                    synchronized (listOffsetRequestsFuture) {</span>
+<span class="fc" id="L942">                        fetchedTimestampOffsets.putAll(partialResult.fetchedOffsets);</span>
+<span class="fc" id="L943">                        partitionsToRetry.addAll(partialResult.partitionsToRetry);</span>
+
+<span class="pc bpc" id="L945" title="1 of 4 branches missed.">                        if (remainingResponses.decrementAndGet() == 0 &amp;&amp; !listOffsetRequestsFuture.isDone()) {</span>
+<span class="fc" id="L946">                            ListOffsetResult result = new ListOffsetResult(fetchedTimestampOffsets, partitionsToRetry);</span>
+<span class="fc" id="L947">                            listOffsetRequestsFuture.complete(result);</span>
+                        }
+<span class="fc" id="L949">                    }</span>
+<span class="fc" id="L950">                }</span>
+
+                @Override
+                public void onFailure(RuntimeException e) {
+<span class="fc" id="L954">                    synchronized (listOffsetRequestsFuture) {</span>
+<span class="pc bpc" id="L955" title="1 of 2 branches missed.">                        if (!listOffsetRequestsFuture.isDone())</span>
+<span class="fc" id="L956">                            listOffsetRequestsFuture.raise(e);</span>
+<span class="fc" id="L957">                    }</span>
+<span class="fc" id="L958">                }</span>
+            });
+<span class="fc" id="L960">        }</span>
+<span class="fc" id="L961">        return listOffsetRequestsFuture;</span>
+    }
+
+    /**
+     * Groups timestamps to search by node for topic partitions in `timestampsToSearch` that have
+     * leaders available. Topic partitions from `timestampsToSearch` that do not have their leader
+     * available are added to `partitionsToRetry`
+     * @param timestampsToSearch The mapping from partitions ot the target timestamps
+     * @param partitionsToRetry A set of topic partitions that will be extended with partitions
+     *                          that need metadata update or re-connect to the leader.
+     */
+    private Map&lt;Node, Map&lt;TopicPartition, ListOffsetsPartition&gt;&gt; groupListOffsetRequests(
+            Map&lt;TopicPartition, Long&gt; timestampsToSearch,
+            Set&lt;TopicPartition&gt; partitionsToRetry) {
+<span class="fc" id="L975">        final Map&lt;TopicPartition, ListOffsetsPartition&gt; partitionDataMap = new HashMap&lt;&gt;();</span>
+<span class="fc bfc" id="L976" title="All 2 branches covered.">        for (Map.Entry&lt;TopicPartition, Long&gt; entry: timestampsToSearch.entrySet()) {</span>
+<span class="fc" id="L977">            TopicPartition tp  = entry.getKey();</span>
+<span class="fc" id="L978">            Long offset = entry.getValue();</span>
+<span class="fc" id="L979">            Metadata.LeaderAndEpoch leaderAndEpoch = metadata.currentLeader(tp);</span>
+
+<span class="fc bfc" id="L981" title="All 2 branches covered.">            if (!leaderAndEpoch.leader.isPresent()) {</span>
+<span class="fc" id="L982">                log.debug(&quot;Leader for partition {} is unknown for fetching offset {}&quot;, tp, offset);</span>
+<span class="fc" id="L983">                metadata.requestUpdate();</span>
+<span class="fc" id="L984">                partitionsToRetry.add(tp);</span>
+            } else {
+<span class="fc" id="L986">                Node leader = leaderAndEpoch.leader.get();</span>
+<span class="fc bfc" id="L987" title="All 2 branches covered.">                if (client.isUnavailable(leader)) {</span>
+<span class="fc" id="L988">                    client.maybeThrowAuthFailure(leader);</span>
+
+                    // The connection has failed and we need to await the backoff period before we can
+                    // try again. No need to request a metadata update since the disconnect will have
+                    // done so already.
+<span class="fc" id="L993">                    log.debug(&quot;Leader {} for partition {} is unavailable for fetching offset until reconnect backoff expires&quot;,</span>
+                            leader, tp);
+<span class="fc" id="L995">                    partitionsToRetry.add(tp);</span>
+                } else {
+<span class="fc" id="L997">                    int currentLeaderEpoch = leaderAndEpoch.epoch.orElse(ListOffsetsResponse.UNKNOWN_EPOCH);</span>
+<span class="fc" id="L998">                    partitionDataMap.put(tp, new ListOffsetsPartition()</span>
+<span class="fc" id="L999">                            .setPartitionIndex(tp.partition())</span>
+<span class="fc" id="L1000">                            .setTimestamp(offset)</span>
+<span class="fc" id="L1001">                            .setCurrentLeaderEpoch(currentLeaderEpoch));</span>
+                }
+            }
+<span class="fc" id="L1004">        }</span>
+<span class="fc" id="L1005">        return regroupPartitionMapByNode(partitionDataMap);</span>
+    }
+
+    /**
+     * Send the ListOffsetRequest to a specific broker for the partitions and target timestamps.
+     *
+     * @param node The node to send the ListOffsetRequest to.
+     * @param timestampsToSearch The mapping from partitions to the target timestamps.
+     * @param requireTimestamp  True if we require a timestamp in the response.
+     * @return A response which can be polled to obtain the corresponding timestamps and offsets.
+     */
+    private RequestFuture&lt;ListOffsetResult&gt; sendListOffsetRequest(final Node node,
+                                                                  final Map&lt;TopicPartition, ListOffsetsPartition&gt; timestampsToSearch,
+                                                                  boolean requireTimestamp) {
+<span class="fc" id="L1019">        ListOffsetsRequest.Builder builder = ListOffsetsRequest.Builder</span>
+<span class="fc" id="L1020">                .forConsumer(requireTimestamp, isolationLevel, false)</span>
+<span class="fc" id="L1021">                .setTargetTimes(ListOffsetsRequest.toListOffsetsTopics(timestampsToSearch));</span>
+
+<span class="fc" id="L1023">        log.debug(&quot;Sending ListOffsetRequest {} to broker {}&quot;, builder, node);</span>
+<span class="fc" id="L1024">        return client.send(node, builder)</span>
+<span class="fc" id="L1025">                .compose(new RequestFutureAdapter&lt;ClientResponse, ListOffsetResult&gt;() {</span>
+                    @Override
+                    public void onSuccess(ClientResponse response, RequestFuture&lt;ListOffsetResult&gt; future) {
+<span class="fc" id="L1028">                        ListOffsetsResponse lor = (ListOffsetsResponse) response.responseBody();</span>
+<span class="fc" id="L1029">                        log.trace(&quot;Received ListOffsetResponse {} from broker {}&quot;, lor, node);</span>
+<span class="fc" id="L1030">                        handleListOffsetResponse(lor, future);</span>
+<span class="fc" id="L1031">                    }</span>
+                });
+    }
+
+    /**
+     * Callback for the response of the list offset call above.
+     * @param listOffsetsResponse The response from the server.
+     * @param future The future to be completed when the response returns. Note that any partition-level errors will
+     *               generally fail the entire future result. The one exception is UNSUPPORTED_FOR_MESSAGE_FORMAT,
+     *               which indicates that the broker does not support the v1 message format. Partitions with this
+     *               particular error are simply left out of the future map. Note that the corresponding timestamp
+     *               value of each partition may be null only for v0. In v1 and later the ListOffset API would not
+     *               return a null timestamp (-1 is returned instead when necessary).
+     */
+    private void handleListOffsetResponse(ListOffsetsResponse listOffsetsResponse,
+                                          RequestFuture&lt;ListOffsetResult&gt; future) {
+<span class="fc" id="L1047">        Map&lt;TopicPartition, ListOffsetData&gt; fetchedOffsets = new HashMap&lt;&gt;();</span>
+<span class="fc" id="L1048">        Set&lt;TopicPartition&gt; partitionsToRetry = new HashSet&lt;&gt;();</span>
+<span class="fc" id="L1049">        Set&lt;String&gt; unauthorizedTopics = new HashSet&lt;&gt;();</span>
+
+<span class="fc bfc" id="L1051" title="All 2 branches covered.">        for (ListOffsetsTopicResponse topic : listOffsetsResponse.topics()) {</span>
+<span class="fc bfc" id="L1052" title="All 2 branches covered.">            for (ListOffsetsPartitionResponse partition : topic.partitions()) {</span>
+<span class="fc" id="L1053">                TopicPartition topicPartition = new TopicPartition(topic.name(), partition.partitionIndex());</span>
+<span class="fc" id="L1054">                Errors error = Errors.forCode(partition.errorCode());</span>
+<span class="fc bfc" id="L1055" title="All 6 branches covered.">                switch (error) {</span>
+                    case NONE:
+<span class="pc bpc" id="L1057" title="1 of 2 branches missed.">                        if (!partition.oldStyleOffsets().isEmpty()) {</span>
+                            // Handle v0 response with offsets
+                            long offset;
+<span class="nc bnc" id="L1060" title="All 2 branches missed.">                            if (partition.oldStyleOffsets().size() &gt; 1) {</span>
+<span class="nc" id="L1061">                                future.raise(new IllegalStateException(&quot;Unexpected partitionData response of length &quot; +</span>
+<span class="nc" id="L1062">                                        partition.oldStyleOffsets().size()));</span>
+<span class="nc" id="L1063">                                return;</span>
+                            } else {
+<span class="nc" id="L1065">                                offset = partition.oldStyleOffsets().get(0);</span>
+                            }
+<span class="nc" id="L1067">                            log.debug(&quot;Handling v0 ListOffsetResponse response for {}. Fetched offset {}&quot;,</span>
+<span class="nc" id="L1068">                                topicPartition, offset);</span>
+<span class="nc bnc" id="L1069" title="All 2 branches missed.">                            if (offset != ListOffsetsResponse.UNKNOWN_OFFSET) {</span>
+<span class="nc" id="L1070">                                ListOffsetData offsetData = new ListOffsetData(offset, null, Optional.empty());</span>
+<span class="nc" id="L1071">                                fetchedOffsets.put(topicPartition, offsetData);</span>
+                            }
+<span class="nc" id="L1073">                        } else {</span>
+                            // Handle v1 and later response or v0 without offsets
+<span class="fc" id="L1075">                            log.debug(&quot;Handling ListOffsetResponse response for {}. Fetched offset {}, timestamp {}&quot;,</span>
+<span class="fc" id="L1076">                                topicPartition, partition.offset(), partition.timestamp());</span>
+<span class="fc bfc" id="L1077" title="All 2 branches covered.">                            if (partition.offset() != ListOffsetsResponse.UNKNOWN_OFFSET) {</span>
+<span class="fc bfc" id="L1078" title="All 2 branches covered.">                                Optional&lt;Integer&gt; leaderEpoch = (partition.leaderEpoch() == ListOffsetsResponse.UNKNOWN_EPOCH)</span>
+<span class="fc" id="L1079">                                        ? Optional.empty()</span>
+<span class="fc" id="L1080">                                        : Optional.of(partition.leaderEpoch());</span>
+<span class="fc" id="L1081">                                ListOffsetData offsetData = new ListOffsetData(partition.offset(), partition.timestamp(),</span>
+                                    leaderEpoch);
+<span class="fc" id="L1083">                                fetchedOffsets.put(topicPartition, offsetData);</span>
+<span class="fc" id="L1084">                            }</span>
+                        }
+                        break;
+                    case UNSUPPORTED_FOR_MESSAGE_FORMAT:
+                        // The message format on the broker side is before 0.10.0, which means it does not
+                        // support timestamps. We treat this case the same as if we weren't able to find an
+                        // offset corresponding to the requested timestamp and leave it out of the result.
+<span class="fc" id="L1091">                        log.debug(&quot;Cannot search by timestamp for partition {} because the message format version &quot; +</span>
+                                      &quot;is before 0.10.0&quot;, topicPartition);
+<span class="fc" id="L1093">                        break;</span>
+                    case NOT_LEADER_OR_FOLLOWER:
+                    case REPLICA_NOT_AVAILABLE:
+                    case KAFKA_STORAGE_ERROR:
+                    case OFFSET_NOT_AVAILABLE:
+                    case LEADER_NOT_AVAILABLE:
+                    case FENCED_LEADER_EPOCH:
+                    case UNKNOWN_LEADER_EPOCH:
+<span class="fc" id="L1101">                        log.debug(&quot;Attempt to fetch offsets for partition {} failed due to {}, retrying.&quot;,</span>
+                            topicPartition, error);
+<span class="fc" id="L1103">                        partitionsToRetry.add(topicPartition);</span>
+<span class="fc" id="L1104">                        break;</span>
+                    case UNKNOWN_TOPIC_OR_PARTITION:
+<span class="fc" id="L1106">                        log.warn(&quot;Received unknown topic or partition error in ListOffset request for partition {}&quot;, topicPartition);</span>
+<span class="fc" id="L1107">                        partitionsToRetry.add(topicPartition);</span>
+<span class="fc" id="L1108">                        break;</span>
+                    case TOPIC_AUTHORIZATION_FAILED:
+<span class="fc" id="L1110">                        unauthorizedTopics.add(topicPartition.topic());</span>
+<span class="fc" id="L1111">                        break;</span>
+                    default:
+<span class="fc" id="L1113">                        log.warn(&quot;Attempt to fetch offsets for partition {} failed due to unexpected exception: {}, retrying.&quot;,</span>
+<span class="fc" id="L1114">                            topicPartition, error.message());</span>
+<span class="fc" id="L1115">                        partitionsToRetry.add(topicPartition);</span>
+                }
+<span class="fc" id="L1117">            }</span>
+<span class="fc" id="L1118">        }</span>
+
+<span class="fc bfc" id="L1120" title="All 2 branches covered.">        if (!unauthorizedTopics.isEmpty())</span>
+<span class="fc" id="L1121">            future.raise(new TopicAuthorizationException(unauthorizedTopics));</span>
+        else
+<span class="fc" id="L1123">            future.complete(new ListOffsetResult(fetchedOffsets, partitionsToRetry));</span>
+<span class="fc" id="L1124">    }</span>
+
+    static class ListOffsetResult {
+        private final Map&lt;TopicPartition, ListOffsetData&gt; fetchedOffsets;
+        private final Set&lt;TopicPartition&gt; partitionsToRetry;
+
+<span class="fc" id="L1130">        ListOffsetResult(Map&lt;TopicPartition, ListOffsetData&gt; fetchedOffsets, Set&lt;TopicPartition&gt; partitionsNeedingRetry) {</span>
+<span class="fc" id="L1131">            this.fetchedOffsets = fetchedOffsets;</span>
+<span class="fc" id="L1132">            this.partitionsToRetry = partitionsNeedingRetry;</span>
+<span class="fc" id="L1133">        }</span>
+
+<span class="fc" id="L1135">        ListOffsetResult() {</span>
+<span class="fc" id="L1136">            this.fetchedOffsets = new HashMap&lt;&gt;();</span>
+<span class="fc" id="L1137">            this.partitionsToRetry = new HashSet&lt;&gt;();</span>
+<span class="fc" id="L1138">        }</span>
+    }
+
+    private List&lt;TopicPartition&gt; fetchablePartitions() {
+<span class="fc" id="L1142">        Set&lt;TopicPartition&gt; exclude = new HashSet&lt;&gt;();</span>
+<span class="fc bfc" id="L1143" title="All 4 branches covered.">        if (nextInLineFetch != null &amp;&amp; !nextInLineFetch.isConsumed) {</span>
+<span class="fc" id="L1144">            exclude.add(nextInLineFetch.partition);</span>
+        }
+<span class="fc bfc" id="L1146" title="All 2 branches covered.">        for (CompletedFetch completedFetch : completedFetches) {</span>
+<span class="fc" id="L1147">            exclude.add(completedFetch.partition);</span>
+<span class="fc" id="L1148">        }</span>
+<span class="fc bfc" id="L1149" title="All 2 branches covered.">        return subscriptions.fetchablePartitions(tp -&gt; !exclude.contains(tp));</span>
+    }
+
+    /**
+     * Determine which replica to read from.
+     */
+    Node selectReadReplica(TopicPartition partition, Node leaderReplica, long currentTimeMs) {
+<span class="fc" id="L1156">        Optional&lt;Integer&gt; nodeId = subscriptions.preferredReadReplica(partition, currentTimeMs);</span>
+<span class="fc bfc" id="L1157" title="All 2 branches covered.">        if (nodeId.isPresent()) {</span>
+<span class="fc" id="L1158">            Optional&lt;Node&gt; node = nodeId.flatMap(id -&gt; metadata.fetch().nodeIfOnline(partition, id));</span>
+<span class="fc bfc" id="L1159" title="All 2 branches covered.">            if (node.isPresent()) {</span>
+<span class="fc" id="L1160">                return node.get();</span>
+            } else {
+<span class="fc" id="L1162">                log.trace(&quot;Not fetching from {} for partition {} since it is marked offline or is missing from our metadata,&quot; +</span>
+                          &quot; using the leader instead.&quot;, nodeId, partition);
+<span class="fc" id="L1164">                subscriptions.clearPreferredReadReplica(partition);</span>
+<span class="fc" id="L1165">                return leaderReplica;</span>
+            }
+        } else {
+<span class="fc" id="L1168">            return leaderReplica;</span>
+        }
+    }
+
+    /**
+     * If we have seen new metadata (as tracked by {@link org.apache.kafka.clients.Metadata#updateVersion()}), then
+     * we should check that all of the assignments have a valid position.
+     */
+    private void validatePositionsOnMetadataChange() {
+<span class="fc" id="L1177">        int newMetadataUpdateVersion = metadata.updateVersion();</span>
+<span class="fc bfc" id="L1178" title="All 2 branches covered.">        if (metadataUpdateVersion.getAndSet(newMetadataUpdateVersion) != newMetadataUpdateVersion) {</span>
+<span class="fc" id="L1179">            subscriptions.assignedPartitions().forEach(topicPartition -&gt; {</span>
+<span class="fc" id="L1180">                ConsumerMetadata.LeaderAndEpoch leaderAndEpoch = metadata.currentLeader(topicPartition);</span>
+<span class="fc" id="L1181">                subscriptions.maybeValidatePositionForCurrentLeader(apiVersions, topicPartition, leaderAndEpoch);</span>
+<span class="fc" id="L1182">            });</span>
+        }
+<span class="fc" id="L1184">    }</span>
+
+    /**
+     * Create fetch requests for all nodes for which we have assigned partitions
+     * that have no existing requests in flight.
+     */
+    private Map&lt;Node, FetchSessionHandler.FetchRequestData&gt; prepareFetchRequests() {
+<span class="fc" id="L1191">        Map&lt;Node, FetchSessionHandler.Builder&gt; fetchable = new LinkedHashMap&lt;&gt;();</span>
+
+<span class="fc" id="L1193">        validatePositionsOnMetadataChange();</span>
+
+<span class="fc" id="L1195">        long currentTimeMs = time.milliseconds();</span>
+
+<span class="fc bfc" id="L1197" title="All 2 branches covered.">        for (TopicPartition partition : fetchablePartitions()) {</span>
+<span class="fc" id="L1198">            FetchPosition position = this.subscriptions.position(partition);</span>
+<span class="pc bpc" id="L1199" title="1 of 2 branches missed.">            if (position == null) {</span>
+<span class="nc" id="L1200">                throw new IllegalStateException(&quot;Missing position for fetchable partition &quot; + partition);</span>
+            }
+
+<span class="fc" id="L1203">            Optional&lt;Node&gt; leaderOpt = position.currentLeader.leader;</span>
+<span class="fc bfc" id="L1204" title="All 2 branches covered.">            if (!leaderOpt.isPresent()) {</span>
+<span class="fc" id="L1205">                log.debug(&quot;Requesting metadata update for partition {} since the position {} is missing the current leader node&quot;, partition, position);</span>
+<span class="fc" id="L1206">                metadata.requestUpdate();</span>
+<span class="fc" id="L1207">                continue;</span>
+            }
+
+            // Use the preferred read replica if set, otherwise the position's leader
+<span class="fc" id="L1211">            Node node = selectReadReplica(partition, leaderOpt.get(), currentTimeMs);</span>
+<span class="fc bfc" id="L1212" title="All 2 branches covered.">            if (client.isUnavailable(node)) {</span>
+<span class="fc" id="L1213">                client.maybeThrowAuthFailure(node);</span>
+
+                // If we try to send during the reconnect backoff window, then the request is just
+                // going to be failed anyway before being sent, so skip the send for now
+<span class="fc" id="L1217">                log.trace(&quot;Skipping fetch for partition {} because node {} is awaiting reconnect backoff&quot;, partition, node);</span>
+<span class="fc bfc" id="L1218" title="All 2 branches covered.">            } else if (this.nodesWithPendingFetchRequests.contains(node.id())) {</span>
+<span class="fc" id="L1219">                log.trace(&quot;Skipping fetch for partition {} because previous request to {} has not been processed&quot;, partition, node);</span>
+            } else {
+                // if there is a leader and no in-flight requests, issue a new fetch
+<span class="fc" id="L1222">                FetchSessionHandler.Builder builder = fetchable.get(node);</span>
+<span class="fc bfc" id="L1223" title="All 2 branches covered.">                if (builder == null) {</span>
+<span class="fc" id="L1224">                    int id = node.id();</span>
+<span class="fc" id="L1225">                    FetchSessionHandler handler = sessionHandler(id);</span>
+<span class="fc bfc" id="L1226" title="All 2 branches covered.">                    if (handler == null) {</span>
+<span class="fc" id="L1227">                        handler = new FetchSessionHandler(logContext, id);</span>
+<span class="fc" id="L1228">                        sessionHandlers.put(id, handler);</span>
+                    }
+<span class="fc" id="L1230">                    builder = handler.newBuilder();</span>
+<span class="fc" id="L1231">                    fetchable.put(node, builder);</span>
+                }
+
+<span class="fc" id="L1234">                builder.add(partition, new FetchRequest.PartitionData(position.offset,</span>
+                    FetchRequest.INVALID_LOG_START_OFFSET, this.fetchSize,
+<span class="fc" id="L1236">                    position.currentLeader.epoch, Optional.empty()));</span>
+
+<span class="fc" id="L1238">                log.debug(&quot;Added {} fetch request for partition {} at position {} to node {}&quot;, isolationLevel,</span>
+                    partition, position, node);
+            }
+<span class="fc" id="L1241">        }</span>
+
+<span class="fc" id="L1243">        Map&lt;Node, FetchSessionHandler.FetchRequestData&gt; reqs = new LinkedHashMap&lt;&gt;();</span>
+<span class="fc bfc" id="L1244" title="All 2 branches covered.">        for (Map.Entry&lt;Node, FetchSessionHandler.Builder&gt; entry : fetchable.entrySet()) {</span>
+<span class="fc" id="L1245">            reqs.put(entry.getKey(), entry.getValue().build());</span>
+<span class="fc" id="L1246">        }</span>
+<span class="fc" id="L1247">        return reqs;</span>
+    }
+
+    private Map&lt;Node, Map&lt;TopicPartition, FetchPosition&gt;&gt; regroupFetchPositionsByLeader(
+            Map&lt;TopicPartition, FetchPosition&gt; partitionMap) {
+<span class="fc" id="L1252">        return partitionMap.entrySet()</span>
+<span class="fc" id="L1253">                .stream()</span>
+<span class="fc" id="L1254">                .filter(entry -&gt; entry.getValue().currentLeader.leader.isPresent())</span>
+<span class="fc" id="L1255">                .collect(Collectors.groupingBy(entry -&gt; entry.getValue().currentLeader.leader.get(),</span>
+<span class="fc" id="L1256">                        Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue)));</span>
+    }
+
+    private &lt;T&gt; Map&lt;Node, Map&lt;TopicPartition, T&gt;&gt; regroupPartitionMapByNode(Map&lt;TopicPartition, T&gt; partitionMap) {
+<span class="fc" id="L1260">        return partitionMap.entrySet()</span>
+<span class="fc" id="L1261">                .stream()</span>
+<span class="fc" id="L1262">                .collect(Collectors.groupingBy(entry -&gt; metadata.fetch().leaderFor(entry.getKey()),</span>
+<span class="fc" id="L1263">                        Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue)));</span>
+    }
+
+    /**
+     * Initialize a CompletedFetch object.
+     */
+    private CompletedFetch initializeCompletedFetch(CompletedFetch nextCompletedFetch) {
+<span class="fc" id="L1270">        TopicPartition tp = nextCompletedFetch.partition;</span>
+<span class="fc" id="L1271">        FetchResponseData.PartitionData partition = nextCompletedFetch.partitionData;</span>
+<span class="fc" id="L1272">        long fetchOffset = nextCompletedFetch.nextFetchOffset;</span>
+<span class="fc" id="L1273">        CompletedFetch completedFetch = null;</span>
+<span class="fc" id="L1274">        Errors error = Errors.forCode(partition.errorCode());</span>
+
+        try {
+<span class="fc bfc" id="L1277" title="All 2 branches covered.">            if (!subscriptions.hasValidPosition(tp)) {</span>
+                // this can happen when a rebalance happened while fetch is still in-flight
+<span class="fc" id="L1279">                log.debug(&quot;Ignoring fetched records for partition {} since it no longer has valid position&quot;, tp);</span>
+<span class="fc bfc" id="L1280" title="All 2 branches covered.">            } else if (error == Errors.NONE) {</span>
+                // we are interested in this fetch only if the beginning offset matches the
+                // current consumed position
+<span class="fc" id="L1283">                FetchPosition position = subscriptions.position(tp);</span>
+<span class="pc bpc" id="L1284" title="1 of 4 branches missed.">                if (position == null || position.offset != fetchOffset) {</span>
+<span class="fc" id="L1285">                    log.debug(&quot;Discarding stale fetch response for partition {} since its offset {} does not match &quot; +</span>
+<span class="fc" id="L1286">                            &quot;the expected offset {}&quot;, tp, fetchOffset, position);</span>
+<span class="fc" id="L1287">                    return null;</span>
+                }
+
+<span class="fc" id="L1290">                log.trace(&quot;Preparing to read {} bytes of data for partition {} with offset {}&quot;,</span>
+<span class="fc" id="L1291">                        FetchResponse.recordsSize(partition), tp, position);</span>
+<span class="fc" id="L1292">                Iterator&lt;? extends RecordBatch&gt; batches = FetchResponse.recordsOrFail(partition).batches().iterator();</span>
+<span class="fc" id="L1293">                completedFetch = nextCompletedFetch;</span>
+
+<span class="fc bfc" id="L1295" title="All 4 branches covered.">                if (!batches.hasNext() &amp;&amp; FetchResponse.recordsSize(partition) &gt; 0) {</span>
+<span class="fc bfc" id="L1296" title="All 2 branches covered.">                    if (completedFetch.responseVersion &lt; 3) {</span>
+                        // Implement the pre KIP-74 behavior of throwing a RecordTooLargeException.
+<span class="fc" id="L1298">                        Map&lt;TopicPartition, Long&gt; recordTooLargePartitions = Collections.singletonMap(tp, fetchOffset);</span>
+<span class="fc" id="L1299">                        throw new RecordTooLargeException(&quot;There are some messages at [Partition=Offset]: &quot; +</span>
+                                recordTooLargePartitions + &quot; whose size is larger than the fetch size &quot; + this.fetchSize +
+                                &quot; and hence cannot be returned. Please considering upgrading your broker to 0.10.1.0 or &quot; +
+                                &quot;newer to avoid this issue. Alternately, increase the fetch size on the client (using &quot; +
+                                ConsumerConfig.MAX_PARTITION_FETCH_BYTES_CONFIG + &quot;)&quot;,
+                                recordTooLargePartitions);
+                    } else {
+                        // This should not happen with brokers that support FetchRequest/Response V3 or higher (i.e. KIP-74)
+<span class="fc" id="L1307">                        throw new KafkaException(&quot;Failed to make progress reading messages at &quot; + tp + &quot;=&quot; +</span>
+                            fetchOffset + &quot;. Received a non-empty fetch response from the server, but no &quot; +
+                            &quot;complete records were found.&quot;);
+                    }
+                }
+
+<span class="pc bpc" id="L1313" title="1 of 2 branches missed.">                if (partition.highWatermark() &gt;= 0) {</span>
+<span class="fc" id="L1314">                    log.trace(&quot;Updating high watermark for partition {} to {}&quot;, tp, partition.highWatermark());</span>
+<span class="fc" id="L1315">                    subscriptions.updateHighWatermark(tp, partition.highWatermark());</span>
+                }
+
+<span class="fc bfc" id="L1318" title="All 2 branches covered.">                if (partition.logStartOffset() &gt;= 0) {</span>
+<span class="fc" id="L1319">                    log.trace(&quot;Updating log start offset for partition {} to {}&quot;, tp, partition.logStartOffset());</span>
+<span class="fc" id="L1320">                    subscriptions.updateLogStartOffset(tp, partition.logStartOffset());</span>
+                }
+
+<span class="fc bfc" id="L1323" title="All 2 branches covered.">                if (partition.lastStableOffset() &gt;= 0) {</span>
+<span class="fc" id="L1324">                    log.trace(&quot;Updating last stable offset for partition {} to {}&quot;, tp, partition.lastStableOffset());</span>
+<span class="fc" id="L1325">                    subscriptions.updateLastStableOffset(tp, partition.lastStableOffset());</span>
+                }
+
+<span class="fc bfc" id="L1328" title="All 2 branches covered.">                if (FetchResponse.isPreferredReplica(partition)) {</span>
+<span class="fc" id="L1329">                    subscriptions.updatePreferredReadReplica(completedFetch.partition, partition.preferredReadReplica(), () -&gt; {</span>
+<span class="fc" id="L1330">                        long expireTimeMs = time.milliseconds() + metadata.metadataExpireMs();</span>
+<span class="fc" id="L1331">                        log.debug(&quot;Updating preferred read replica for partition {} to {}, set to expire at {}&quot;,</span>
+<span class="fc" id="L1332">                                tp, partition.preferredReadReplica(), expireTimeMs);</span>
+<span class="fc" id="L1333">                        return expireTimeMs;</span>
+                    });
+                }
+
+<span class="fc" id="L1337">                nextCompletedFetch.initialized = true;</span>
+<span class="pc bpc" id="L1338" title="3 of 10 branches missed.">            } else if (error == Errors.NOT_LEADER_OR_FOLLOWER ||</span>
+                       error == Errors.REPLICA_NOT_AVAILABLE ||
+                       error == Errors.KAFKA_STORAGE_ERROR ||
+                       error == Errors.FENCED_LEADER_EPOCH ||
+                       error == Errors.OFFSET_NOT_AVAILABLE) {
+<span class="fc" id="L1343">                log.debug(&quot;Error in fetch for partition {}: {}&quot;, tp, error.exceptionName());</span>
+<span class="fc" id="L1344">                this.metadata.requestUpdate();</span>
+<span class="fc bfc" id="L1345" title="All 2 branches covered.">            } else if (error == Errors.UNKNOWN_TOPIC_OR_PARTITION) {</span>
+<span class="fc" id="L1346">                log.warn(&quot;Received unknown topic or partition error in fetch for partition {}&quot;, tp);</span>
+<span class="fc" id="L1347">                this.metadata.requestUpdate();</span>
+<span class="fc bfc" id="L1348" title="All 2 branches covered.">            } else if (error == Errors.OFFSET_OUT_OF_RANGE) {</span>
+<span class="fc" id="L1349">                Optional&lt;Integer&gt; clearedReplicaId = subscriptions.clearPreferredReadReplica(tp);</span>
+<span class="fc bfc" id="L1350" title="All 2 branches covered.">                if (!clearedReplicaId.isPresent()) {</span>
+                    // If there's no preferred replica to clear, we're fetching from the leader so handle this error normally
+<span class="fc" id="L1352">                    FetchPosition position = subscriptions.position(tp);</span>
+<span class="pc bpc" id="L1353" title="1 of 4 branches missed.">                    if (position == null || fetchOffset != position.offset) {</span>
+<span class="fc" id="L1354">                        log.debug(&quot;Discarding stale fetch response for partition {} since the fetched offset {} &quot; +</span>
+<span class="fc" id="L1355">                                &quot;does not match the current offset {}&quot;, tp, fetchOffset, position);</span>
+                    } else {
+<span class="fc" id="L1357">                        handleOffsetOutOfRange(position, tp);</span>
+                    }
+<span class="fc" id="L1359">                } else {</span>
+<span class="fc" id="L1360">                    log.debug(&quot;Unset the preferred read replica {} for partition {} since we got {} when fetching {}&quot;,</span>
+<span class="fc" id="L1361">                            clearedReplicaId.get(), tp, error, fetchOffset);</span>
+                }
+<span class="fc bfc" id="L1363" title="All 2 branches covered.">            } else if (error == Errors.TOPIC_AUTHORIZATION_FAILED) {</span>
+                //we log the actual partition and not just the topic to help with ACL propagation issues in large clusters
+<span class="fc" id="L1365">                log.warn(&quot;Not authorized to read from partition {}.&quot;, tp);</span>
+<span class="fc" id="L1366">                throw new TopicAuthorizationException(Collections.singleton(tp.topic()));</span>
+<span class="fc bfc" id="L1367" title="All 2 branches covered.">            } else if (error == Errors.UNKNOWN_LEADER_EPOCH) {</span>
+<span class="fc" id="L1368">                log.debug(&quot;Received unknown leader epoch error in fetch for partition {}&quot;, tp);</span>
+<span class="pc bpc" id="L1369" title="1 of 2 branches missed.">            } else if (error == Errors.UNKNOWN_SERVER_ERROR) {</span>
+<span class="nc" id="L1370">                log.warn(&quot;Unknown server error while fetching offset {} for topic-partition {}&quot;,</span>
+<span class="nc" id="L1371">                        fetchOffset, tp);</span>
+<span class="pc bpc" id="L1372" title="1 of 2 branches missed.">            } else if (error == Errors.CORRUPT_MESSAGE) {</span>
+<span class="fc" id="L1373">                throw new KafkaException(&quot;Encountered corrupt message when fetching offset &quot;</span>
+                        + fetchOffset
+                        + &quot; for topic-partition &quot;
+                        + tp);
+            } else {
+<span class="nc" id="L1378">                throw new IllegalStateException(&quot;Unexpected error code &quot;</span>
+<span class="nc" id="L1379">                        + error.code()</span>
+                        + &quot; while fetching at offset &quot;
+                        + fetchOffset
+                        + &quot; from topic-partition &quot; + tp);
+            }
+        } finally {
+<span class="fc bfc" id="L1385" title="All 2 branches covered.">            if (completedFetch == null)</span>
+<span class="fc" id="L1386">                nextCompletedFetch.metricAggregator.record(tp, 0, 0);</span>
+
+<span class="fc bfc" id="L1388" title="All 2 branches covered.">            if (error != Errors.NONE)</span>
+                // we move the partition to the end if there was an error. This way, it's more likely that partitions for
+                // the same topic can remain together (allowing for more efficient serialization).
+<span class="fc" id="L1391">                subscriptions.movePartitionToEnd(tp);</span>
+        }
+
+<span class="fc" id="L1394">        return completedFetch;</span>
+    }
+
+    private void handleOffsetOutOfRange(FetchPosition fetchPosition, TopicPartition topicPartition) {
+<span class="fc" id="L1398">        String errorMessage = &quot;Fetch position &quot; + fetchPosition + &quot; is out of range for partition &quot; + topicPartition;</span>
+<span class="fc bfc" id="L1399" title="All 2 branches covered.">        if (subscriptions.hasDefaultOffsetResetPolicy()) {</span>
+<span class="fc" id="L1400">            log.info(&quot;{}, resetting offset&quot;, errorMessage);</span>
+<span class="fc" id="L1401">            subscriptions.requestOffsetReset(topicPartition);</span>
+        } else {
+<span class="fc" id="L1403">            log.info(&quot;{}, raising error to the application since no reset policy is configured&quot;, errorMessage);</span>
+<span class="fc" id="L1404">            throw new OffsetOutOfRangeException(errorMessage,</span>
+<span class="fc" id="L1405">                Collections.singletonMap(topicPartition, fetchPosition.offset));</span>
+        }
+<span class="fc" id="L1407">    }</span>
+
+    /**
+     * Parse the record entry, deserializing the key / value fields if necessary
+     */
+    private ConsumerRecord&lt;K, V&gt; parseRecord(TopicPartition partition,
+                                             RecordBatch batch,
+                                             Record record) {
+        try {
+<span class="fc" id="L1416">            long offset = record.offset();</span>
+<span class="fc" id="L1417">            long timestamp = record.timestamp();</span>
+<span class="fc" id="L1418">            Optional&lt;Integer&gt; leaderEpoch = maybeLeaderEpoch(batch.partitionLeaderEpoch());</span>
+<span class="fc" id="L1419">            TimestampType timestampType = batch.timestampType();</span>
+<span class="fc" id="L1420">            Headers headers = new RecordHeaders(record.headers());</span>
+<span class="fc" id="L1421">            ByteBuffer keyBytes = record.key();</span>
+<span class="fc bfc" id="L1422" title="All 2 branches covered.">            byte[] keyByteArray = keyBytes == null ? null : Utils.toArray(keyBytes);</span>
+<span class="fc bfc" id="L1423" title="All 2 branches covered.">            K key = keyBytes == null ? null : this.keyDeserializer.deserialize(partition.topic(), headers, keyByteArray);</span>
+<span class="fc bfc" id="L1424" title="All 2 branches covered.">            ByteBuffer valueBytes = record.hasMagic(MAGIC_VALUE_V2) ? record.value() :</span>
+<span class="fc bfc" id="L1425" title="All 2 branches covered.">                (enableShallowIteration ? ((AbstractLegacyRecordBatch) record).outerRecord().buffer() : record.value());</span>
+<span class="fc bfc" id="L1426" title="All 2 branches covered.">            byte[] valueByteArray = valueBytes == null ? null : Utils.toArray(valueBytes);</span>
+<span class="fc bfc" id="L1427" title="All 2 branches covered.">            V value = valueBytes == null ? null : this.valueDeserializer.deserialize(partition.topic(), headers, valueByteArray);</span>
+<span class="fc" id="L1428">            return new ConsumerRecord&lt;&gt;(partition.topic(), partition.partition(), offset,</span>
+                                        timestamp, timestampType,
+<span class="fc bfc" id="L1430" title="All 2 branches covered.">                                        keyByteArray == null ? ConsumerRecord.NULL_SIZE : keyByteArray.length,</span>
+<span class="fc bfc" id="L1431" title="All 2 branches covered.">                                        valueByteArray == null ? ConsumerRecord.NULL_SIZE : valueByteArray.length,</span>
+                                        key, value, headers, leaderEpoch);
+<span class="fc" id="L1433">        } catch (RuntimeException e) {</span>
+<span class="fc" id="L1434">            throw new RecordDeserializationException(partition, record.offset(),</span>
+                &quot;Error deserializing key/value for partition &quot; + partition +
+<span class="fc" id="L1436">                    &quot; at offset &quot; + record.offset() + &quot;. If needed, please seek past the record to continue consumption.&quot;, e);</span>
+        }
+    }
+
+    private Optional&lt;Integer&gt; maybeLeaderEpoch(int leaderEpoch) {
+<span class="fc bfc" id="L1441" title="All 2 branches covered.">        return leaderEpoch == RecordBatch.NO_PARTITION_LEADER_EPOCH ? Optional.empty() : Optional.of(leaderEpoch);</span>
+    }
+
+    /**
+     * Clear the buffered data which are not a part of newly assigned partitions
+     *
+     * @param assignedPartitions  newly assigned {@link TopicPartition}
+     */
+    public void clearBufferedDataForUnassignedPartitions(Collection&lt;TopicPartition&gt; assignedPartitions) {
+<span class="fc" id="L1450">        Iterator&lt;CompletedFetch&gt; completedFetchesItr = completedFetches.iterator();</span>
+<span class="fc bfc" id="L1451" title="All 2 branches covered.">        while (completedFetchesItr.hasNext()) {</span>
+<span class="fc" id="L1452">            CompletedFetch records = completedFetchesItr.next();</span>
+<span class="fc" id="L1453">            TopicPartition tp = records.partition;</span>
+<span class="pc bpc" id="L1454" title="1 of 2 branches missed.">            if (!assignedPartitions.contains(tp)) {</span>
+<span class="fc" id="L1455">                records.drain();</span>
+<span class="fc" id="L1456">                completedFetchesItr.remove();</span>
+            }
+<span class="fc" id="L1458">        }</span>
+
+<span class="pc bpc" id="L1460" title="3 of 4 branches missed.">        if (nextInLineFetch != null &amp;&amp; !assignedPartitions.contains(nextInLineFetch.partition)) {</span>
+<span class="nc" id="L1461">            nextInLineFetch.drain();</span>
+<span class="nc" id="L1462">            nextInLineFetch = null;</span>
+        }
+<span class="fc" id="L1464">    }</span>
+
+    /**
+     * Clear the buffered data which are not a part of newly assigned topics
+     *
+     * @param assignedTopics  newly assigned topics
+     */
+    public void clearBufferedDataForUnassignedTopics(Collection&lt;String&gt; assignedTopics) {
+<span class="nc" id="L1472">        Set&lt;TopicPartition&gt; currentTopicPartitions = new HashSet&lt;&gt;();</span>
+<span class="nc bnc" id="L1473" title="All 2 branches missed.">        for (TopicPartition tp : subscriptions.assignedPartitions()) {</span>
+<span class="nc bnc" id="L1474" title="All 2 branches missed.">            if (assignedTopics.contains(tp.topic())) {</span>
+<span class="nc" id="L1475">                currentTopicPartitions.add(tp);</span>
+            }
+<span class="nc" id="L1477">        }</span>
+<span class="nc" id="L1478">        clearBufferedDataForUnassignedPartitions(currentTopicPartitions);</span>
+<span class="nc" id="L1479">    }</span>
+
+    // Visible for testing
+    protected FetchSessionHandler sessionHandler(int node) {
+<span class="fc" id="L1483">        return sessionHandlers.get(node);</span>
+    }
+
+    public static Sensor throttleTimeSensor(Metrics metrics, FetcherMetricsRegistry metricsRegistry) {
+<span class="fc" id="L1487">        Sensor fetchThrottleTimeSensor = metrics.sensor(&quot;fetch-throttle-time&quot;);</span>
+<span class="fc" id="L1488">        fetchThrottleTimeSensor.add(metrics.metricInstance(metricsRegistry.fetchThrottleTimeAvg), new Avg());</span>
+
+<span class="fc" id="L1490">        fetchThrottleTimeSensor.add(metrics.metricInstance(metricsRegistry.fetchThrottleTimeMax), new Max());</span>
+
+<span class="fc" id="L1492">        return fetchThrottleTimeSensor;</span>
+    }
+
+    private class CompletedFetch {
+        private final TopicPartition partition;
+        private final Iterator&lt;? extends RecordBatch&gt; batches;
+        private final Set&lt;Long&gt; abortedProducerIds;
+        private final PriorityQueue&lt;FetchResponseData.AbortedTransaction&gt; abortedTransactions;
+        private final FetchResponseData.PartitionData partitionData;
+        private final FetchResponseMetricAggregator metricAggregator;
+        private final short responseVersion;
+
+        private int recordsRead;
+        private int bytesRead;
+        private RecordBatch currentBatch;
+        private Record lastRecord;
+        private CloseableIterator&lt;Record&gt; records;
+        private long nextFetchOffset;
+        private Optional&lt;Integer&gt; lastEpoch;
+<span class="fc" id="L1511">        private boolean isConsumed = false;</span>
+<span class="fc" id="L1512">        private Exception cachedRecordException = null;</span>
+<span class="fc" id="L1513">        private boolean corruptLastRecord = false;</span>
+<span class="fc" id="L1514">        private boolean initialized = false;</span>
+
+        private CompletedFetch(TopicPartition partition,
+                               FetchResponseData.PartitionData partitionData,
+                               FetchResponseMetricAggregator metricAggregator,
+                               Iterator&lt;? extends RecordBatch&gt; batches,
+                               Long fetchOffset,
+<span class="fc" id="L1521">                               short responseVersion) {</span>
+<span class="fc" id="L1522">            this.partition = partition;</span>
+<span class="fc" id="L1523">            this.partitionData = partitionData;</span>
+<span class="fc" id="L1524">            this.metricAggregator = metricAggregator;</span>
+<span class="fc" id="L1525">            this.batches = batches;</span>
+<span class="fc" id="L1526">            this.nextFetchOffset = fetchOffset;</span>
+<span class="fc" id="L1527">            this.responseVersion = responseVersion;</span>
+<span class="fc" id="L1528">            this.lastEpoch = Optional.empty();</span>
+<span class="fc" id="L1529">            this.abortedProducerIds = new HashSet&lt;&gt;();</span>
+<span class="fc" id="L1530">            this.abortedTransactions = abortedTransactions(partitionData);</span>
+<span class="fc" id="L1531">        }</span>
+
+        private void drain() {
+<span class="fc bfc" id="L1534" title="All 2 branches covered.">            if (!isConsumed) {</span>
+<span class="fc" id="L1535">                maybeCloseRecordStream();</span>
+<span class="fc" id="L1536">                cachedRecordException = null;</span>
+<span class="fc" id="L1537">                this.isConsumed = true;</span>
+<span class="fc" id="L1538">                this.metricAggregator.record(partition, bytesRead, recordsRead);</span>
+
+                // we move the partition to the end if we received some bytes. This way, it's more likely that partitions
+                // for the same topic can remain together (allowing for more efficient serialization).
+<span class="fc bfc" id="L1542" title="All 2 branches covered.">                if (bytesRead &gt; 0)</span>
+<span class="fc" id="L1543">                    subscriptions.movePartitionToEnd(partition);</span>
+            }
+<span class="fc" id="L1545">        }</span>
+
+        private void maybeEnsureValid(RecordBatch batch) {
+<span class="pc bpc" id="L1548" title="1 of 4 branches missed.">            if (checkCrcs &amp;&amp; currentBatch.magic() &gt;= RecordBatch.MAGIC_VALUE_V2) {</span>
+                try {
+<span class="fc" id="L1550">                    batch.ensureValid();</span>
+<span class="fc" id="L1551">                } catch (CorruptRecordException e) {</span>
+<span class="fc" id="L1552">                    throw new KafkaException(&quot;Record batch for partition &quot; + partition + &quot; at offset &quot; +</span>
+<span class="fc" id="L1553">                            batch.baseOffset() + &quot; is invalid, cause: &quot; + e.getMessage());</span>
+<span class="fc" id="L1554">                }</span>
+            }
+<span class="fc" id="L1556">        }</span>
+
+        private void maybeEnsureValid(Record record) {
+<span class="pc bpc" id="L1559" title="1 of 2 branches missed.">            if (checkCrcs) {</span>
+                try {
+<span class="fc" id="L1561">                    record.ensureValid();</span>
+<span class="fc" id="L1562">                } catch (CorruptRecordException e) {</span>
+<span class="fc" id="L1563">                    throw new KafkaException(&quot;Record for partition &quot; + partition + &quot; at offset &quot; + record.offset()</span>
+<span class="fc" id="L1564">                            + &quot; is invalid, cause: &quot; + e.getMessage());</span>
+<span class="fc" id="L1565">                }</span>
+            }
+<span class="fc" id="L1567">        }</span>
+
+        private void maybeCloseRecordStream() {
+<span class="fc bfc" id="L1570" title="All 2 branches covered.">            if (records != null) {</span>
+<span class="fc" id="L1571">                records.close();</span>
+<span class="fc" id="L1572">                records = null;</span>
+            }
+<span class="fc" id="L1574">        }</span>
+
+        private Record nextFetchedRecord() {
+            while (true) {
+<span class="fc bfc" id="L1578" title="All 4 branches covered.">                if (records == null || !records.hasNext()) {</span>
+<span class="fc" id="L1579">                    maybeCloseRecordStream();</span>
+
+<span class="fc bfc" id="L1581" title="All 2 branches covered.">                    if (!batches.hasNext()) {</span>
+                        // Message format v2 preserves the last offset in a batch even if the last record is removed
+                        // through compaction. By using the next offset computed from the last offset in the batch,
+                        // we ensure that the offset of the next fetch will point to the next batch, which avoids
+                        // unnecessary re-fetching of the same batch (in the worst case, the consumer could get stuck
+                        // fetching the same batch repeatedly).
+<span class="fc bfc" id="L1587" title="All 2 branches covered.">                        if (currentBatch != null)</span>
+<span class="fc" id="L1588">                            nextFetchOffset = currentBatch.nextOffset();</span>
+<span class="fc" id="L1589">                        drain();</span>
+<span class="fc" id="L1590">                        return null;</span>
+                    }
+
+<span class="fc" id="L1593">                    currentBatch = batches.next();</span>
+<span class="fc bfc" id="L1594" title="All 2 branches covered.">                    lastEpoch = currentBatch.partitionLeaderEpoch() == RecordBatch.NO_PARTITION_LEADER_EPOCH ?</span>
+<span class="fc" id="L1595">                            Optional.empty() : Optional.of(currentBatch.partitionLeaderEpoch());</span>
+
+<span class="fc" id="L1597">                    maybeEnsureValid(currentBatch);</span>
+
+<span class="fc bfc" id="L1599" title="All 4 branches covered.">                    if (isolationLevel == IsolationLevel.READ_COMMITTED &amp;&amp; currentBatch.hasProducerId()) {</span>
+                        // remove from the aborted transaction queue all aborted transactions which have begun
+                        // before the current batch's last offset and add the associated producerIds to the
+                        // aborted producer set
+<span class="fc" id="L1603">                        consumeAbortedTransactionsUpTo(currentBatch.lastOffset());</span>
+
+<span class="fc" id="L1605">                        long producerId = currentBatch.producerId();</span>
+<span class="fc bfc" id="L1606" title="All 2 branches covered.">                        if (containsAbortMarker(currentBatch)) {</span>
+<span class="fc" id="L1607">                            abortedProducerIds.remove(producerId);</span>
+<span class="fc bfc" id="L1608" title="All 2 branches covered.">                        } else if (isBatchAborted(currentBatch)) {</span>
+<span class="fc" id="L1609">                            log.debug(&quot;Skipping aborted record batch from partition {} with producerId {} and &quot; +</span>
+                                          &quot;offsets {} to {}&quot;,
+<span class="fc" id="L1611">                                      partition, producerId, currentBatch.baseOffset(), currentBatch.lastOffset());</span>
+<span class="fc" id="L1612">                            nextFetchOffset = currentBatch.nextOffset();</span>
+<span class="fc" id="L1613">                            continue;</span>
+                        }
+                    }
+
+<span class="fc bfc" id="L1617" title="All 2 branches covered.">                    if (enableShallowIteration) {</span>
+<span class="fc" id="L1618">                        records = currentBatch.shallowIterator();</span>
+                    } else {
+<span class="fc" id="L1620">                        records = currentBatch.streamingIterator(decompressionBufferSupplier);</span>
+                    }
+                } else {
+<span class="fc" id="L1623">                    Record record = records.next();</span>
+                    // skip any records out of range
+<span class="fc bfc" id="L1625" title="All 2 branches covered.">                    if (record.offset() &gt;= nextFetchOffset) {</span>
+                        // we only do validation when the message should not be skipped.
+<span class="fc" id="L1627">                        maybeEnsureValid(record);</span>
+
+                        // control records are not returned to the user
+<span class="fc bfc" id="L1630" title="All 2 branches covered.">                        if (!currentBatch.isControlBatch()) {</span>
+<span class="fc" id="L1631">                            return record;</span>
+                        } else {
+                            // Increment the next fetch offset when we skip a control batch.
+<span class="fc" id="L1634">                            nextFetchOffset = record.offset() + 1;</span>
+                        }
+                    }
+<span class="fc" id="L1637">                }</span>
+            }
+        }
+
+        private List&lt;ConsumerRecord&lt;K, V&gt;&gt; fetchRecords(int maxRecords) {
+            // Error when fetching the next record before deserialization.
+<span class="fc bfc" id="L1643" title="All 2 branches covered.">            if (corruptLastRecord)</span>
+<span class="fc" id="L1644">                throw new KafkaException(&quot;Received exception when fetching the next record from &quot; + partition</span>
+                                             + &quot;. If needed, please seek past the record to &quot;
+                                             + &quot;continue consumption.&quot;, cachedRecordException);
+
+<span class="pc bpc" id="L1648" title="1 of 2 branches missed.">            if (isConsumed)</span>
+<span class="nc" id="L1649">                return Collections.emptyList();</span>
+
+<span class="fc" id="L1651">            List&lt;ConsumerRecord&lt;K, V&gt;&gt; records = new ArrayList&lt;&gt;();</span>
+            try {
+<span class="fc bfc" id="L1653" title="All 2 branches covered.">                for (int i = 0; i &lt; maxRecords; i++) {</span>
+                    // Only move to next record if there was no exception in the last fetch. Otherwise we should
+                    // use the last record to do deserialization again.
+<span class="fc bfc" id="L1656" title="All 2 branches covered.">                    if (cachedRecordException == null) {</span>
+<span class="fc" id="L1657">                        corruptLastRecord = true;</span>
+<span class="fc" id="L1658">                        lastRecord = nextFetchedRecord();</span>
+<span class="fc" id="L1659">                        corruptLastRecord = false;</span>
+                    }
+<span class="fc bfc" id="L1661" title="All 2 branches covered.">                    if (lastRecord == null)</span>
+<span class="fc" id="L1662">                        break;</span>
+<span class="fc" id="L1663">                    records.add(parseRecord(partition, currentBatch, lastRecord));</span>
+<span class="fc" id="L1664">                    recordsRead++;</span>
+<span class="fc" id="L1665">                    bytesRead += lastRecord.sizeInBytes();</span>
+<span class="fc" id="L1666">                    nextFetchOffset = lastRecord.offset() + 1;</span>
+                    // In some cases, the deserialization may have thrown an exception and the retry may succeed,
+                    // we allow user to move forward in this case.
+<span class="fc" id="L1669">                    cachedRecordException = null;</span>
+                }
+<span class="fc" id="L1671">            } catch (SerializationException se) {</span>
+<span class="fc" id="L1672">                cachedRecordException = se;</span>
+<span class="pc bpc" id="L1673" title="1 of 2 branches missed.">                if (records.isEmpty())</span>
+<span class="fc" id="L1674">                    throw se;</span>
+<span class="fc" id="L1675">            } catch (KafkaException e) {</span>
+<span class="fc" id="L1676">                cachedRecordException = e;</span>
+<span class="fc bfc" id="L1677" title="All 2 branches covered.">                if (records.isEmpty())</span>
+<span class="fc" id="L1678">                    throw new KafkaException(&quot;Received exception when fetching the next record from &quot; + partition</span>
+                                                 + &quot;. If needed, please seek past the record to &quot;
+                                                 + &quot;continue consumption.&quot;, e);
+<span class="pc" id="L1681">            }</span>
+<span class="fc" id="L1682">            return records;</span>
+        }
+
+        private void consumeAbortedTransactionsUpTo(long offset) {
+<span class="fc bfc" id="L1686" title="All 2 branches covered.">            if (abortedTransactions == null)</span>
+<span class="fc" id="L1687">                return;</span>
+
+<span class="fc bfc" id="L1689" title="All 4 branches covered.">            while (!abortedTransactions.isEmpty() &amp;&amp; abortedTransactions.peek().firstOffset() &lt;= offset) {</span>
+<span class="fc" id="L1690">                FetchResponseData.AbortedTransaction abortedTransaction = abortedTransactions.poll();</span>
+<span class="fc" id="L1691">                abortedProducerIds.add(abortedTransaction.producerId());</span>
+<span class="fc" id="L1692">            }</span>
+<span class="fc" id="L1693">        }</span>
+
+        private boolean isBatchAborted(RecordBatch batch) {
+<span class="pc bpc" id="L1696" title="1 of 4 branches missed.">            return batch.isTransactional() &amp;&amp; abortedProducerIds.contains(batch.producerId());</span>
+        }
+
+        private PriorityQueue&lt;FetchResponseData.AbortedTransaction&gt; abortedTransactions(FetchResponseData.PartitionData partition) {
+<span class="pc bpc" id="L1700" title="1 of 4 branches missed.">            if (partition.abortedTransactions() == null || partition.abortedTransactions().isEmpty())</span>
+<span class="fc" id="L1701">                return null;</span>
+
+<span class="fc" id="L1703">            PriorityQueue&lt;FetchResponseData.AbortedTransaction&gt; abortedTransactions = new PriorityQueue&lt;&gt;(</span>
+<span class="fc" id="L1704">                    partition.abortedTransactions().size(), Comparator.comparingLong(FetchResponseData.AbortedTransaction::firstOffset)</span>
+            );
+<span class="fc" id="L1706">            abortedTransactions.addAll(partition.abortedTransactions());</span>
+<span class="fc" id="L1707">            return abortedTransactions;</span>
+        }
+
+        private boolean containsAbortMarker(RecordBatch batch) {
+<span class="fc bfc" id="L1711" title="All 2 branches covered.">            if (!batch.isControlBatch())</span>
+<span class="fc" id="L1712">                return false;</span>
+
+<span class="fc" id="L1714">            Iterator&lt;Record&gt; batchIterator = batch.iterator();</span>
+<span class="fc bfc" id="L1715" title="All 2 branches covered.">            if (!batchIterator.hasNext())</span>
+<span class="fc" id="L1716">                return false;</span>
+
+<span class="fc" id="L1718">            Record firstRecord = batchIterator.next();</span>
+<span class="fc bfc" id="L1719" title="All 2 branches covered.">            return ControlRecordType.ABORT == ControlRecordType.parse(firstRecord.key());</span>
+        }
+
+        private boolean notInitialized() {
+<span class="fc bfc" id="L1723" title="All 2 branches covered.">            return !this.initialized;</span>
+        }
+    }
+
+    /**
+     * Since we parse the message data for each partition from each fetch response lazily, fetch-level
+     * metrics need to be aggregated as the messages from each partition are parsed. This class is used
+     * to facilitate this incremental aggregation.
+     */
+    private static class FetchResponseMetricAggregator {
+        private final FetchManagerMetrics sensors;
+        private final Set&lt;TopicPartition&gt; unrecordedPartitions;
+
+<span class="fc" id="L1736">        private final FetchMetrics fetchMetrics = new FetchMetrics();</span>
+<span class="fc" id="L1737">        private final Map&lt;String, FetchMetrics&gt; topicFetchMetrics = new HashMap&lt;&gt;();</span>
+
+        private FetchResponseMetricAggregator(FetchManagerMetrics sensors,
+<span class="fc" id="L1740">                                              Set&lt;TopicPartition&gt; partitions) {</span>
+<span class="fc" id="L1741">            this.sensors = sensors;</span>
+<span class="fc" id="L1742">            this.unrecordedPartitions = partitions;</span>
+<span class="fc" id="L1743">        }</span>
+
+        /**
+         * After each partition is parsed, we update the current metric totals with the total bytes
+         * and number of records parsed. After all partitions have reported, we write the metric.
+         */
+        public void record(TopicPartition partition, int bytes, int records) {
+<span class="fc" id="L1750">            this.unrecordedPartitions.remove(partition);</span>
+<span class="fc" id="L1751">            this.fetchMetrics.increment(bytes, records);</span>
+
+            // collect and aggregate per-topic metrics
+<span class="fc" id="L1754">            String topic = partition.topic();</span>
+<span class="fc" id="L1755">            FetchMetrics topicFetchMetric = this.topicFetchMetrics.get(topic);</span>
+<span class="fc bfc" id="L1756" title="All 2 branches covered.">            if (topicFetchMetric == null) {</span>
+<span class="fc" id="L1757">                topicFetchMetric = new FetchMetrics();</span>
+<span class="fc" id="L1758">                this.topicFetchMetrics.put(topic, topicFetchMetric);</span>
+            }
+<span class="fc" id="L1760">            topicFetchMetric.increment(bytes, records);</span>
+
+<span class="fc bfc" id="L1762" title="All 2 branches covered.">            if (this.unrecordedPartitions.isEmpty()) {</span>
+                // once all expected partitions from the fetch have reported in, record the metrics
+<span class="fc" id="L1764">                this.sensors.bytesFetched.record(this.fetchMetrics.fetchBytes);</span>
+<span class="fc" id="L1765">                this.sensors.recordsFetched.record(this.fetchMetrics.fetchRecords);</span>
+
+                // also record per-topic metrics
+<span class="fc bfc" id="L1768" title="All 2 branches covered.">                for (Map.Entry&lt;String, FetchMetrics&gt; entry: this.topicFetchMetrics.entrySet()) {</span>
+<span class="fc" id="L1769">                    FetchMetrics metric = entry.getValue();</span>
+<span class="fc" id="L1770">                    this.sensors.recordTopicFetchMetrics(entry.getKey(), metric.fetchBytes, metric.fetchRecords);</span>
+<span class="fc" id="L1771">                }</span>
+            }
+<span class="fc" id="L1773">        }</span>
+
+        private static class FetchMetrics {
+            private int fetchBytes;
+            private int fetchRecords;
+
+            protected void increment(int bytes, int records) {
+<span class="fc" id="L1780">                this.fetchBytes += bytes;</span>
+<span class="fc" id="L1781">                this.fetchRecords += records;</span>
+<span class="fc" id="L1782">            }</span>
+        }
+    }
+
+    private static class FetchManagerMetrics {
+        private final Metrics metrics;
+        private FetcherMetricsRegistry metricsRegistry;
+        private final Sensor bytesFetched;
+        private final Sensor recordsFetched;
+        private final Sensor fetchLatency;
+        private final Sensor recordsFetchLag;
+        private final Sensor recordsFetchLead;
+
+<span class="fc" id="L1795">        private int assignmentId = 0;</span>
+<span class="fc" id="L1796">        private Set&lt;TopicPartition&gt; assignedPartitions = Collections.emptySet();</span>
+
+<span class="fc" id="L1798">        private FetchManagerMetrics(Metrics metrics, FetcherMetricsRegistry metricsRegistry) {</span>
+<span class="fc" id="L1799">            this.metrics = metrics;</span>
+<span class="fc" id="L1800">            this.metricsRegistry = metricsRegistry;</span>
+
+<span class="fc" id="L1802">            this.bytesFetched = metrics.sensor(&quot;bytes-fetched&quot;);</span>
+<span class="fc" id="L1803">            this.bytesFetched.add(metrics.metricInstance(metricsRegistry.fetchSizeAvg), new Avg());</span>
+<span class="fc" id="L1804">            this.bytesFetched.add(metrics.metricInstance(metricsRegistry.fetchSizeMax), new Max());</span>
+<span class="fc" id="L1805">            this.bytesFetched.add(new Meter(metrics.metricInstance(metricsRegistry.bytesConsumedRate),</span>
+<span class="fc" id="L1806">                    metrics.metricInstance(metricsRegistry.bytesConsumedTotal)));</span>
+
+<span class="fc" id="L1808">            this.recordsFetched = metrics.sensor(&quot;records-fetched&quot;);</span>
+<span class="fc" id="L1809">            this.recordsFetched.add(metrics.metricInstance(metricsRegistry.recordsPerRequestAvg), new Avg());</span>
+<span class="fc" id="L1810">            this.recordsFetched.add(new Meter(metrics.metricInstance(metricsRegistry.recordsConsumedRate),</span>
+<span class="fc" id="L1811">                    metrics.metricInstance(metricsRegistry.recordsConsumedTotal)));</span>
+
+<span class="fc" id="L1813">            this.fetchLatency = metrics.sensor(&quot;fetch-latency&quot;);</span>
+<span class="fc" id="L1814">            this.fetchLatency.add(metrics.metricInstance(metricsRegistry.fetchLatencyAvg), new Avg());</span>
+<span class="fc" id="L1815">            this.fetchLatency.add(metrics.metricInstance(metricsRegistry.fetchLatencyMax), new Max());</span>
+<span class="fc" id="L1816">            this.fetchLatency.add(new Meter(new WindowedCount(), metrics.metricInstance(metricsRegistry.fetchRequestRate),</span>
+<span class="fc" id="L1817">                    metrics.metricInstance(metricsRegistry.fetchRequestTotal)));</span>
+
+<span class="fc" id="L1819">            this.recordsFetchLag = metrics.sensor(&quot;records-lag&quot;);</span>
+<span class="fc" id="L1820">            this.recordsFetchLag.add(metrics.metricInstance(metricsRegistry.recordsLagMax), new Max());</span>
+
+<span class="fc" id="L1822">            this.recordsFetchLead = metrics.sensor(&quot;records-lead&quot;);</span>
+<span class="fc" id="L1823">            this.recordsFetchLead.add(metrics.metricInstance(metricsRegistry.recordsLeadMin), new Min());</span>
+<span class="fc" id="L1824">        }</span>
+
+        private void recordTopicFetchMetrics(String topic, int bytes, int records) {
+            // record bytes fetched
+<span class="fc" id="L1828">            String name = &quot;topic.&quot; + topic + &quot;.bytes-fetched&quot;;</span>
+<span class="fc" id="L1829">            Sensor bytesFetched = this.metrics.getSensor(name);</span>
+<span class="fc bfc" id="L1830" title="All 2 branches covered.">            if (bytesFetched == null) {</span>
+<span class="fc" id="L1831">                Map&lt;String, String&gt; metricTags = Collections.singletonMap(&quot;topic&quot;, topic.replace('.', '_'));</span>
+
+<span class="fc" id="L1833">                bytesFetched = this.metrics.sensor(name);</span>
+<span class="fc" id="L1834">                bytesFetched.add(this.metrics.metricInstance(metricsRegistry.topicFetchSizeAvg,</span>
+                        metricTags), new Avg());
+<span class="fc" id="L1836">                bytesFetched.add(this.metrics.metricInstance(metricsRegistry.topicFetchSizeMax,</span>
+                        metricTags), new Max());
+<span class="fc" id="L1838">                bytesFetched.add(new Meter(this.metrics.metricInstance(metricsRegistry.topicBytesConsumedRate, metricTags),</span>
+<span class="fc" id="L1839">                        this.metrics.metricInstance(metricsRegistry.topicBytesConsumedTotal, metricTags)));</span>
+            }
+<span class="fc" id="L1841">            bytesFetched.record(bytes);</span>
+
+            // record records fetched
+<span class="fc" id="L1844">            name = &quot;topic.&quot; + topic + &quot;.records-fetched&quot;;</span>
+<span class="fc" id="L1845">            Sensor recordsFetched = this.metrics.getSensor(name);</span>
+<span class="fc bfc" id="L1846" title="All 2 branches covered.">            if (recordsFetched == null) {</span>
+<span class="fc" id="L1847">                Map&lt;String, String&gt; metricTags = new HashMap&lt;&gt;(1);</span>
+<span class="fc" id="L1848">                metricTags.put(&quot;topic&quot;, topic.replace('.', '_'));</span>
+
+<span class="fc" id="L1850">                recordsFetched = this.metrics.sensor(name);</span>
+<span class="fc" id="L1851">                recordsFetched.add(this.metrics.metricInstance(metricsRegistry.topicRecordsPerRequestAvg,</span>
+                        metricTags), new Avg());
+<span class="fc" id="L1853">                recordsFetched.add(new Meter(this.metrics.metricInstance(metricsRegistry.topicRecordsConsumedRate, metricTags),</span>
+<span class="fc" id="L1854">                        this.metrics.metricInstance(metricsRegistry.topicRecordsConsumedTotal, metricTags)));</span>
+            }
+<span class="fc" id="L1856">            recordsFetched.record(records);</span>
+<span class="fc" id="L1857">        }</span>
+
+        private void maybeUpdateAssignment(SubscriptionState subscription) {
+<span class="fc" id="L1860">            int newAssignmentId = subscription.assignmentId();</span>
+<span class="fc bfc" id="L1861" title="All 2 branches covered.">            if (this.assignmentId != newAssignmentId) {</span>
+<span class="fc" id="L1862">                Set&lt;TopicPartition&gt; newAssignedPartitions = subscription.assignedPartitions();</span>
+<span class="fc bfc" id="L1863" title="All 2 branches covered.">                for (TopicPartition tp : this.assignedPartitions) {</span>
+<span class="fc bfc" id="L1864" title="All 2 branches covered.">                    if (!newAssignedPartitions.contains(tp)) {</span>
+<span class="fc" id="L1865">                        metrics.removeSensor(partitionLagMetricName(tp));</span>
+<span class="fc" id="L1866">                        metrics.removeSensor(partitionLeadMetricName(tp));</span>
+<span class="fc" id="L1867">                        metrics.removeMetric(partitionPreferredReadReplicaMetricName(tp));</span>
+                    }
+<span class="fc" id="L1869">                }</span>
+
+<span class="fc bfc" id="L1871" title="All 2 branches covered.">                for (TopicPartition tp : newAssignedPartitions) {</span>
+<span class="fc bfc" id="L1872" title="All 2 branches covered.">                    if (!this.assignedPartitions.contains(tp)) {</span>
+<span class="fc" id="L1873">                        MetricName metricName = partitionPreferredReadReplicaMetricName(tp);</span>
+<span class="pc bpc" id="L1874" title="1 of 2 branches missed.">                        if (metrics.metric(metricName) == null) {</span>
+<span class="fc" id="L1875">                            metrics.addMetric(</span>
+                                metricName,
+<span class="nc" id="L1877">                                (Gauge&lt;Integer&gt;) (config, now) -&gt; subscription.preferredReadReplica(tp, 0L).orElse(-1)</span>
+                            );
+                        }
+                    }
+<span class="fc" id="L1881">                }</span>
+
+<span class="fc" id="L1883">                this.assignedPartitions = newAssignedPartitions;</span>
+<span class="fc" id="L1884">                this.assignmentId = newAssignmentId;</span>
+            }
+<span class="fc" id="L1886">        }</span>
+
+        private void recordPartitionLead(TopicPartition tp, long lead) {
+<span class="fc" id="L1889">            this.recordsFetchLead.record(lead);</span>
+
+<span class="fc" id="L1891">            String name = partitionLeadMetricName(tp);</span>
+<span class="fc" id="L1892">            Sensor recordsLead = this.metrics.getSensor(name);</span>
+<span class="fc bfc" id="L1893" title="All 2 branches covered.">            if (recordsLead == null) {</span>
+<span class="fc" id="L1894">                Map&lt;String, String&gt; metricTags = topicPartitionTags(tp);</span>
+
+<span class="fc" id="L1896">                recordsLead = this.metrics.sensor(name);</span>
+
+<span class="fc" id="L1898">                recordsLead.add(this.metrics.metricInstance(metricsRegistry.partitionRecordsLead, metricTags), new Value());</span>
+<span class="fc" id="L1899">                recordsLead.add(this.metrics.metricInstance(metricsRegistry.partitionRecordsLeadMin, metricTags), new Min());</span>
+<span class="fc" id="L1900">                recordsLead.add(this.metrics.metricInstance(metricsRegistry.partitionRecordsLeadAvg, metricTags), new Avg());</span>
+            }
+<span class="fc" id="L1902">            recordsLead.record(lead);</span>
+<span class="fc" id="L1903">        }</span>
+
+        private void recordPartitionLag(TopicPartition tp, long lag) {
+<span class="fc" id="L1906">            this.recordsFetchLag.record(lag);</span>
+
+<span class="fc" id="L1908">            String name = partitionLagMetricName(tp);</span>
+<span class="fc" id="L1909">            Sensor recordsLag = this.metrics.getSensor(name);</span>
+<span class="fc bfc" id="L1910" title="All 2 branches covered.">            if (recordsLag == null) {</span>
+<span class="fc" id="L1911">                Map&lt;String, String&gt; metricTags = topicPartitionTags(tp);</span>
+<span class="fc" id="L1912">                recordsLag = this.metrics.sensor(name);</span>
+
+<span class="fc" id="L1914">                recordsLag.add(this.metrics.metricInstance(metricsRegistry.partitionRecordsLag, metricTags), new Value());</span>
+<span class="fc" id="L1915">                recordsLag.add(this.metrics.metricInstance(metricsRegistry.partitionRecordsLagMax, metricTags), new Max());</span>
+<span class="fc" id="L1916">                recordsLag.add(this.metrics.metricInstance(metricsRegistry.partitionRecordsLagAvg, metricTags), new Avg());</span>
+            }
+<span class="fc" id="L1918">            recordsLag.record(lag);</span>
+<span class="fc" id="L1919">        }</span>
+
+        private static String partitionLagMetricName(TopicPartition tp) {
+<span class="fc" id="L1922">            return tp + &quot;.records-lag&quot;;</span>
+        }
+
+        private static String partitionLeadMetricName(TopicPartition tp) {
+<span class="fc" id="L1926">            return tp + &quot;.records-lead&quot;;</span>
+        }
+
+        private MetricName partitionPreferredReadReplicaMetricName(TopicPartition tp) {
+<span class="fc" id="L1930">            Map&lt;String, String&gt; metricTags = topicPartitionTags(tp);</span>
+<span class="fc" id="L1931">            return this.metrics.metricInstance(metricsRegistry.partitionPreferredReadReplica, metricTags);</span>
+        }
+
+        private Map&lt;String, String&gt; topicPartitionTags(TopicPartition tp) {
+<span class="fc" id="L1935">            Map&lt;String, String&gt; metricTags = new HashMap&lt;&gt;(2);</span>
+<span class="fc" id="L1936">            metricTags.put(&quot;topic&quot;, tp.topic().replace('.', '_'));</span>
+<span class="fc" id="L1937">            metricTags.put(&quot;partition&quot;, String.valueOf(tp.partition()));</span>
+<span class="fc" id="L1938">            return metricTags;</span>
+        }
+    }
+
+    @Override
+    public void close() {
+<span class="fc bfc" id="L1944" title="All 2 branches covered.">        if (nextInLineFetch != null)</span>
+<span class="fc" id="L1945">            nextInLineFetch.drain();</span>
+<span class="fc" id="L1946">        decompressionBufferSupplier.close();</span>
+<span class="fc" id="L1947">    }</span>
+
+    private Set&lt;String&gt; topicsForPartitions(Collection&lt;TopicPartition&gt; partitions) {
+<span class="fc" id="L1950">        return partitions.stream().map(TopicPartition::topic).collect(Collectors.toSet());</span>
+    }
+
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

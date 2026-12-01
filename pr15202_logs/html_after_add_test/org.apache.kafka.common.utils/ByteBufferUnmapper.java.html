@@ -1,0 +1,139 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>ByteBufferUnmapper.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">clients</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.common.utils</a> &gt; <span class="el_source">ByteBufferUnmapper.java</span></div><h1>ByteBufferUnmapper.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.apache.kafka.common.utils;
+
+import java.io.IOException;
+import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.nio.ByteBuffer;
+
+import static java.lang.invoke.MethodHandles.constant;
+import static java.lang.invoke.MethodHandles.dropArguments;
+import static java.lang.invoke.MethodHandles.filterReturnValue;
+import static java.lang.invoke.MethodHandles.guardWithTest;
+import static java.lang.invoke.MethodHandles.lookup;
+import static java.lang.invoke.MethodType.methodType;
+
+/**
+ * Provides a mechanism to unmap mapped and direct byte buffers.
+ *
+ * The implementation was inspired by the one in Lucene's MMapDirectory.
+ */
+public final class ByteBufferUnmapper {
+
+    // null if unmap is not supported
+    private static final MethodHandle UNMAP;
+
+    // null if unmap is supported
+    private static final RuntimeException UNMAP_NOT_SUPPORTED_EXCEPTION;
+
+    static {
+<span class="nc" id="L48">        Object unmap = null;</span>
+<span class="nc" id="L49">        RuntimeException exception = null;</span>
+        try {
+<span class="nc" id="L51">            unmap = lookupUnmapMethodHandle();</span>
+<span class="nc" id="L52">        } catch (RuntimeException e) {</span>
+<span class="nc" id="L53">            exception = e;</span>
+<span class="nc" id="L54">        }</span>
+<span class="nc bnc" id="L55" title="All 2 branches missed.">        if (unmap != null) {</span>
+<span class="nc" id="L56">            UNMAP = (MethodHandle) unmap;</span>
+<span class="nc" id="L57">            UNMAP_NOT_SUPPORTED_EXCEPTION = null;</span>
+        } else {
+<span class="nc" id="L59">            UNMAP = null;</span>
+<span class="nc" id="L60">            UNMAP_NOT_SUPPORTED_EXCEPTION = exception;</span>
+        }
+<span class="nc" id="L62">    }</span>
+
+    private ByteBufferUnmapper() {}
+
+    /**
+     * Unmap the provided mapped or direct byte buffer.
+     *
+     * This buffer cannot be referenced after this call, so it's highly recommended that any fields referencing it
+     * should be set to null.
+     *
+     * @throws IllegalArgumentException if buffer is not mapped or direct.
+     */
+    public static void unmap(String resourceDescription, ByteBuffer buffer) throws IOException {
+<span class="nc bnc" id="L75" title="All 2 branches missed.">        if (!buffer.isDirect())</span>
+<span class="nc" id="L76">            throw new IllegalArgumentException(&quot;Unmapping only works with direct buffers&quot;);</span>
+<span class="nc bnc" id="L77" title="All 2 branches missed.">        if (UNMAP == null)</span>
+<span class="nc" id="L78">            throw UNMAP_NOT_SUPPORTED_EXCEPTION;</span>
+
+        try {
+<span class="nc" id="L81">            UNMAP.invokeExact(buffer);</span>
+<span class="nc" id="L82">        } catch (Throwable throwable) {</span>
+<span class="nc" id="L83">            throw new IOException(&quot;Unable to unmap the mapped buffer: &quot; + resourceDescription, throwable);</span>
+<span class="nc" id="L84">        }</span>
+<span class="nc" id="L85">    }</span>
+
+    private static MethodHandle lookupUnmapMethodHandle() {
+<span class="nc" id="L88">        final MethodHandles.Lookup lookup = lookup();</span>
+        try {
+<span class="nc bnc" id="L90" title="All 2 branches missed.">            if (Java.IS_JAVA9_COMPATIBLE)</span>
+<span class="nc" id="L91">                return unmapJava9(lookup);</span>
+            else
+<span class="nc" id="L93">                return unmapJava7Or8(lookup);</span>
+<span class="nc" id="L94">        } catch (ReflectiveOperationException | RuntimeException e1) {</span>
+<span class="nc" id="L95">            throw new UnsupportedOperationException(&quot;Unmapping is not supported on this platform, because internal &quot; +</span>
+                &quot;Java APIs are not compatible with this Kafka version&quot;, e1);
+        }
+    }
+
+    private static MethodHandle unmapJava7Or8(MethodHandles.Lookup lookup) throws ReflectiveOperationException {
+        /* &quot;Compile&quot; a MethodHandle that is roughly equivalent to the following lambda:
+         *
+         * (ByteBuffer buffer) -&gt; {
+         *   sun.misc.Cleaner cleaner = ((java.nio.DirectByteBuffer) byteBuffer).cleaner();
+         *   if (nonNull(cleaner))
+         *     cleaner.clean();
+         *   else
+         *     noop(cleaner); // the noop is needed because MethodHandles#guardWithTest always needs both if and else
+         * }
+         */
+<span class="nc" id="L111">        Class&lt;?&gt; directBufferClass = Class.forName(&quot;java.nio.DirectByteBuffer&quot;);</span>
+<span class="nc" id="L112">        Method m = directBufferClass.getMethod(&quot;cleaner&quot;);</span>
+<span class="nc" id="L113">        m.setAccessible(true);</span>
+<span class="nc" id="L114">        MethodHandle directBufferCleanerMethod = lookup.unreflect(m);</span>
+<span class="nc" id="L115">        Class&lt;?&gt; cleanerClass = directBufferCleanerMethod.type().returnType();</span>
+<span class="nc" id="L116">        MethodHandle cleanMethod = lookup.findVirtual(cleanerClass, &quot;clean&quot;, methodType(void.class));</span>
+<span class="nc" id="L117">        MethodHandle nonNullTest = lookup.findStatic(ByteBufferUnmapper.class, &quot;nonNull&quot;,</span>
+<span class="nc" id="L118">                methodType(boolean.class, Object.class)).asType(methodType(boolean.class, cleanerClass));</span>
+<span class="nc" id="L119">        MethodHandle noop = dropArguments(constant(Void.class, null).asType(methodType(void.class)), 0, cleanerClass);</span>
+<span class="nc" id="L120">        MethodHandle unmapper = filterReturnValue(directBufferCleanerMethod, guardWithTest(nonNullTest, cleanMethod, noop))</span>
+<span class="nc" id="L121">                .asType(methodType(void.class, ByteBuffer.class));</span>
+<span class="nc" id="L122">        return unmapper;</span>
+    }
+
+    private static MethodHandle unmapJava9(MethodHandles.Lookup lookup) throws ReflectiveOperationException {
+<span class="nc" id="L126">        Class&lt;?&gt; unsafeClass = Class.forName(&quot;sun.misc.Unsafe&quot;);</span>
+<span class="nc" id="L127">        MethodHandle unmapper = lookup.findVirtual(unsafeClass, &quot;invokeCleaner&quot;,</span>
+<span class="nc" id="L128">                methodType(void.class, ByteBuffer.class));</span>
+<span class="nc" id="L129">        Field f = unsafeClass.getDeclaredField(&quot;theUnsafe&quot;);</span>
+<span class="nc" id="L130">        f.setAccessible(true);</span>
+<span class="nc" id="L131">        Object theUnsafe = f.get(null);</span>
+<span class="nc" id="L132">        return unmapper.bindTo(theUnsafe);</span>
+    }
+
+    private static boolean nonNull(Object o) {
+<span class="nc bnc" id="L136" title="All 2 branches missed.">        return o != null;</span>
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>
