@@ -1,0 +1,267 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>HighAvailabilityTaskAssignor.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">streams</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.streams.processor.internals.assignment</a> &gt; <span class="el_source">HighAvailabilityTaskAssignor.java</span></div><h1>HighAvailabilityTaskAssignor.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.streams.processor.internals.assignment;
+
+import org.apache.kafka.streams.processor.TaskId;
+import org.apache.kafka.streams.processor.internals.Task;
+import org.apache.kafka.streams.processor.internals.assignment.AssignorConfiguration.AssignmentConfigs;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.util.HashMap;
+import java.util.Iterator;
+import java.util.Map;
+import java.util.Set;
+import java.util.SortedMap;
+import java.util.SortedSet;
+import java.util.TreeMap;
+import java.util.TreeSet;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BiConsumer;
+import java.util.function.Function;
+import java.util.stream.Collectors;
+
+import static org.apache.kafka.common.utils.Utils.diff;
+import static org.apache.kafka.streams.processor.internals.assignment.TaskMovement.assignActiveTaskMovements;
+import static org.apache.kafka.streams.processor.internals.assignment.TaskMovement.assignStandbyTaskMovements;
+
+<span class="nc" id="L43">public class HighAvailabilityTaskAssignor implements TaskAssignor {</span>
+<span class="nc" id="L44">    private static final Logger log = LoggerFactory.getLogger(HighAvailabilityTaskAssignor.class);</span>
+
+    @Override
+    public boolean assign(final Map&lt;UUID, ClientState&gt; clients,
+                          final Set&lt;TaskId&gt; allTaskIds,
+                          final Set&lt;TaskId&gt; statefulTaskIds,
+                          final AssignmentConfigs configs) {
+<span class="nc" id="L51">        final SortedSet&lt;TaskId&gt; statefulTasks = new TreeSet&lt;&gt;(statefulTaskIds);</span>
+<span class="nc" id="L52">        final TreeMap&lt;UUID, ClientState&gt; clientStates = new TreeMap&lt;&gt;(clients);</span>
+
+<span class="nc" id="L54">        assignActiveStatefulTasks(clientStates, statefulTasks);</span>
+
+<span class="nc" id="L56">        assignStandbyReplicaTasks(</span>
+            clientStates,
+            statefulTasks,
+            configs.numStandbyReplicas
+        );
+
+<span class="nc" id="L62">        final AtomicInteger remainingWarmupReplicas = new AtomicInteger(configs.maxWarmupReplicas);</span>
+
+<span class="nc" id="L64">        final Map&lt;TaskId, SortedSet&lt;UUID&gt;&gt; tasksToCaughtUpClients = tasksToCaughtUpClients(</span>
+            statefulTasks,
+            clientStates,
+            configs.acceptableRecoveryLag
+        );
+
+        // We temporarily need to know which standby tasks were intended as warmups
+        // for active tasks, so that we don't move them (again) when we plan standby
+        // task movements. We can then immediately treat warmups exactly the same as
+        // hot-standby replicas, so we just track it right here as metadata, rather
+        // than add &quot;warmup&quot; assignments to ClientState, for example.
+<span class="nc" id="L75">        final Map&lt;UUID, Set&lt;TaskId&gt;&gt; warmups = new TreeMap&lt;&gt;();</span>
+
+<span class="nc" id="L77">        final int neededActiveTaskMovements = assignActiveTaskMovements(</span>
+            tasksToCaughtUpClients,
+            clientStates,
+            warmups,
+            remainingWarmupReplicas
+        );
+
+<span class="nc" id="L84">        final int neededStandbyTaskMovements = assignStandbyTaskMovements(</span>
+            tasksToCaughtUpClients,
+            clientStates,
+            remainingWarmupReplicas,
+            warmups
+        );
+
+<span class="nc" id="L91">        assignStatelessActiveTasks(clientStates, diff(TreeSet::new, allTaskIds, statefulTasks));</span>
+
+<span class="nc bnc" id="L93" title="All 2 branches missed.">        final boolean probingRebalanceNeeded = neededActiveTaskMovements + neededStandbyTaskMovements &gt; 0;</span>
+
+<span class="nc" id="L95">        log.info(&quot;Decided on assignment: &quot; +</span>
+                     clientStates +
+                     &quot; with&quot; +
+<span class="nc bnc" id="L98" title="All 2 branches missed.">                     (probingRebalanceNeeded ? &quot;&quot; : &quot; no&quot;) +</span>
+                     &quot; followup probing rebalance.&quot;);
+
+<span class="nc" id="L101">        return probingRebalanceNeeded;</span>
+    }
+
+    private static void assignActiveStatefulTasks(final SortedMap&lt;UUID, ClientState&gt; clientStates,
+                                                  final SortedSet&lt;TaskId&gt; statefulTasks) {
+<span class="nc" id="L106">        Iterator&lt;ClientState&gt; clientStateIterator = null;</span>
+<span class="nc bnc" id="L107" title="All 2 branches missed.">        for (final TaskId task : statefulTasks) {</span>
+<span class="nc bnc" id="L108" title="All 4 branches missed.">            if (clientStateIterator == null || !clientStateIterator.hasNext()) {</span>
+<span class="nc" id="L109">                clientStateIterator = clientStates.values().iterator();</span>
+            }
+<span class="nc" id="L111">            clientStateIterator.next().assignActive(task);</span>
+<span class="nc" id="L112">        }</span>
+
+<span class="nc" id="L114">        balanceTasksOverThreads(</span>
+            clientStates,
+            ClientState::activeTasks,
+            ClientState::unassignActive,
+            ClientState::assignActive
+        );
+<span class="nc" id="L120">    }</span>
+
+    private static void assignStandbyReplicaTasks(final TreeMap&lt;UUID, ClientState&gt; clientStates,
+                                                  final Set&lt;TaskId&gt; statefulTasks,
+                                                  final int numStandbyReplicas) {
+<span class="nc" id="L125">        final Map&lt;TaskId, Integer&gt; tasksToRemainingStandbys =</span>
+<span class="nc" id="L126">            statefulTasks.stream().collect(Collectors.toMap(task -&gt; task, t -&gt; numStandbyReplicas));</span>
+
+<span class="nc" id="L128">        final ConstrainedPrioritySet standbyTaskClientsByTaskLoad = new ConstrainedPrioritySet(</span>
+<span class="nc bnc" id="L129" title="All 2 branches missed.">            (client, task) -&gt; !clientStates.get(client).hasAssignedTask(task),</span>
+<span class="nc" id="L130">            client -&gt; clientStates.get(client).assignedTaskLoad()</span>
+        );
+<span class="nc" id="L132">        standbyTaskClientsByTaskLoad.offerAll(clientStates.keySet());</span>
+
+<span class="nc bnc" id="L134" title="All 2 branches missed.">        for (final TaskId task : statefulTasks) {</span>
+<span class="nc" id="L135">            int numRemainingStandbys = tasksToRemainingStandbys.get(task);</span>
+<span class="nc bnc" id="L136" title="All 2 branches missed.">            while (numRemainingStandbys &gt; 0) {</span>
+<span class="nc" id="L137">                final UUID client = standbyTaskClientsByTaskLoad.poll(task);</span>
+<span class="nc bnc" id="L138" title="All 2 branches missed.">                if (client == null) {</span>
+<span class="nc" id="L139">                    break;</span>
+                }
+<span class="nc" id="L141">                clientStates.get(client).assignStandby(task);</span>
+<span class="nc" id="L142">                numRemainingStandbys--;</span>
+<span class="nc" id="L143">                standbyTaskClientsByTaskLoad.offer(client);</span>
+<span class="nc" id="L144">            }</span>
+
+<span class="nc bnc" id="L146" title="All 2 branches missed.">            if (numRemainingStandbys &gt; 0) {</span>
+<span class="nc" id="L147">                log.warn(&quot;Unable to assign {} of {} standby tasks for task [{}]. &quot; +</span>
+                             &quot;There is not enough available capacity. You should &quot; +
+                             &quot;increase the number of application instances &quot; +
+                             &quot;to maintain the requested number of standby replicas.&quot;,
+<span class="nc" id="L151">                         numRemainingStandbys, numStandbyReplicas, task);</span>
+            }
+<span class="nc" id="L153">        }</span>
+
+<span class="nc" id="L155">        balanceTasksOverThreads(</span>
+            clientStates,
+            ClientState::standbyTasks,
+            ClientState::unassignStandby,
+            ClientState::assignStandby
+        );
+<span class="nc" id="L161">    }</span>
+
+    private static void balanceTasksOverThreads(final SortedMap&lt;UUID, ClientState&gt; clientStates,
+                                                final Function&lt;ClientState, Set&lt;TaskId&gt;&gt; currentAssignmentAccessor,
+                                                final BiConsumer&lt;ClientState, TaskId&gt; taskUnassignor,
+                                                final BiConsumer&lt;ClientState, TaskId&gt; taskAssignor) {
+<span class="nc" id="L167">        boolean keepBalancing = true;</span>
+<span class="nc bnc" id="L168" title="All 2 branches missed.">        while (keepBalancing) {</span>
+<span class="nc" id="L169">            keepBalancing = false;</span>
+<span class="nc bnc" id="L170" title="All 2 branches missed.">            for (final Map.Entry&lt;UUID, ClientState&gt; sourceEntry : clientStates.entrySet()) {</span>
+<span class="nc" id="L171">                final UUID sourceClient = sourceEntry.getKey();</span>
+<span class="nc" id="L172">                final ClientState sourceClientState = sourceEntry.getValue();</span>
+
+<span class="nc bnc" id="L174" title="All 2 branches missed.">                for (final Map.Entry&lt;UUID, ClientState&gt; destinationEntry : clientStates.entrySet()) {</span>
+<span class="nc" id="L175">                    final UUID destinationClient = destinationEntry.getKey();</span>
+<span class="nc" id="L176">                    final ClientState destinationClientState = destinationEntry.getValue();</span>
+<span class="nc bnc" id="L177" title="All 2 branches missed.">                    if (sourceClient.equals(destinationClient)) {</span>
+<span class="nc" id="L178">                        continue;</span>
+                    }
+
+<span class="nc" id="L181">                    final Set&lt;TaskId&gt; sourceTasks = new TreeSet&lt;&gt;(currentAssignmentAccessor.apply(sourceClientState));</span>
+<span class="nc" id="L182">                    final Iterator&lt;TaskId&gt; sourceIterator = sourceTasks.iterator();</span>
+<span class="nc bnc" id="L183" title="All 4 branches missed.">                    while (shouldMoveATask(sourceClientState, destinationClientState) &amp;&amp; sourceIterator.hasNext()) {</span>
+<span class="nc" id="L184">                        final TaskId taskToMove = sourceIterator.next();</span>
+<span class="nc bnc" id="L185" title="All 2 branches missed.">                        final boolean canMove = !destinationClientState.hasAssignedTask(taskToMove);</span>
+<span class="nc bnc" id="L186" title="All 2 branches missed.">                        if (canMove) {</span>
+<span class="nc" id="L187">                            taskUnassignor.accept(sourceClientState, taskToMove);</span>
+<span class="nc" id="L188">                            taskAssignor.accept(destinationClientState, taskToMove);</span>
+<span class="nc" id="L189">                            keepBalancing = true;</span>
+                        }
+<span class="nc" id="L191">                    }</span>
+<span class="nc" id="L192">                }</span>
+<span class="nc" id="L193">            }</span>
+        }
+<span class="nc" id="L195">    }</span>
+
+    private static boolean shouldMoveATask(final ClientState sourceClientState,
+                                           final ClientState destinationClientState) {
+<span class="nc" id="L199">        final double skew = sourceClientState.assignedTaskLoad() - destinationClientState.assignedTaskLoad();</span>
+
+<span class="nc bnc" id="L201" title="All 2 branches missed.">        if (skew &lt;= 0) {</span>
+<span class="nc" id="L202">            return false;</span>
+        }
+
+<span class="nc" id="L205">        final double proposedAssignedTasksPerStreamThreadAtDestination =</span>
+<span class="nc" id="L206">            (destinationClientState.assignedTaskCount() + 1.0) / destinationClientState.capacity();</span>
+<span class="nc" id="L207">        final double proposedAssignedTasksPerStreamThreadAtSource =</span>
+<span class="nc" id="L208">            (sourceClientState.assignedTaskCount() - 1.0) / sourceClientState.capacity();</span>
+<span class="nc" id="L209">        final double proposedSkew = proposedAssignedTasksPerStreamThreadAtSource - proposedAssignedTasksPerStreamThreadAtDestination;</span>
+
+<span class="nc bnc" id="L211" title="All 2 branches missed.">        if (proposedSkew &lt; 0) {</span>
+            // then the move would only create an imbalance in the other direction.
+<span class="nc" id="L213">            return false;</span>
+        }
+        // we should only move a task if doing so would actually improve the skew.
+<span class="nc bnc" id="L216" title="All 2 branches missed.">        return proposedSkew &lt; skew;</span>
+    }
+
+    private static void assignStatelessActiveTasks(final TreeMap&lt;UUID, ClientState&gt; clientStates,
+                                                   final Iterable&lt;TaskId&gt; statelessTasks) {
+<span class="nc" id="L221">        final ConstrainedPrioritySet statelessActiveTaskClientsByTaskLoad = new ConstrainedPrioritySet(</span>
+<span class="nc" id="L222">            (client, task) -&gt; true,</span>
+<span class="nc" id="L223">            client -&gt; clientStates.get(client).activeTaskLoad()</span>
+        );
+<span class="nc" id="L225">        statelessActiveTaskClientsByTaskLoad.offerAll(clientStates.keySet());</span>
+
+<span class="nc bnc" id="L227" title="All 2 branches missed.">        for (final TaskId task : statelessTasks) {</span>
+<span class="nc" id="L228">            final UUID client = statelessActiveTaskClientsByTaskLoad.poll(task);</span>
+<span class="nc" id="L229">            final ClientState state = clientStates.get(client);</span>
+<span class="nc" id="L230">            state.assignActive(task);</span>
+<span class="nc" id="L231">            statelessActiveTaskClientsByTaskLoad.offer(client);</span>
+<span class="nc" id="L232">        }</span>
+<span class="nc" id="L233">    }</span>
+
+    private static Map&lt;TaskId, SortedSet&lt;UUID&gt;&gt; tasksToCaughtUpClients(final Set&lt;TaskId&gt; statefulTasks,
+                                                                       final Map&lt;UUID, ClientState&gt; clientStates,
+                                                                       final long acceptableRecoveryLag) {
+<span class="nc" id="L238">        final Map&lt;TaskId, SortedSet&lt;UUID&gt;&gt; taskToCaughtUpClients = new HashMap&lt;&gt;();</span>
+
+<span class="nc bnc" id="L240" title="All 2 branches missed.">        for (final TaskId task : statefulTasks) {</span>
+<span class="nc" id="L241">            final TreeSet&lt;UUID&gt; caughtUpClients = new TreeSet&lt;&gt;();</span>
+<span class="nc bnc" id="L242" title="All 2 branches missed.">            for (final Map.Entry&lt;UUID, ClientState&gt; clientEntry : clientStates.entrySet()) {</span>
+<span class="nc" id="L243">                final UUID client = clientEntry.getKey();</span>
+<span class="nc" id="L244">                final long taskLag = clientEntry.getValue().lagFor(task);</span>
+<span class="nc bnc" id="L245" title="All 6 branches missed.">                if (activeRunning(taskLag) || unbounded(acceptableRecoveryLag) || acceptable(acceptableRecoveryLag, taskLag)) {</span>
+<span class="nc" id="L246">                    caughtUpClients.add(client);</span>
+                }
+<span class="nc" id="L248">            }</span>
+<span class="nc" id="L249">            taskToCaughtUpClients.put(task, caughtUpClients);</span>
+<span class="nc" id="L250">        }</span>
+
+<span class="nc" id="L252">        return taskToCaughtUpClients;</span>
+    }
+
+    private static boolean unbounded(final long acceptableRecoveryLag) {
+<span class="nc bnc" id="L256" title="All 2 branches missed.">        return acceptableRecoveryLag == Long.MAX_VALUE;</span>
+    }
+
+    private static boolean acceptable(final long acceptableRecoveryLag, final long taskLag) {
+<span class="nc bnc" id="L260" title="All 4 branches missed.">        return taskLag &gt;= 0 &amp;&amp; taskLag &lt;= acceptableRecoveryLag;</span>
+    }
+
+    private static boolean activeRunning(final long taskLag) {
+<span class="nc bnc" id="L264" title="All 2 branches missed.">        return taskLag == Task.LATEST_OFFSET;</span>
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

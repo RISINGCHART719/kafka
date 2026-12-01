@@ -1,0 +1,1256 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>StreamThread.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">streams</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.streams.processor.internals</a> &gt; <span class="el_source">StreamThread.java</span></div><h1>StreamThread.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.streams.processor.internals;
+
+import org.apache.kafka.clients.admin.Admin;
+import org.apache.kafka.clients.consumer.Consumer;
+import org.apache.kafka.clients.consumer.ConsumerConfig;
+import org.apache.kafka.clients.consumer.ConsumerRebalanceListener;
+import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.kafka.clients.consumer.ConsumerRecords;
+import org.apache.kafka.clients.consumer.InvalidOffsetException;
+import org.apache.kafka.common.KafkaException;
+import org.apache.kafka.common.Metric;
+import org.apache.kafka.common.MetricName;
+import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.errors.UnsupportedVersionException;
+import org.apache.kafka.common.metrics.Sensor;
+import org.apache.kafka.common.serialization.ByteArrayDeserializer;
+import org.apache.kafka.common.utils.LogContext;
+import org.apache.kafka.common.utils.Time;
+import org.apache.kafka.streams.KafkaClientSupplier;
+import org.apache.kafka.streams.StreamsConfig;
+import org.apache.kafka.streams.TaskMetadata;
+import org.apache.kafka.streams.ThreadMetadata;
+import org.apache.kafka.streams.errors.StreamsException;
+import org.apache.kafka.streams.errors.TaskCorruptedException;
+import org.apache.kafka.streams.errors.TaskMigratedException;
+import org.apache.kafka.streams.internals.metrics.ClientMetrics;
+import org.apache.kafka.streams.processor.StateRestoreListener;
+import org.apache.kafka.streams.processor.TaskId;
+import org.apache.kafka.streams.processor.internals.assignment.AssignorError;
+import org.apache.kafka.streams.processor.internals.assignment.ReferenceContainer;
+import org.apache.kafka.streams.processor.internals.metrics.StreamsMetricsImpl;
+import org.apache.kafka.streams.processor.internals.metrics.ThreadMetrics;
+import org.apache.kafka.streams.state.internals.ThreadCache;
+import org.slf4j.Logger;
+
+import java.time.Duration;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.stream.Collectors;
+
+import static org.apache.kafka.streams.processor.internals.ClientUtils.getConsumerClientId;
+import static org.apache.kafka.streams.processor.internals.ClientUtils.getRestoreConsumerClientId;
+import static org.apache.kafka.streams.processor.internals.ClientUtils.getSharedAdminClientId;
+
+public class StreamThread extends Thread {
+
+    /**
+     * Stream thread states are the possible states that a stream thread can be in.
+     * A thread must only be in one state at a time
+     * The expected state transitions with the following defined states is:
+     *
+     * &lt;pre&gt;
+     *                 +-------------+
+     *          +&lt;---- | Created (0) |
+     *          |      +-----+-------+
+     *          |            |
+     *          |            v
+     *          |      +-----+-------+
+     *          +&lt;---- | Starting (1)|-----&gt;+
+     *          |      +-----+-------+      |
+     *          |                           |
+     *          |            +&lt;----------+  |
+     *          |            |           |  |
+     *          |            v           |  |
+     *          |      +-----+-------+   |  |
+     *          +&lt;---- | Partitions  | --+  |
+     *          |      | Revoked (2) | &lt;----+
+     *          |      +-----+-------+      |
+     *          |           |  ^            |
+     *          |           v  |            |
+     *          |      +-----+-------+      |
+     *          +&lt;---- | Partitions  |      |
+     *          |      | Assigned (3)| &lt;----+
+     *          |      +-----+-------+      |
+     *          |            |              |
+     *          |            +&lt;----------+  |
+     *          |            |           |  |
+     *          |            v           |  |
+     *          |      +-----+-------+   |  |
+     *          |      |             | --+  |
+     *          |      | Running (4) | ----&gt;+
+     *          |      +-----+-------+
+     *          |            |
+     *          |            v
+     *          |      +-----+-------+
+     *          +----&gt; | Pending     |
+     *                 | Shutdown (5)|
+     *                 +-----+-------+
+     *                       |
+     *                       v
+     *                 +-----+-------+
+     *                 | Dead (6)    |
+     *                 +-------------+
+     * &lt;/pre&gt;
+     *
+     * Note the following:
+     * &lt;ul&gt;
+     *     &lt;li&gt;Any state can go to PENDING_SHUTDOWN. That is because streams can be closed at any time.&lt;/li&gt;
+     *     &lt;li&gt;
+     *         State PENDING_SHUTDOWN may want to transit to some other states other than DEAD,
+     *         in the corner case when the shutdown is triggered while the thread is still in the rebalance loop.
+     *         In this case we will forbid the transition but will not treat as an error.
+     *     &lt;/li&gt;
+     *     &lt;li&gt;
+     *         State PARTITIONS_REVOKED may want transit to itself indefinitely, in the corner case when
+     *         the coordinator repeatedly fails in-between revoking partitions and assigning new partitions.
+     *         Also during streams instance start up PARTITIONS_REVOKED may want to transit to itself as well.
+     *         In this case we will allow the transition but it will be a no-op as the set of revoked partitions
+     *         should be empty.
+     *     &lt;/li&gt;
+     * &lt;/ul&gt;
+     */
+<span class="nc" id="L139">    public enum State implements ThreadStateTransitionValidator {</span>
+
+<span class="nc" id="L141">        CREATED(1, 5),                    // 0</span>
+<span class="nc" id="L142">        STARTING(2, 3, 5),                // 1</span>
+<span class="nc" id="L143">        PARTITIONS_REVOKED(2, 3, 5),      // 2</span>
+<span class="nc" id="L144">        PARTITIONS_ASSIGNED(2, 3, 4, 5),  // 3</span>
+<span class="nc" id="L145">        RUNNING(2, 3, 4, 5),              // 4</span>
+<span class="nc" id="L146">        PENDING_SHUTDOWN(6),              // 5</span>
+<span class="nc" id="L147">        DEAD;                             // 6</span>
+
+<span class="nc" id="L149">        private final Set&lt;Integer&gt; validTransitions = new HashSet&lt;&gt;();</span>
+
+<span class="nc" id="L151">        State(final Integer... validTransitions) {</span>
+<span class="nc" id="L152">            this.validTransitions.addAll(Arrays.asList(validTransitions));</span>
+<span class="nc" id="L153">        }</span>
+
+        public boolean isAlive() {
+<span class="nc bnc" id="L156" title="All 8 branches missed.">            return equals(RUNNING) || equals(STARTING) || equals(PARTITIONS_REVOKED) || equals(PARTITIONS_ASSIGNED);</span>
+        }
+
+        @Override
+        public boolean isValidTransition(final ThreadStateTransitionValidator newState) {
+<span class="nc" id="L161">            final State tmpState = (State) newState;</span>
+<span class="nc" id="L162">            return validTransitions.contains(tmpState.ordinal());</span>
+        }
+    }
+
+    /**
+     * Listen to state change events
+     */
+    public interface StateListener {
+
+        /**
+         * Called when state changes
+         *
+         * @param thread   thread changing state
+         * @param newState current state
+         * @param oldState previous state
+         */
+        void onChange(final Thread thread, final ThreadStateTransitionValidator newState, final ThreadStateTransitionValidator oldState);
+    }
+
+    /**
+     * Set the {@link StreamThread.StateListener} to be notified when state changes. Note this API is internal to
+     * Kafka Streams and is not intended to be used by an external application.
+     */
+    public void setStateListener(final StreamThread.StateListener listener) {
+<span class="nc" id="L186">        stateListener = listener;</span>
+<span class="nc" id="L187">    }</span>
+
+    /**
+     * @return The state this instance is in
+     */
+    public State state() {
+        // we do not need to use the state lock since the variable is volatile
+<span class="nc" id="L194">        return state;</span>
+    }
+
+    void setPartitionAssignedTime(final long lastPartitionAssignedMs) {
+<span class="nc" id="L198">        this.lastPartitionAssignedMs = lastPartitionAssignedMs;</span>
+<span class="nc" id="L199">    }</span>
+
+    /**
+     * Sets the state
+     *
+     * @param newState New state
+     * @return The state prior to the call to setState, or null if the transition is invalid
+     */
+    State setState(final State newState) {
+        final State oldState;
+
+<span class="nc" id="L210">        synchronized (stateLock) {</span>
+<span class="nc" id="L211">            oldState = state;</span>
+
+<span class="nc bnc" id="L213" title="All 4 branches missed.">            if (state == State.PENDING_SHUTDOWN &amp;&amp; newState != State.DEAD) {</span>
+<span class="nc" id="L214">                log.debug(&quot;Ignoring request to transit from PENDING_SHUTDOWN to {}: &quot; +</span>
+                              &quot;only DEAD state is a valid next state&quot;, newState);
+                // when the state is already in PENDING_SHUTDOWN, all other transitions will be
+                // refused but we do not throw exception here
+<span class="nc" id="L218">                return null;</span>
+<span class="nc bnc" id="L219" title="All 2 branches missed.">            } else if (state == State.DEAD) {</span>
+<span class="nc" id="L220">                log.debug(&quot;Ignoring request to transit from DEAD to {}: &quot; +</span>
+                              &quot;no valid next state after DEAD&quot;, newState);
+                // when the state is already in NOT_RUNNING, all its transitions
+                // will be refused but we do not throw exception here
+<span class="nc" id="L224">                return null;</span>
+<span class="nc bnc" id="L225" title="All 2 branches missed.">            } else if (!state.isValidTransition(newState)) {</span>
+<span class="nc" id="L226">                log.error(&quot;Unexpected state transition from {} to {}&quot;, oldState, newState);</span>
+<span class="nc" id="L227">                throw new StreamsException(logPrefix + &quot;Unexpected state transition from &quot; + oldState + &quot; to &quot; + newState);</span>
+            } else {
+<span class="nc" id="L229">                log.info(&quot;State transition from {} to {}&quot;, oldState, newState);</span>
+            }
+
+<span class="nc" id="L232">            state = newState;</span>
+<span class="nc bnc" id="L233" title="All 2 branches missed.">            if (newState == State.RUNNING) {</span>
+<span class="nc" id="L234">                updateThreadMetadata(taskManager.activeTaskMap(), taskManager.standbyTaskMap());</span>
+            }
+
+<span class="nc" id="L237">            stateLock.notifyAll();</span>
+<span class="nc" id="L238">        }</span>
+
+<span class="nc bnc" id="L240" title="All 2 branches missed.">        if (stateListener != null) {</span>
+<span class="nc" id="L241">            stateListener.onChange(this, state, oldState);</span>
+        }
+
+<span class="nc" id="L244">        return oldState;</span>
+    }
+
+    public boolean isRunning() {
+<span class="nc" id="L248">        synchronized (stateLock) {</span>
+<span class="nc" id="L249">            return state.isAlive();</span>
+        }
+    }
+
+    private final Time time;
+    private final Logger log;
+    private final String logPrefix;
+    public final Object stateLock;
+    private final Duration pollTime;
+    private final long commitTimeMs;
+    private final int maxPollTimeMs;
+    private final String originalReset;
+    private final TaskManager taskManager;
+    private final AtomicLong nextProbingRebalanceMs;
+
+    private final StreamsMetricsImpl streamsMetrics;
+    private final Sensor commitSensor;
+    private final Sensor pollSensor;
+    private final Sensor pollRecordsSensor;
+    private final Sensor punctuateSensor;
+    private final Sensor processRecordsSensor;
+    private final Sensor processLatencySensor;
+    private final Sensor processRateSensor;
+    private final Sensor pollRatioSensor;
+    private final Sensor processRatioSensor;
+    private final Sensor punctuateRatioSensor;
+    private final Sensor commitRatioSensor;
+    private final Sensor failedStreamThreadSensor;
+
+    private static final long LOG_SUMMARY_INTERVAL_MS = 2 * 60 * 1000L; // log a summary of processing every 2 minutes
+<span class="nc" id="L279">    private long lastLogSummaryMs = -1L;</span>
+<span class="nc" id="L280">    private long totalRecordsProcessedSinceLastSummary = 0L;</span>
+<span class="nc" id="L281">    private long totalPunctuatorsSinceLastSummary = 0L;</span>
+<span class="nc" id="L282">    private long totalCommittedSinceLastSummary = 0L;</span>
+
+    private long now;
+    private long lastPollMs;
+    private long lastCommitMs;
+<span class="nc" id="L287">    private long lastPartitionAssignedMs = -1L;</span>
+    private int numIterations;
+<span class="nc" id="L289">    private volatile State state = State.CREATED;</span>
+    private volatile ThreadMetadata threadMetadata;
+    private StreamThread.StateListener stateListener;
+    private final Optional&lt;String&gt; getGroupInstanceID;
+
+    private final ChangelogReader changelogReader;
+    private final ConsumerRebalanceListener rebalanceListener;
+    private final Consumer&lt;byte[], byte[]&gt; mainConsumer;
+    private final Consumer&lt;byte[], byte[]&gt; restoreConsumer;
+    private final Admin adminClient;
+    private final InternalTopologyBuilder builder;
+    private final java.util.function.Consumer&lt;Long&gt; cacheResizer;
+
+    private java.util.function.Consumer&lt;Throwable&gt; streamsUncaughtExceptionHandler;
+    private final Runnable shutdownErrorHook;
+    private final AtomicInteger assignmentErrorCode;
+    private final AtomicLong cacheResizeSize;
+    private final AtomicBoolean leaveGroupRequested;
+
+    public static StreamThread create(final InternalTopologyBuilder builder,
+                                      final StreamsConfig config,
+                                      final KafkaClientSupplier clientSupplier,
+                                      final Admin adminClient,
+                                      final UUID processId,
+                                      final String clientId,
+                                      final StreamsMetricsImpl streamsMetrics,
+                                      final Time time,
+                                      final StreamsMetadataState streamsMetadataState,
+                                      final long cacheSizeBytes,
+                                      final StateDirectory stateDirectory,
+                                      final StateRestoreListener userStateRestoreListener,
+                                      final int threadIdx,
+                                      final Runnable shutdownErrorHook,
+                                      final java.util.function.Consumer&lt;Throwable&gt; streamsUncaughtExceptionHandler) {
+<span class="nc" id="L323">        final String threadId = clientId + &quot;-StreamThread-&quot; + threadIdx;</span>
+
+<span class="nc" id="L325">        final String logPrefix = String.format(&quot;stream-thread [%s] &quot;, threadId);</span>
+<span class="nc" id="L326">        final LogContext logContext = new LogContext(logPrefix);</span>
+<span class="nc" id="L327">        final Logger log = logContext.logger(StreamThread.class);</span>
+
+<span class="nc" id="L329">        final ReferenceContainer referenceContainer = new ReferenceContainer();</span>
+<span class="nc" id="L330">        referenceContainer.adminClient = adminClient;</span>
+<span class="nc" id="L331">        referenceContainer.streamsMetadataState = streamsMetadataState;</span>
+<span class="nc" id="L332">        referenceContainer.time = time;</span>
+
+<span class="nc" id="L334">        log.info(&quot;Creating restore consumer client&quot;);</span>
+<span class="nc" id="L335">        final Map&lt;String, Object&gt; restoreConsumerConfigs = config.getRestoreConsumerConfigs(getRestoreConsumerClientId(threadId));</span>
+<span class="nc" id="L336">        final Consumer&lt;byte[], byte[]&gt; restoreConsumer = clientSupplier.getRestoreConsumer(restoreConsumerConfigs);</span>
+
+<span class="nc" id="L338">        final StoreChangelogReader changelogReader = new StoreChangelogReader(</span>
+            time,
+            config,
+            logContext,
+            adminClient,
+            restoreConsumer,
+            userStateRestoreListener
+        );
+
+<span class="nc" id="L347">        final ThreadCache cache = new ThreadCache(logContext, cacheSizeBytes, streamsMetrics);</span>
+
+<span class="nc" id="L349">        final ActiveTaskCreator activeTaskCreator = new ActiveTaskCreator(</span>
+            builder,
+            config,
+            streamsMetrics,
+            stateDirectory,
+            changelogReader,
+            cache,
+            time,
+            clientSupplier,
+            threadId,
+            processId,
+            log
+        );
+<span class="nc" id="L362">        final StandbyTaskCreator standbyTaskCreator = new StandbyTaskCreator(</span>
+            builder,
+            config,
+            streamsMetrics,
+            stateDirectory,
+            changelogReader,
+            threadId,
+            log
+        );
+<span class="nc" id="L371">        final TaskManager taskManager = new TaskManager(</span>
+            time,
+            changelogReader,
+            processId,
+            logPrefix,
+            streamsMetrics,
+            activeTaskCreator,
+            standbyTaskCreator,
+            builder,
+            adminClient,
+            stateDirectory,
+<span class="nc" id="L382">            processingMode(config)</span>
+        );
+<span class="nc" id="L384">        referenceContainer.taskManager = taskManager;</span>
+
+<span class="nc" id="L386">        log.info(&quot;Creating consumer client&quot;);</span>
+<span class="nc" id="L387">        final String applicationId = config.getString(StreamsConfig.APPLICATION_ID_CONFIG);</span>
+<span class="nc" id="L388">        final Map&lt;String, Object&gt; consumerConfigs = config.getMainConsumerConfigs(applicationId, getConsumerClientId(threadId), threadIdx);</span>
+<span class="nc" id="L389">        consumerConfigs.put(StreamsConfig.InternalConfig.REFERENCE_CONTAINER_PARTITION_ASSIGNOR, referenceContainer);</span>
+
+<span class="nc" id="L391">        final String originalReset = (String) consumerConfigs.get(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG);</span>
+        // If there are any overrides, we never fall through to the consumer, but only handle offset management ourselves.
+<span class="nc bnc" id="L393" title="All 4 branches missed.">        if (!builder.latestResetTopicsPattern().pattern().isEmpty() || !builder.earliestResetTopicsPattern().pattern().isEmpty()) {</span>
+<span class="nc" id="L394">            consumerConfigs.put(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, &quot;none&quot;);</span>
+        }
+
+<span class="nc" id="L397">        final Consumer&lt;byte[], byte[]&gt; mainConsumer = clientSupplier.getConsumer(consumerConfigs);</span>
+<span class="nc" id="L398">        changelogReader.setMainConsumer(mainConsumer);</span>
+<span class="nc" id="L399">        taskManager.setMainConsumer(mainConsumer);</span>
+<span class="nc" id="L400">        referenceContainer.mainConsumer = mainConsumer;</span>
+
+<span class="nc" id="L402">        final StreamThread streamThread = new StreamThread(</span>
+            time,
+            config,
+            adminClient,
+            mainConsumer,
+            restoreConsumer,
+            changelogReader,
+            originalReset,
+            taskManager,
+            streamsMetrics,
+            builder,
+            threadId,
+            logContext,
+            referenceContainer.assignmentErrorCode,
+            referenceContainer.nextScheduledRebalanceMs,
+            shutdownErrorHook,
+            streamsUncaughtExceptionHandler,
+<span class="nc" id="L419">            cache::resize</span>
+        );
+
+<span class="nc" id="L422">        return streamThread.updateThreadMetadata(getSharedAdminClientId(clientId));</span>
+    }
+
+<span class="nc" id="L425">    public enum ProcessingMode {</span>
+<span class="nc" id="L426">        AT_LEAST_ONCE(&quot;AT_LEAST_ONCE&quot;),</span>
+
+<span class="nc" id="L428">        EXACTLY_ONCE_ALPHA(&quot;EXACTLY_ONCE_ALPHA&quot;),</span>
+
+<span class="nc" id="L430">        EXACTLY_ONCE_V2(&quot;EXACTLY_ONCE_V2&quot;);</span>
+
+        public final String name;
+
+<span class="nc" id="L434">        ProcessingMode(final String name) {</span>
+<span class="nc" id="L435">            this.name = name;</span>
+<span class="nc" id="L436">        }</span>
+    }
+
+    // Note: the below two methods are static methods here instead of methods on StreamsConfig because it's a public API
+
+    @SuppressWarnings(&quot;deprecation&quot;)
+    public static ProcessingMode processingMode(final StreamsConfig config) {
+<span class="nc bnc" id="L443" title="All 2 branches missed.">        if (StreamsConfig.EXACTLY_ONCE.equals(config.getString(StreamsConfig.PROCESSING_GUARANTEE_CONFIG))) {</span>
+<span class="nc" id="L444">            return StreamThread.ProcessingMode.EXACTLY_ONCE_ALPHA;</span>
+<span class="nc bnc" id="L445" title="All 2 branches missed.">        } else if (StreamsConfig.EXACTLY_ONCE_BETA.equals(config.getString(StreamsConfig.PROCESSING_GUARANTEE_CONFIG))) {</span>
+<span class="nc" id="L446">            return StreamThread.ProcessingMode.EXACTLY_ONCE_V2;</span>
+<span class="nc bnc" id="L447" title="All 2 branches missed.">        } else if (StreamsConfig.EXACTLY_ONCE_V2.equals(config.getString(StreamsConfig.PROCESSING_GUARANTEE_CONFIG))) {</span>
+<span class="nc" id="L448">            return StreamThread.ProcessingMode.EXACTLY_ONCE_V2;</span>
+        } else {
+<span class="nc" id="L450">            return StreamThread.ProcessingMode.AT_LEAST_ONCE;</span>
+        }
+    }
+
+    public static boolean eosEnabled(final StreamsConfig config) {
+<span class="nc" id="L455">        return eosEnabled(processingMode(config));</span>
+    }
+
+    public static boolean eosEnabled(final ProcessingMode processingMode) {
+<span class="nc bnc" id="L459" title="All 4 branches missed.">        return processingMode == ProcessingMode.EXACTLY_ONCE_ALPHA ||</span>
+            processingMode == ProcessingMode.EXACTLY_ONCE_V2;
+    }
+
+    public StreamThread(final Time time,
+                        final StreamsConfig config,
+                        final Admin adminClient,
+                        final Consumer&lt;byte[], byte[]&gt; mainConsumer,
+                        final Consumer&lt;byte[], byte[]&gt; restoreConsumer,
+                        final ChangelogReader changelogReader,
+                        final String originalReset,
+                        final TaskManager taskManager,
+                        final StreamsMetricsImpl streamsMetrics,
+                        final InternalTopologyBuilder builder,
+                        final String threadId,
+                        final LogContext logContext,
+                        final AtomicInteger assignmentErrorCode,
+                        final AtomicLong nextProbingRebalanceMs,
+                        final Runnable shutdownErrorHook,
+                        final java.util.function.Consumer&lt;Throwable&gt; streamsUncaughtExceptionHandler,
+                        final java.util.function.Consumer&lt;Long&gt; cacheResizer) {
+<span class="nc" id="L480">        super(threadId);</span>
+<span class="nc" id="L481">        this.stateLock = new Object();</span>
+<span class="nc" id="L482">        this.leaveGroupRequested = new AtomicBoolean(false);</span>
+<span class="nc" id="L483">        this.adminClient = adminClient;</span>
+<span class="nc" id="L484">        this.streamsMetrics = streamsMetrics;</span>
+<span class="nc" id="L485">        this.commitSensor = ThreadMetrics.commitSensor(threadId, streamsMetrics);</span>
+<span class="nc" id="L486">        this.pollSensor = ThreadMetrics.pollSensor(threadId, streamsMetrics);</span>
+<span class="nc" id="L487">        this.pollRecordsSensor = ThreadMetrics.pollRecordsSensor(threadId, streamsMetrics);</span>
+<span class="nc" id="L488">        this.pollRatioSensor = ThreadMetrics.pollRatioSensor(threadId, streamsMetrics);</span>
+<span class="nc" id="L489">        this.processLatencySensor = ThreadMetrics.processLatencySensor(threadId, streamsMetrics);</span>
+<span class="nc" id="L490">        this.processRecordsSensor = ThreadMetrics.processRecordsSensor(threadId, streamsMetrics);</span>
+<span class="nc" id="L491">        this.processRateSensor = ThreadMetrics.processRateSensor(threadId, streamsMetrics);</span>
+<span class="nc" id="L492">        this.processRatioSensor = ThreadMetrics.processRatioSensor(threadId, streamsMetrics);</span>
+<span class="nc" id="L493">        this.punctuateSensor = ThreadMetrics.punctuateSensor(threadId, streamsMetrics);</span>
+<span class="nc" id="L494">        this.punctuateRatioSensor = ThreadMetrics.punctuateRatioSensor(threadId, streamsMetrics);</span>
+<span class="nc" id="L495">        this.commitRatioSensor = ThreadMetrics.commitRatioSensor(threadId, streamsMetrics);</span>
+<span class="nc" id="L496">        this.failedStreamThreadSensor = ClientMetrics.failedStreamThreadSensor(streamsMetrics);</span>
+<span class="nc" id="L497">        this.assignmentErrorCode = assignmentErrorCode;</span>
+<span class="nc" id="L498">        this.cacheResizeSize = new AtomicLong(-1L);</span>
+<span class="nc" id="L499">        this.shutdownErrorHook = shutdownErrorHook;</span>
+<span class="nc" id="L500">        this.streamsUncaughtExceptionHandler = streamsUncaughtExceptionHandler;</span>
+<span class="nc" id="L501">        this.cacheResizer = cacheResizer;</span>
+
+        // The following sensors are created here but their references are not stored in this object, since within
+        // this object they are not recorded. The sensors are created here so that the stream threads starts with all
+        // its metrics initialised. Otherwise, those sensors would have been created during processing, which could
+        // lead to missing metrics. If no task were created, the metrics for created and closed
+        // tasks would never be added to the metrics.
+<span class="nc" id="L508">        ThreadMetrics.createTaskSensor(threadId, streamsMetrics);</span>
+<span class="nc" id="L509">        ThreadMetrics.closeTaskSensor(threadId, streamsMetrics);</span>
+
+<span class="nc" id="L511">        this.time = time;</span>
+<span class="nc" id="L512">        this.builder = builder;</span>
+<span class="nc" id="L513">        this.logPrefix = logContext.logPrefix();</span>
+<span class="nc" id="L514">        this.log = logContext.logger(StreamThread.class);</span>
+<span class="nc" id="L515">        this.rebalanceListener = new StreamsRebalanceListener(time, taskManager, this, this.log, this.assignmentErrorCode);</span>
+<span class="nc" id="L516">        this.taskManager = taskManager;</span>
+<span class="nc" id="L517">        this.restoreConsumer = restoreConsumer;</span>
+<span class="nc" id="L518">        this.mainConsumer = mainConsumer;</span>
+<span class="nc" id="L519">        this.changelogReader = changelogReader;</span>
+<span class="nc" id="L520">        this.originalReset = originalReset;</span>
+<span class="nc" id="L521">        this.nextProbingRebalanceMs = nextProbingRebalanceMs;</span>
+<span class="nc" id="L522">        this.getGroupInstanceID = mainConsumer.groupMetadata().groupInstanceId();</span>
+
+<span class="nc" id="L524">        this.pollTime = Duration.ofMillis(config.getLong(StreamsConfig.POLL_MS_CONFIG));</span>
+<span class="nc" id="L525">        final int dummyThreadIdx = 1;</span>
+<span class="nc" id="L526">        this.maxPollTimeMs = new InternalConsumerConfig(config.getMainConsumerConfigs(&quot;dummyGroupId&quot;, &quot;dummyClientId&quot;, dummyThreadIdx))</span>
+<span class="nc" id="L527">            .getInt(ConsumerConfig.MAX_POLL_INTERVAL_MS_CONFIG);</span>
+<span class="nc" id="L528">        this.commitTimeMs = config.getLong(StreamsConfig.COMMIT_INTERVAL_MS_CONFIG);</span>
+
+<span class="nc" id="L530">        this.numIterations = 1;</span>
+<span class="nc" id="L531">    }</span>
+
+    private static final class InternalConsumerConfig extends ConsumerConfig {
+        private InternalConsumerConfig(final Map&lt;String, Object&gt; props) {
+<span class="nc" id="L535">            super(ConsumerConfig.appendDeserializerToConfig(props, new ByteArrayDeserializer(),</span>
+                    new ByteArrayDeserializer()), false);
+<span class="nc" id="L537">        }</span>
+    }
+
+    /**
+     * Execute the stream processors
+     *
+     * @throws KafkaException   for any Kafka-related exceptions
+     * @throws RuntimeException for any other non-Kafka exceptions
+     */
+    @Override
+    public void run() {
+<span class="nc" id="L548">        log.info(&quot;Starting&quot;);</span>
+<span class="nc bnc" id="L549" title="All 2 branches missed.">        if (setState(State.STARTING) == null) {</span>
+<span class="nc" id="L550">            log.info(&quot;StreamThread already shutdown. Not running&quot;);</span>
+<span class="nc" id="L551">            return;</span>
+        }
+<span class="nc" id="L553">        boolean cleanRun = false;</span>
+        try {
+<span class="nc" id="L555">            cleanRun = runLoop();</span>
+<span class="nc" id="L556">        } catch (final Throwable e) {</span>
+<span class="nc" id="L557">            failedStreamThreadSensor.record();</span>
+<span class="nc" id="L558">            this.streamsUncaughtExceptionHandler.accept(e);</span>
+        } finally {
+<span class="nc" id="L560">            completeShutdown(cleanRun);</span>
+        }
+<span class="nc" id="L562">    }</span>
+
+    /**
+     * Main event loop for polling, and processing records through topologies.
+     *
+     * @throws IllegalStateException If store gets registered after initialized is already finished
+     * @throws StreamsException      if the store's change log does not contain the partition
+     */
+    @SuppressWarnings(&quot;deprecation&quot;) // Needed to include StreamsConfig.EXACTLY_ONCE_BETA in error log for UnsupportedVersionException
+    boolean runLoop() {
+<span class="nc" id="L572">        subscribeConsumer();</span>
+
+        // if the thread is still in the middle of a rebalance, we should keep polling
+        // until the rebalance is completed before we close and commit the tasks
+<span class="nc bnc" id="L576" title="All 4 branches missed.">        while (isRunning() || taskManager.isRebalanceInProgress()) {</span>
+            try {
+<span class="nc" id="L578">                maybeSendShutdown();</span>
+<span class="nc" id="L579">                final Long size = cacheResizeSize.getAndSet(-1L);</span>
+<span class="nc bnc" id="L580" title="All 2 branches missed.">                if (size != -1L) {</span>
+<span class="nc" id="L581">                    cacheResizer.accept(size);</span>
+                }
+<span class="nc" id="L583">                runOnce();</span>
+<span class="nc bnc" id="L584" title="All 2 branches missed.">                if (nextProbingRebalanceMs.get() &lt; time.milliseconds()) {</span>
+<span class="nc" id="L585">                    log.info(&quot;Triggering the followup rebalance scheduled for {} ms.&quot;, nextProbingRebalanceMs.get());</span>
+<span class="nc" id="L586">                    mainConsumer.enforceRebalance();</span>
+<span class="nc" id="L587">                    nextProbingRebalanceMs.set(Long.MAX_VALUE);</span>
+                }
+<span class="nc" id="L589">            } catch (final TaskCorruptedException e) {</span>
+<span class="nc" id="L590">                log.warn(&quot;Detected the states of tasks &quot; + e.corruptedTasks() + &quot; are corrupted. &quot; +</span>
+                         &quot;Will close the task as dirty and re-create and bootstrap from scratch.&quot;, e);
+                try {
+<span class="nc" id="L593">                    taskManager.handleCorruption(e.corruptedTasks());</span>
+<span class="nc" id="L594">                } catch (final TaskMigratedException taskMigrated) {</span>
+<span class="nc" id="L595">                    handleTaskMigrated(taskMigrated);</span>
+<span class="nc" id="L596">                }</span>
+<span class="nc" id="L597">            } catch (final TaskMigratedException e) {</span>
+<span class="nc" id="L598">                handleTaskMigrated(e);</span>
+<span class="nc" id="L599">            } catch (final UnsupportedVersionException e) {</span>
+<span class="nc" id="L600">                final String errorMessage = e.getMessage();</span>
+<span class="nc bnc" id="L601" title="All 2 branches missed.">                if (errorMessage != null &amp;&amp;</span>
+<span class="nc bnc" id="L602" title="All 2 branches missed.">                    errorMessage.startsWith(&quot;Broker unexpectedly doesn't support requireStable flag on version &quot;)) {</span>
+
+<span class="nc" id="L604">                    log.error(&quot;Shutting down because the Kafka cluster seems to be on a too old version. &quot; +</span>
+                              &quot;Setting {}=\&quot;{}\&quot;/\&quot;{}\&quot; requires broker version 2.5 or higher.&quot;,
+                          StreamsConfig.PROCESSING_GUARANTEE_CONFIG,
+                          StreamsConfig.EXACTLY_ONCE_V2, StreamsConfig.EXACTLY_ONCE_BETA);
+                }
+<span class="nc" id="L609">                failedStreamThreadSensor.record();</span>
+<span class="nc" id="L610">                this.streamsUncaughtExceptionHandler.accept(e);</span>
+<span class="nc" id="L611">                return false;</span>
+<span class="nc" id="L612">            }</span>
+        }
+<span class="nc" id="L614">        return true;</span>
+    }
+
+    /**
+     * Sets the streams uncaught exception handler.
+     *
+     * @param streamsUncaughtExceptionHandler the user handler wrapped in shell to execute the action
+     */
+    public void setStreamsUncaughtExceptionHandler(final java.util.function.Consumer&lt;Throwable&gt; streamsUncaughtExceptionHandler) {
+<span class="nc" id="L623">        this.streamsUncaughtExceptionHandler = streamsUncaughtExceptionHandler;</span>
+<span class="nc" id="L624">    }</span>
+
+    public void maybeSendShutdown() {
+<span class="nc bnc" id="L627" title="All 2 branches missed.">        if (assignmentErrorCode.get() == AssignorError.SHUTDOWN_REQUESTED.code()) {</span>
+<span class="nc" id="L628">            log.warn(&quot;Detected that shutdown was requested. &quot; +</span>
+                    &quot;All clients in this app will now begin to shutdown&quot;);
+<span class="nc" id="L630">            mainConsumer.enforceRebalance();</span>
+        }
+<span class="nc" id="L632">    }</span>
+
+    public boolean waitOnThreadState(final StreamThread.State targetState, final long timeoutMs) {
+<span class="nc" id="L635">        final long begin = time.milliseconds();</span>
+<span class="nc" id="L636">        synchronized (stateLock) {</span>
+<span class="nc" id="L637">            boolean interrupted = false;</span>
+<span class="nc" id="L638">            long elapsedMs = 0L;</span>
+            try {
+<span class="nc bnc" id="L640" title="All 2 branches missed.">                while (state != targetState) {</span>
+<span class="nc bnc" id="L641" title="All 2 branches missed.">                    if (timeoutMs &gt;= elapsedMs) {</span>
+<span class="nc" id="L642">                        final long remainingMs = timeoutMs - elapsedMs;</span>
+                        try {
+<span class="nc" id="L644">                            stateLock.wait(remainingMs);</span>
+<span class="nc" id="L645">                        } catch (final InterruptedException e) {</span>
+<span class="nc" id="L646">                            interrupted = true;</span>
+<span class="nc" id="L647">                        }</span>
+<span class="nc" id="L648">                    } else {</span>
+<span class="nc" id="L649">                        log.debug(&quot;Cannot transit to {} within {}ms&quot;, targetState, timeoutMs);</span>
+<span class="nc" id="L650">                        return false;</span>
+                    }
+<span class="nc" id="L652">                    elapsedMs = time.milliseconds() - begin;</span>
+                }
+<span class="nc" id="L654">                return true;</span>
+            } finally {
+                // Make sure to restore the interruption status before returning.
+                // We do not always own the current thread that executes this method, i.e., we do not know the
+                // interruption policy of the thread. The least we can do is restore the interruption status before
+                // the current thread exits this method.
+<span class="nc bnc" id="L660" title="All 2 branches missed.">                if (interrupted) {</span>
+<span class="nc" id="L661">                    Thread.currentThread().interrupt();</span>
+                }
+            }
+        }
+    }
+
+    public void shutdownToError() {
+<span class="nc" id="L668">        shutdownErrorHook.run();</span>
+<span class="nc" id="L669">    }</span>
+
+    public void sendShutdownRequest(final AssignorError assignorError) {
+<span class="nc" id="L672">        assignmentErrorCode.set(assignorError.code());</span>
+<span class="nc" id="L673">    }</span>
+
+    private void handleTaskMigrated(final TaskMigratedException e) {
+<span class="nc" id="L676">        log.warn(&quot;Detected that the thread is being fenced. &quot; +</span>
+                     &quot;This implies that this thread missed a rebalance and dropped out of the consumer group. &quot; +
+                     &quot;Will close out all assigned tasks and rejoin the consumer group.&quot;, e);
+
+<span class="nc" id="L680">        taskManager.handleLostAll();</span>
+<span class="nc" id="L681">        mainConsumer.unsubscribe();</span>
+<span class="nc" id="L682">        subscribeConsumer();</span>
+<span class="nc" id="L683">    }</span>
+
+    private void subscribeConsumer() {
+<span class="nc bnc" id="L686" title="All 2 branches missed.">        if (builder.usesPatternSubscription()) {</span>
+<span class="nc" id="L687">            mainConsumer.subscribe(builder.sourceTopicPattern(), rebalanceListener);</span>
+        } else {
+<span class="nc" id="L689">            mainConsumer.subscribe(builder.sourceTopicCollection(), rebalanceListener);</span>
+        }
+<span class="nc" id="L691">    }</span>
+
+    public void resizeCache(final long size) {
+<span class="nc" id="L694">        cacheResizeSize.set(size);</span>
+<span class="nc" id="L695">    }</span>
+
+    /**
+     * One iteration of a thread includes the following steps:
+     *
+     * 1. poll records from main consumer and add to buffer;
+     * 2. restore from restore consumer and update standby tasks if necessary;
+     * 3. process active tasks from the buffers;
+     * 4. punctuate active tasks if necessary;
+     * 5. commit all tasks if necessary;
+     *
+     * Among them, step 3/4/5 is done in batches in which we try to process as much as possible while trying to
+     * stop iteration to call the next iteration when it's close to the next main consumer's poll deadline
+     *
+     * @throws IllegalStateException If store gets registered after initialized is already finished
+     * @throws StreamsException      If the store's change log does not contain the partition
+     * @throws TaskMigratedException If another thread wrote to the changelog topic that is currently restored
+     *                               or if committing offsets failed (non-EOS)
+     *                               or if the task producer got fenced (EOS)
+     */
+    // Visible for testing
+    void runOnce() {
+<span class="nc" id="L717">        final long startMs = time.milliseconds();</span>
+<span class="nc" id="L718">        now = startMs;</span>
+
+<span class="nc" id="L720">        final long pollLatency = pollPhase();</span>
+
+        // Shutdown hook could potentially be triggered and transit the thread state to PENDING_SHUTDOWN during #pollRequests().
+        // The task manager internal states could be uninitialized if the state transition happens during #onPartitionsAssigned().
+        // Should only proceed when the thread is still running after #pollRequests(), because no external state mutation
+        // could affect the task manager state beyond this point within #runOnce().
+<span class="nc bnc" id="L726" title="All 2 branches missed.">        if (!isRunning()) {</span>
+<span class="nc" id="L727">            log.debug(&quot;Thread state is already {}, skipping the run once call after poll request&quot;, state);</span>
+<span class="nc" id="L728">            return;</span>
+        }
+
+<span class="nc" id="L731">        initializeAndRestorePhase();</span>
+
+        // TODO: we should record the restore latency and its relative time spent ratio after
+        //       we figure out how to move this method out of the stream thread
+<span class="nc" id="L735">        advanceNowAndComputeLatency();</span>
+
+<span class="nc" id="L737">        int totalProcessed = 0;</span>
+<span class="nc" id="L738">        long totalCommitLatency = 0L;</span>
+<span class="nc" id="L739">        long totalProcessLatency = 0L;</span>
+<span class="nc" id="L740">        long totalPunctuateLatency = 0L;</span>
+<span class="nc bnc" id="L741" title="All 2 branches missed.">        if (state == State.RUNNING) {</span>
+            /*
+             * Within an iteration, after processing up to N (N initialized as 1 upon start up) records for each applicable tasks, check the current time:
+             *  1. If it is time to punctuate, do it;
+             *  2. If it is time to commit, do it, this should be after 1) since punctuate may trigger commit;
+             *  3. If there's no records processed, end the current iteration immediately;
+             *  4. If we are close to consumer's next poll deadline, end the current iteration immediately;
+             *  5. If any of 1), 2) and 4) happens, half N for next iteration;
+             *  6. Otherwise, increment N.
+             */
+            do {
+<span class="nc" id="L752">                log.debug(&quot;Processing tasks with {} iterations.&quot;, numIterations);</span>
+<span class="nc" id="L753">                final int processed = taskManager.process(numIterations, time);</span>
+<span class="nc" id="L754">                final long processLatency = advanceNowAndComputeLatency();</span>
+<span class="nc" id="L755">                totalProcessLatency += processLatency;</span>
+<span class="nc bnc" id="L756" title="All 2 branches missed.">                if (processed &gt; 0) {</span>
+                    // It makes no difference to the outcome of these metrics when we record &quot;0&quot;,
+                    // so we can just avoid the method call when we didn't process anything.
+<span class="nc" id="L759">                    processRateSensor.record(processed, now);</span>
+
+                    // This metric is scaled to represent the _average_ processing time of _each_
+                    // task. Note, it's hard to interpret this as defined; the per-task process-ratio
+                    // as well as total time ratio spent on processing compared with polling / committing etc
+                    // are reported on other metrics.
+<span class="nc" id="L765">                    processLatencySensor.record(processLatency / (double) processed, now);</span>
+
+<span class="nc" id="L767">                    totalProcessed += processed;</span>
+<span class="nc" id="L768">                    totalRecordsProcessedSinceLastSummary += processed;</span>
+                }
+
+<span class="nc" id="L771">                log.debug(&quot;Processed {} records with {} iterations; invoking punctuators if necessary&quot;,</span>
+<span class="nc" id="L772">                          processed,</span>
+<span class="nc" id="L773">                          numIterations);</span>
+
+<span class="nc" id="L775">                final int punctuated = taskManager.punctuate();</span>
+<span class="nc" id="L776">                totalPunctuatorsSinceLastSummary += punctuated;</span>
+<span class="nc" id="L777">                final long punctuateLatency = advanceNowAndComputeLatency();</span>
+<span class="nc" id="L778">                totalPunctuateLatency += punctuateLatency;</span>
+<span class="nc bnc" id="L779" title="All 2 branches missed.">                if (punctuated &gt; 0) {</span>
+<span class="nc" id="L780">                    punctuateSensor.record(punctuateLatency / (double) punctuated, now);</span>
+                }
+
+<span class="nc" id="L783">                log.debug(&quot;{} punctuators ran.&quot;, punctuated);</span>
+
+<span class="nc" id="L785">                final long beforeCommitMs = now;</span>
+<span class="nc" id="L786">                final int committed = maybeCommit();</span>
+<span class="nc" id="L787">                totalCommittedSinceLastSummary += committed;</span>
+<span class="nc" id="L788">                final long commitLatency = Math.max(now - beforeCommitMs, 0);</span>
+<span class="nc" id="L789">                totalCommitLatency += commitLatency;</span>
+<span class="nc bnc" id="L790" title="All 2 branches missed.">                if (committed &gt; 0) {</span>
+<span class="nc" id="L791">                    commitSensor.record(commitLatency / (double) committed, now);</span>
+
+<span class="nc bnc" id="L793" title="All 2 branches missed.">                    if (log.isDebugEnabled()) {</span>
+<span class="nc" id="L794">                        log.debug(&quot;Committed all active tasks {} and standby tasks {} in {}ms&quot;,</span>
+<span class="nc" id="L795">                            taskManager.activeTaskIds(), taskManager.standbyTaskIds(), commitLatency);</span>
+                    }
+                }
+
+<span class="nc bnc" id="L799" title="All 2 branches missed.">                if (processed == 0) {</span>
+                    // if there are no records to be processed, exit after punctuate / commit
+<span class="nc" id="L801">                    break;</span>
+<span class="nc bnc" id="L802" title="All 2 branches missed.">                } else if (Math.max(now - lastPollMs, 0) &gt; maxPollTimeMs / 2) {</span>
+<span class="nc bnc" id="L803" title="All 2 branches missed.">                    numIterations = numIterations &gt; 1 ? numIterations / 2 : numIterations;</span>
+<span class="nc" id="L804">                    break;</span>
+<span class="nc bnc" id="L805" title="All 4 branches missed.">                } else if (punctuated &gt; 0 || committed &gt; 0) {</span>
+<span class="nc bnc" id="L806" title="All 2 branches missed.">                    numIterations = numIterations &gt; 1 ? numIterations / 2 : numIterations;</span>
+                } else {
+<span class="nc" id="L808">                    numIterations++;</span>
+                }
+<span class="nc" id="L810">            } while (true);</span>
+
+            // we record the ratio out of the while loop so that the accumulated latency spans over
+            // multiple iterations with reasonably large max.num.records and hence is less vulnerable to outliers
+<span class="nc" id="L814">            taskManager.recordTaskProcessRatio(totalProcessLatency, now);</span>
+        }
+
+<span class="nc" id="L817">        now = time.milliseconds();</span>
+<span class="nc" id="L818">        final long runOnceLatency = now - startMs;</span>
+<span class="nc" id="L819">        processRecordsSensor.record(totalProcessed, now);</span>
+<span class="nc" id="L820">        processRatioSensor.record((double) totalProcessLatency / runOnceLatency, now);</span>
+<span class="nc" id="L821">        punctuateRatioSensor.record((double) totalPunctuateLatency / runOnceLatency, now);</span>
+<span class="nc" id="L822">        pollRatioSensor.record((double) pollLatency / runOnceLatency, now);</span>
+<span class="nc" id="L823">        commitRatioSensor.record((double) totalCommitLatency / runOnceLatency, now);</span>
+
+<span class="nc bnc" id="L825" title="All 2 branches missed.">        final boolean logProcessingSummary = now - lastLogSummaryMs &gt; LOG_SUMMARY_INTERVAL_MS;</span>
+<span class="nc bnc" id="L826" title="All 2 branches missed.">        if (logProcessingSummary) {</span>
+<span class="nc" id="L827">            log.info(&quot;Processed {} total records, ran {} punctuators, and committed {} total tasks since the last update&quot;,</span>
+<span class="nc" id="L828">                 totalRecordsProcessedSinceLastSummary, totalPunctuatorsSinceLastSummary, totalCommittedSinceLastSummary);</span>
+
+<span class="nc" id="L830">            totalRecordsProcessedSinceLastSummary = 0L;</span>
+<span class="nc" id="L831">            totalPunctuatorsSinceLastSummary = 0L;</span>
+<span class="nc" id="L832">            totalCommittedSinceLastSummary = 0L;</span>
+<span class="nc" id="L833">            lastLogSummaryMs = now;</span>
+        }
+<span class="nc" id="L835">    }</span>
+
+    private void initializeAndRestorePhase() {
+        // only try to initialize the assigned tasks
+        // if the state is still in PARTITION_ASSIGNED after the poll call
+<span class="nc" id="L840">        final State stateSnapshot = state;</span>
+<span class="nc bnc" id="L841" title="All 4 branches missed.">        if (stateSnapshot == State.PARTITIONS_ASSIGNED</span>
+<span class="nc bnc" id="L842" title="All 2 branches missed.">            || stateSnapshot == State.RUNNING &amp;&amp; taskManager.needsInitializationOrRestoration()) {</span>
+
+<span class="nc" id="L844">            log.debug(&quot;State is {}; initializing tasks if necessary&quot;, stateSnapshot);</span>
+
+            // transit to restore active is idempotent so we can call it multiple times
+<span class="nc" id="L847">            changelogReader.enforceRestoreActive();</span>
+
+<span class="nc bnc" id="L849" title="All 2 branches missed.">            if (taskManager.tryToCompleteRestoration(now, partitions -&gt; resetOffsets(partitions, null))) {</span>
+<span class="nc" id="L850">                changelogReader.transitToUpdateStandby();</span>
+<span class="nc" id="L851">                log.info(&quot;Restoration took {} ms for all tasks {}&quot;, time.milliseconds() - lastPartitionAssignedMs,</span>
+<span class="nc" id="L852">                    taskManager.tasks().keySet());</span>
+<span class="nc" id="L853">                setState(State.RUNNING);</span>
+            }
+
+<span class="nc bnc" id="L856" title="All 2 branches missed.">            if (log.isDebugEnabled()) {</span>
+<span class="nc" id="L857">                log.debug(&quot;Initialization call done. State is {}&quot;, state);</span>
+            }
+        }
+
+<span class="nc bnc" id="L861" title="All 2 branches missed.">        if (log.isDebugEnabled()) {</span>
+<span class="nc" id="L862">            log.debug(&quot;Idempotently invoking restoration logic in state {}&quot;, state);</span>
+        }
+        // we can always let changelog reader try restoring in order to initialize the changelogs;
+        // if there's no active restoring or standby updating it would not try to fetch any data
+<span class="nc" id="L866">        changelogReader.restore(taskManager.tasks());</span>
+<span class="nc" id="L867">        log.debug(&quot;Idempotent restore call done. Thread state has not changed.&quot;);</span>
+<span class="nc" id="L868">    }</span>
+
+    private long pollPhase() {
+        final ConsumerRecords&lt;byte[], byte[]&gt; records;
+<span class="nc" id="L872">        log.debug(&quot;Invoking poll on main Consumer&quot;);</span>
+
+<span class="nc bnc" id="L874" title="All 2 branches missed.">        if (state == State.PARTITIONS_ASSIGNED) {</span>
+            // try to fetch some records with zero poll millis
+            // to unblock the restoration as soon as possible
+<span class="nc" id="L877">            records = pollRequests(Duration.ZERO);</span>
+<span class="nc bnc" id="L878" title="All 2 branches missed.">        } else if (state == State.PARTITIONS_REVOKED) {</span>
+            // try to fetch some records with zero poll millis to unblock
+            // other useful work while waiting for the join response
+<span class="nc" id="L881">            records = pollRequests(Duration.ZERO);</span>
+<span class="nc bnc" id="L882" title="All 4 branches missed.">        } else if (state == State.RUNNING || state == State.STARTING) {</span>
+            // try to fetch some records with normal poll time
+            // in order to get long polling
+<span class="nc" id="L885">            records = pollRequests(pollTime);</span>
+<span class="nc bnc" id="L886" title="All 2 branches missed.">        } else if (state == State.PENDING_SHUTDOWN) {</span>
+            // we are only here because there's rebalance in progress,
+            // just poll with zero to complete it
+<span class="nc" id="L889">            records = pollRequests(Duration.ZERO);</span>
+        } else {
+            // any other state should not happen
+<span class="nc" id="L892">            log.error(&quot;Unexpected state {} during normal iteration&quot;, state);</span>
+<span class="nc" id="L893">            throw new StreamsException(logPrefix + &quot;Unexpected state &quot; + state + &quot; during normal iteration&quot;);</span>
+        }
+
+<span class="nc" id="L896">        final long pollLatency = advanceNowAndComputeLatency();</span>
+
+<span class="nc" id="L898">        final int numRecords = records.count();</span>
+
+<span class="nc bnc" id="L900" title="All 2 branches missed.">        for (final TopicPartition topicPartition: records.partitions()) {</span>
+<span class="nc" id="L901">            records</span>
+<span class="nc" id="L902">                .records(topicPartition)</span>
+<span class="nc" id="L903">                .stream()</span>
+<span class="nc" id="L904">                .max(Comparator.comparing(ConsumerRecord::offset))</span>
+<span class="nc" id="L905">                .ifPresent(t -&gt; taskManager.updateTaskEndMetadata(topicPartition, t.offset()));</span>
+<span class="nc" id="L906">        }</span>
+
+<span class="nc" id="L908">        log.debug(&quot;Main Consumer poll completed in {} ms and fetched {} records&quot;, pollLatency, numRecords);</span>
+
+<span class="nc" id="L910">        pollSensor.record(pollLatency, now);</span>
+
+<span class="nc bnc" id="L912" title="All 2 branches missed.">        if (!records.isEmpty()) {</span>
+<span class="nc" id="L913">            pollRecordsSensor.record(numRecords, now);</span>
+<span class="nc" id="L914">            taskManager.addRecordsToTasks(records);</span>
+        }
+<span class="nc" id="L916">        return pollLatency;</span>
+    }
+
+    /**
+     * Get the next batch of records by polling.
+     *
+     * @param pollTime how long to block in Consumer#poll
+     * @return Next batch of records or null if no records available.
+     * @throws TaskMigratedException if the task producer got fenced (EOS only)
+     */
+    private ConsumerRecords&lt;byte[], byte[]&gt; pollRequests(final Duration pollTime) {
+<span class="nc" id="L927">        ConsumerRecords&lt;byte[], byte[]&gt; records = ConsumerRecords.empty();</span>
+
+<span class="nc" id="L929">        lastPollMs = now;</span>
+
+        try {
+<span class="nc" id="L932">            records = mainConsumer.poll(pollTime);</span>
+<span class="nc" id="L933">        } catch (final InvalidOffsetException e) {</span>
+<span class="nc" id="L934">            resetOffsets(e.partitions(), e);</span>
+<span class="nc" id="L935">        }</span>
+
+<span class="nc" id="L937">        return records;</span>
+    }
+
+    private void resetOffsets(final Set&lt;TopicPartition&gt; partitions, final Exception cause) {
+<span class="nc" id="L941">        final Set&lt;String&gt; loggedTopics = new HashSet&lt;&gt;();</span>
+<span class="nc" id="L942">        final Set&lt;TopicPartition&gt; seekToBeginning = new HashSet&lt;&gt;();</span>
+<span class="nc" id="L943">        final Set&lt;TopicPartition&gt; seekToEnd = new HashSet&lt;&gt;();</span>
+<span class="nc" id="L944">        final Set&lt;TopicPartition&gt; notReset = new HashSet&lt;&gt;();</span>
+
+<span class="nc bnc" id="L946" title="All 2 branches missed.">        for (final TopicPartition partition : partitions) {</span>
+<span class="nc bnc" id="L947" title="All 2 branches missed.">            if (builder.earliestResetTopicsPattern().matcher(partition.topic()).matches()) {</span>
+<span class="nc" id="L948">                addToResetList(partition, seekToBeginning, &quot;Setting topic '{}' to consume from {} offset&quot;, &quot;earliest&quot;, loggedTopics);</span>
+<span class="nc bnc" id="L949" title="All 2 branches missed.">            } else if (builder.latestResetTopicsPattern().matcher(partition.topic()).matches()) {</span>
+<span class="nc" id="L950">                addToResetList(partition, seekToEnd, &quot;Setting topic '{}' to consume from {} offset&quot;, &quot;latest&quot;, loggedTopics);</span>
+            } else {
+<span class="nc bnc" id="L952" title="All 2 branches missed.">                if (&quot;earliest&quot;.equals(originalReset)) {</span>
+<span class="nc" id="L953">                    addToResetList(partition, seekToBeginning, &quot;No custom setting defined for topic '{}' using original config '{}' for offset reset&quot;, &quot;earliest&quot;, loggedTopics);</span>
+<span class="nc bnc" id="L954" title="All 2 branches missed.">                } else if (&quot;latest&quot;.equals(originalReset)) {</span>
+<span class="nc" id="L955">                    addToResetList(partition, seekToEnd, &quot;No custom setting defined for topic '{}' using original config '{}' for offset reset&quot;, &quot;latest&quot;, loggedTopics);</span>
+                } else {
+<span class="nc" id="L957">                    notReset.add(partition);</span>
+                }
+            }
+<span class="nc" id="L960">        }</span>
+
+<span class="nc bnc" id="L962" title="All 2 branches missed.">        if (notReset.isEmpty()) {</span>
+<span class="nc bnc" id="L963" title="All 2 branches missed.">            if (!seekToBeginning.isEmpty()) {</span>
+<span class="nc" id="L964">                mainConsumer.seekToBeginning(seekToBeginning);</span>
+            }
+
+<span class="nc bnc" id="L967" title="All 2 branches missed.">            if (!seekToEnd.isEmpty()) {</span>
+<span class="nc" id="L968">                mainConsumer.seekToEnd(seekToEnd);</span>
+            }
+        } else {
+<span class="nc" id="L971">            final String notResetString =</span>
+<span class="nc" id="L972">                notReset.stream()</span>
+<span class="nc" id="L973">                        .map(TopicPartition::topic)</span>
+<span class="nc" id="L974">                        .distinct()</span>
+<span class="nc" id="L975">                        .collect(Collectors.joining(&quot;,&quot;));</span>
+
+<span class="nc" id="L977">            final String format = String.format(</span>
+                &quot;No valid committed offset found for input [%s] and no valid reset policy configured.&quot; +
+                    &quot; You need to set configuration parameter \&quot;auto.offset.reset\&quot; or specify a topic specific reset &quot; +
+                    &quot;policy via StreamsBuilder#stream(..., Consumed.with(Topology.AutoOffsetReset)) or &quot; +
+                    &quot;StreamsBuilder#table(..., Consumed.with(Topology.AutoOffsetReset))&quot;,
+                notResetString
+            );
+
+<span class="nc bnc" id="L985" title="All 2 branches missed.">            if (cause == null) {</span>
+<span class="nc" id="L986">                throw new StreamsException(format);</span>
+            } else {
+<span class="nc" id="L988">                throw new StreamsException(format, cause);</span>
+            }
+        }
+<span class="nc" id="L991">    }</span>
+
+    private void addToResetList(final TopicPartition partition, final Set&lt;TopicPartition&gt; partitions, final String logMessage, final String resetPolicy, final Set&lt;String&gt; loggedTopics) {
+<span class="nc" id="L994">        final String topic = partition.topic();</span>
+<span class="nc bnc" id="L995" title="All 2 branches missed.">        if (loggedTopics.add(topic)) {</span>
+<span class="nc" id="L996">            log.info(logMessage, topic, resetPolicy);</span>
+        }
+<span class="nc" id="L998">        partitions.add(partition);</span>
+<span class="nc" id="L999">    }</span>
+
+    /**
+     * Try to commit all active tasks owned by this thread.
+     *
+     * Visible for testing.
+     *
+     * @throws TaskMigratedException if committing offsets failed (non-EOS)
+     *                               or if the task producer got fenced (EOS)
+     */
+    int maybeCommit() {
+        final int committed;
+<span class="nc bnc" id="L1011" title="All 2 branches missed.">        if (now - lastCommitMs &gt; commitTimeMs) {</span>
+<span class="nc bnc" id="L1012" title="All 2 branches missed.">            if (log.isDebugEnabled()) {</span>
+<span class="nc" id="L1013">                log.debug(&quot;Committing all active tasks {} and standby tasks {} since {}ms has elapsed (commit interval is {}ms)&quot;,</span>
+<span class="nc" id="L1014">                          taskManager.activeTaskIds(), taskManager.standbyTaskIds(), now - lastCommitMs, commitTimeMs);</span>
+            }
+
+<span class="nc" id="L1017">            committed = taskManager.commit(</span>
+<span class="nc" id="L1018">                taskManager.tasks()</span>
+<span class="nc" id="L1019">                    .values()</span>
+<span class="nc" id="L1020">                    .stream()</span>
+<span class="nc bnc" id="L1021" title="All 4 branches missed.">                    .filter(t -&gt; t.state() == Task.State.RUNNING || t.state() == Task.State.RESTORING)</span>
+<span class="nc" id="L1022">                    .collect(Collectors.toSet())</span>
+            );
+
+<span class="nc bnc" id="L1025" title="All 2 branches missed.">            if (committed &gt; 0) {</span>
+                // try to purge the committed records for repartition topics if possible
+<span class="nc" id="L1027">                taskManager.maybePurgeCommittedRecords();</span>
+            }
+
+<span class="nc bnc" id="L1030" title="All 2 branches missed.">            if (committed == -1) {</span>
+<span class="nc" id="L1031">                log.debug(&quot;Unable to commit as we are in the middle of a rebalance, will try again when it completes.&quot;);</span>
+            } else {
+<span class="nc" id="L1033">                now = time.milliseconds();</span>
+<span class="nc" id="L1034">                lastCommitMs = now;</span>
+            }
+        } else {
+<span class="nc" id="L1037">            committed = taskManager.maybeCommitActiveTasksPerUserRequested();</span>
+        }
+
+<span class="nc" id="L1040">        return committed;</span>
+    }
+
+    /**
+     * Compute the latency based on the current marked timestamp, and update the marked timestamp
+     * with the current system timestamp.
+     *
+     * @return latency
+     */
+    private long advanceNowAndComputeLatency() {
+<span class="nc" id="L1050">        final long previous = now;</span>
+<span class="nc" id="L1051">        now = time.milliseconds();</span>
+
+<span class="nc" id="L1053">        return Math.max(now - previous, 0);</span>
+    }
+
+    /**
+     * Shutdown this stream thread.
+     * &lt;p&gt;
+     * Note that there is nothing to prevent this function from being called multiple times
+     * (e.g., in testing), hence the state is set only the first time
+     */
+    public void shutdown() {
+<span class="nc" id="L1063">        log.info(&quot;Informed to shut down&quot;);</span>
+<span class="nc" id="L1064">        final State oldState = setState(State.PENDING_SHUTDOWN);</span>
+<span class="nc bnc" id="L1065" title="All 2 branches missed.">        if (oldState == State.CREATED) {</span>
+            // The thread may not have been started. Take responsibility for shutting down
+<span class="nc" id="L1067">            completeShutdown(true);</span>
+        }
+<span class="nc" id="L1069">    }</span>
+
+    private void completeShutdown(final boolean cleanRun) {
+        // set the state to pending shutdown first as it may be called due to error;
+        // its state may already be PENDING_SHUTDOWN so it will return false but we
+        // intentionally do not check the returned flag
+<span class="nc" id="L1075">        setState(State.PENDING_SHUTDOWN);</span>
+
+<span class="nc" id="L1077">        log.info(&quot;Shutting down&quot;);</span>
+
+        try {
+<span class="nc" id="L1080">            taskManager.shutdown(cleanRun);</span>
+<span class="nc" id="L1081">        } catch (final Throwable e) {</span>
+<span class="nc" id="L1082">            log.error(&quot;Failed to close task manager due to the following error:&quot;, e);</span>
+<span class="nc" id="L1083">        }</span>
+        try {
+<span class="nc" id="L1085">            changelogReader.clear();</span>
+<span class="nc" id="L1086">        } catch (final Throwable e) {</span>
+<span class="nc" id="L1087">            log.error(&quot;Failed to close changelog reader due to the following error:&quot;, e);</span>
+<span class="nc" id="L1088">        }</span>
+<span class="nc bnc" id="L1089" title="All 2 branches missed.">        if (leaveGroupRequested.get()) {</span>
+<span class="nc" id="L1090">            mainConsumer.unsubscribe();</span>
+        }
+        try {
+<span class="nc" id="L1093">            mainConsumer.close();</span>
+<span class="nc" id="L1094">        } catch (final Throwable e) {</span>
+<span class="nc" id="L1095">            log.error(&quot;Failed to close consumer due to the following error:&quot;, e);</span>
+<span class="nc" id="L1096">        }</span>
+        try {
+<span class="nc" id="L1098">            restoreConsumer.close();</span>
+<span class="nc" id="L1099">        } catch (final Throwable e) {</span>
+<span class="nc" id="L1100">            log.error(&quot;Failed to close restore consumer due to the following error:&quot;, e);</span>
+<span class="nc" id="L1101">        }</span>
+<span class="nc" id="L1102">        streamsMetrics.removeAllThreadLevelSensors(getName());</span>
+
+<span class="nc" id="L1104">        setState(State.DEAD);</span>
+
+<span class="nc" id="L1106">        log.info(&quot;Shutdown complete&quot;);</span>
+<span class="nc" id="L1107">    }</span>
+
+    /**
+     * Return information about the current {@link StreamThread}.
+     *
+     * @return {@link ThreadMetadata}.
+     */
+    public final ThreadMetadata threadMetadata() {
+<span class="nc" id="L1115">        return threadMetadata;</span>
+    }
+
+    // package-private for testing only
+    StreamThread updateThreadMetadata(final String adminClientId) {
+
+<span class="nc" id="L1121">        threadMetadata = new ThreadMetadataImpl(</span>
+<span class="nc" id="L1122">            getName(),</span>
+<span class="nc" id="L1123">            state().name(),</span>
+<span class="nc" id="L1124">            getConsumerClientId(getName()),</span>
+<span class="nc" id="L1125">            getRestoreConsumerClientId(getName()),</span>
+<span class="nc" id="L1126">            taskManager.producerClientIds(),</span>
+            adminClientId,
+<span class="nc" id="L1128">            Collections.emptySet(),</span>
+<span class="nc" id="L1129">            Collections.emptySet());</span>
+
+<span class="nc" id="L1131">        return this;</span>
+    }
+
+    private void updateThreadMetadata(final Map&lt;TaskId, Task&gt; activeTasks,
+                                      final Map&lt;TaskId, Task&gt; standbyTasks) {
+<span class="nc" id="L1136">        final Set&lt;TaskMetadata&gt; activeTasksMetadata = new HashSet&lt;&gt;();</span>
+<span class="nc bnc" id="L1137" title="All 2 branches missed.">        for (final Map.Entry&lt;TaskId, Task&gt; task : activeTasks.entrySet()) {</span>
+<span class="nc" id="L1138">            activeTasksMetadata.add(new TaskMetadataImpl(</span>
+<span class="nc" id="L1139">                task.getValue().id(),</span>
+<span class="nc" id="L1140">                task.getValue().inputPartitions(),</span>
+<span class="nc" id="L1141">                task.getValue().committedOffsets(),</span>
+<span class="nc" id="L1142">                task.getValue().highWaterMark(),</span>
+<span class="nc" id="L1143">                task.getValue().timeCurrentIdlingStarted()</span>
+            ));
+<span class="nc" id="L1145">        }</span>
+<span class="nc" id="L1146">        final Set&lt;TaskMetadata&gt; standbyTasksMetadata = new HashSet&lt;&gt;();</span>
+<span class="nc bnc" id="L1147" title="All 2 branches missed.">        for (final Map.Entry&lt;TaskId, Task&gt; task : standbyTasks.entrySet()) {</span>
+<span class="nc" id="L1148">            standbyTasksMetadata.add(new TaskMetadataImpl(</span>
+<span class="nc" id="L1149">                task.getValue().id(),</span>
+<span class="nc" id="L1150">                task.getValue().inputPartitions(),</span>
+<span class="nc" id="L1151">                task.getValue().committedOffsets(),</span>
+<span class="nc" id="L1152">                task.getValue().highWaterMark(),</span>
+<span class="nc" id="L1153">                task.getValue().timeCurrentIdlingStarted()</span>
+            ));
+<span class="nc" id="L1155">        }</span>
+
+<span class="nc" id="L1157">        final String adminClientId = threadMetadata.adminClientId();</span>
+<span class="nc" id="L1158">        threadMetadata = new ThreadMetadataImpl(</span>
+<span class="nc" id="L1159">            getName(),</span>
+<span class="nc" id="L1160">            state().name(),</span>
+<span class="nc" id="L1161">            getConsumerClientId(getName()),</span>
+<span class="nc" id="L1162">            getRestoreConsumerClientId(getName()),</span>
+<span class="nc" id="L1163">            taskManager.producerClientIds(),</span>
+            adminClientId,
+            activeTasksMetadata,
+            standbyTasksMetadata
+        );
+<span class="nc" id="L1168">    }</span>
+
+    public Map&lt;TaskId, Task&gt; activeTaskMap() {
+<span class="nc" id="L1171">        return taskManager.activeTaskMap();</span>
+    }
+
+    public List&lt;Task&gt; activeTasks() {
+<span class="nc" id="L1175">        return taskManager.activeTaskIterable();</span>
+    }
+
+    public Map&lt;TaskId, Task&gt; allTasks() {
+<span class="nc" id="L1179">        return taskManager.tasks();</span>
+    }
+
+    /**
+     * Produces a string representation containing useful information about a StreamThread.
+     * This is useful in debugging scenarios.
+     *
+     * @return A string representation of the StreamThread instance.
+     */
+    @Override
+    public String toString() {
+<span class="nc" id="L1190">        return toString(&quot;&quot;);</span>
+    }
+
+    /**
+     * Produces a string representation containing useful information about a StreamThread, starting with the given indent.
+     * This is useful in debugging scenarios.
+     *
+     * @return A string representation of the StreamThread instance.
+     */
+    public String toString(final String indent) {
+<span class="nc" id="L1200">        return indent + &quot;\tStreamsThread threadId: &quot; + getName() + &quot;\n&quot; + taskManager.toString(indent);</span>
+    }
+
+    public Optional&lt;String&gt; getGroupInstanceID() {
+<span class="nc" id="L1204">        return getGroupInstanceID;</span>
+    }
+
+    public void requestLeaveGroupDuringShutdown() {
+<span class="nc" id="L1208">        this.leaveGroupRequested.set(true);</span>
+<span class="nc" id="L1209">    }</span>
+
+    public Map&lt;MetricName, Metric&gt; producerMetrics() {
+<span class="nc" id="L1212">        return taskManager.producerMetrics();</span>
+    }
+
+    public Map&lt;MetricName, Metric&gt; consumerMetrics() {
+<span class="nc" id="L1216">        return ClientUtils.consumerMetrics(mainConsumer, restoreConsumer);</span>
+    }
+
+    public Map&lt;MetricName, Metric&gt; adminClientMetrics() {
+<span class="nc" id="L1220">        return ClientUtils.adminClientMetrics(adminClient);</span>
+    }
+
+    public Object getStateLock() {
+<span class="nc" id="L1224">        return stateLock;</span>
+    }
+
+    // the following are for testing only
+    void setNow(final long now) {
+<span class="nc" id="L1229">        this.now = now;</span>
+<span class="nc" id="L1230">    }</span>
+
+    TaskManager taskManager() {
+<span class="nc" id="L1233">        return taskManager;</span>
+    }
+
+    int currentNumIterations() {
+<span class="nc" id="L1237">        return numIterations;</span>
+    }
+
+    ConsumerRebalanceListener rebalanceListener() {
+<span class="nc" id="L1241">        return rebalanceListener;</span>
+    }
+
+    Consumer&lt;byte[], byte[]&gt; mainConsumer() {
+<span class="nc" id="L1245">        return mainConsumer;</span>
+    }
+
+    Consumer&lt;byte[], byte[]&gt; restoreConsumer() {
+<span class="nc" id="L1249">        return restoreConsumer;</span>
+    }
+
+    Admin adminClient() {
+<span class="nc" id="L1253">        return adminClient;</span>
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

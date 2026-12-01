@@ -1,0 +1,52 @@
+================================ Prompt #4
+
+I have two error in your code section
+
+// Assert that calling hashCode() throws UnsupportedOperationException
+assertThrows(UnsupportedOperationException.class, () -> {
+hashCode;
+});
+
+1. The method assertThrows(Class<T>, Executable) in the type Assertions is not applicable for the arguments (Class<UnsupportedOperationException>, Executable)Java(67108979)
+2. Error: Syntax error, insert "VariableDeclarators" to complete LocalVariableDeclaration
+
+
+
+================================ Ollama #4
+The error you're encountering is due to the incorrect usage of assertThrows. The assertThrows method expects an Executable that throws the expected exception, but you're passing a variable declaration instead.
+
+To fix this, you need to call the hashCode() method inside the lambda expression passed to assertThrows. Here's the corrected code:
+
+import org.apache.kafka.common.header.Headers;
+import org.apache.kafka.common.header.internals.RecordHeaders;
+import org.apache.kafka.streams.processor.internals.ProcessorRecordContext;
+import org.junit.jupiter.api.Test;
+
+import static org.junit.jupiter.api.Assertions.assertThrows;
+
+public class ProcessorContextTest {
+
+    @Test
+    public void testHashCodeThrowsUnsupportedOperationException() {
+        // Create a ProcessorRecordContext with required arguments
+        long timestamp = 123456789L;
+        int partition = 0;
+        int offset = 100;
+        String topic = "test-topic";
+        Headers headers = new RecordHeaders();
+
+        ProcessorRecordContext context = new ProcessorRecordContext(timestamp, partition, offset, topic, headers);
+
+        // Suppress deprecation warning
+        @SuppressWarnings("deprecation")
+        int hashCode = context.hashCode();
+
+        // Assert that calling hashCode() throws UnsupportedOperationException
+        assertThrows(UnsupportedOperationException.class, () -> {
+            context.hashCode(); // Call the method inside the lambda
+        });
+    }
+}
+In this corrected version, the hashCode() method is called inside the lambda expression passed to assertThrows. This should resolve the errors you encountered.
+
+After making this change, run your tests again using Gradle. This should resolve the compilation error and allow your test to pass.

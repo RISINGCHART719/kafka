@@ -1,0 +1,1353 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>TaskManager.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">streams</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.streams.processor.internals</a> &gt; <span class="el_source">TaskManager.java</span></div><h1>TaskManager.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.streams.processor.internals;
+
+import org.apache.kafka.clients.admin.Admin;
+import org.apache.kafka.clients.admin.DeleteRecordsResult;
+import org.apache.kafka.clients.admin.RecordsToDelete;
+import org.apache.kafka.clients.consumer.CommitFailedException;
+import org.apache.kafka.clients.consumer.Consumer;
+import org.apache.kafka.clients.consumer.ConsumerRecords;
+import org.apache.kafka.clients.consumer.OffsetAndMetadata;
+import org.apache.kafka.common.KafkaException;
+import org.apache.kafka.common.Metric;
+import org.apache.kafka.common.MetricName;
+import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.errors.TimeoutException;
+import org.apache.kafka.common.utils.LogContext;
+import org.apache.kafka.common.utils.Time;
+import org.apache.kafka.streams.errors.LockException;
+import org.apache.kafka.streams.errors.StreamsException;
+import org.apache.kafka.streams.errors.TaskCorruptedException;
+import org.apache.kafka.streams.errors.TaskIdFormatException;
+import org.apache.kafka.streams.errors.TaskMigratedException;
+import org.apache.kafka.streams.processor.TaskId;
+import org.apache.kafka.streams.processor.internals.StateDirectory.TaskDirectory;
+import org.apache.kafka.streams.processor.internals.Task.State;
+import org.apache.kafka.streams.processor.internals.metrics.StreamsMetricsImpl;
+import org.apache.kafka.streams.state.internals.OffsetCheckpoint;
+
+import org.slf4j.Logger;
+
+import java.io.File;
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.LinkedList;
+import java.util.List;
+import java.util.Map;
+import java.util.Map.Entry;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
+
+import static org.apache.kafka.common.utils.Utils.intersection;
+import static org.apache.kafka.common.utils.Utils.union;
+import static org.apache.kafka.streams.processor.internals.StateManagerUtil.parseTaskDirectoryName;
+import static org.apache.kafka.streams.processor.internals.StreamThread.ProcessingMode.EXACTLY_ONCE_ALPHA;
+import static org.apache.kafka.streams.processor.internals.StreamThread.ProcessingMode.EXACTLY_ONCE_V2;
+
+public class TaskManager {
+    // initialize the task list
+    // activeTasks needs to be concurrent as it can be accessed
+    // by QueryableState
+    private final Logger log;
+    private final Time time;
+    private final ChangelogReader changelogReader;
+    private final UUID processId;
+    private final String logPrefix;
+    private final InternalTopologyBuilder builder;
+    private final Admin adminClient;
+    private final StateDirectory stateDirectory;
+    private final StreamThread.ProcessingMode processingMode;
+    private final Tasks tasks;
+
+    private Consumer&lt;byte[], byte[]&gt; mainConsumer;
+
+    private DeleteRecordsResult deleteRecordsResult;
+
+<span class="nc" id="L92">    private boolean rebalanceInProgress = false;  // if we are in the middle of a rebalance, it is not safe to commit</span>
+
+    // includes assigned &amp; initialized tasks and unassigned tasks we locked temporarily during rebalance
+<span class="nc" id="L95">    private final Set&lt;TaskId&gt; lockedTaskDirectories = new HashSet&lt;&gt;();</span>
+
+    TaskManager(final Time time,
+                final ChangelogReader changelogReader,
+                final UUID processId,
+                final String logPrefix,
+                final StreamsMetricsImpl streamsMetrics,
+                final ActiveTaskCreator activeTaskCreator,
+                final StandbyTaskCreator standbyTaskCreator,
+                final InternalTopologyBuilder builder,
+                final Admin adminClient,
+                final StateDirectory stateDirectory,
+<span class="nc" id="L107">                final StreamThread.ProcessingMode processingMode) {</span>
+<span class="nc" id="L108">        this.time = time;</span>
+<span class="nc" id="L109">        this.changelogReader = changelogReader;</span>
+<span class="nc" id="L110">        this.processId = processId;</span>
+<span class="nc" id="L111">        this.logPrefix = logPrefix;</span>
+<span class="nc" id="L112">        this.builder = builder;</span>
+<span class="nc" id="L113">        this.adminClient = adminClient;</span>
+<span class="nc" id="L114">        this.stateDirectory = stateDirectory;</span>
+<span class="nc" id="L115">        this.processingMode = processingMode;</span>
+<span class="nc" id="L116">        this.tasks = new Tasks(logPrefix, builder,  streamsMetrics, activeTaskCreator, standbyTaskCreator);</span>
+
+<span class="nc" id="L118">        final LogContext logContext = new LogContext(logPrefix);</span>
+<span class="nc" id="L119">        log = logContext.logger(getClass());</span>
+<span class="nc" id="L120">    }</span>
+
+    void setMainConsumer(final Consumer&lt;byte[], byte[]&gt; mainConsumer) {
+<span class="nc" id="L123">        this.mainConsumer = mainConsumer;</span>
+<span class="nc" id="L124">        tasks.setMainConsumer(mainConsumer);</span>
+<span class="nc" id="L125">    }</span>
+
+    public UUID processId() {
+<span class="nc" id="L128">        return processId;</span>
+    }
+
+    InternalTopologyBuilder builder() {
+<span class="nc" id="L132">        return builder;</span>
+    }
+
+    boolean isRebalanceInProgress() {
+<span class="nc" id="L136">        return rebalanceInProgress;</span>
+    }
+
+    void handleRebalanceStart(final Set&lt;String&gt; subscribedTopics) {
+<span class="nc" id="L140">        builder.addSubscribedTopicsFromMetadata(subscribedTopics, logPrefix);</span>
+
+<span class="nc" id="L142">        tryToLockAllNonEmptyTaskDirectories();</span>
+
+<span class="nc" id="L144">        rebalanceInProgress = true;</span>
+<span class="nc" id="L145">    }</span>
+
+    void handleRebalanceComplete() {
+        // we should pause consumer only within the listener since
+        // before then the assignment has not been updated yet.
+<span class="nc" id="L150">        mainConsumer.pause(mainConsumer.assignment());</span>
+
+<span class="nc" id="L152">        releaseLockedUnassignedTaskDirectories();</span>
+
+<span class="nc" id="L154">        rebalanceInProgress = false;</span>
+<span class="nc" id="L155">    }</span>
+
+    /**
+     * @throws TaskMigratedException
+     */
+    void handleCorruption(final Set&lt;TaskId&gt; corruptedTasks) {
+<span class="nc" id="L161">        final Set&lt;Task&gt; corruptedActiveTasks = new HashSet&lt;&gt;();</span>
+<span class="nc" id="L162">        final Set&lt;Task&gt; corruptedStandbyTasks = new HashSet&lt;&gt;();</span>
+
+<span class="nc bnc" id="L164" title="All 2 branches missed.">        for (final TaskId taskId : corruptedTasks) {</span>
+<span class="nc" id="L165">            final Task task = tasks.task(taskId);</span>
+<span class="nc bnc" id="L166" title="All 2 branches missed.">            if (task.isActive()) {</span>
+<span class="nc" id="L167">                corruptedActiveTasks.add(task);</span>
+            } else {
+<span class="nc" id="L169">                corruptedStandbyTasks.add(task);</span>
+            }
+<span class="nc" id="L171">        }</span>
+
+        // Make sure to clean up any corrupted standby tasks in their entirety before committing
+        // since TaskMigrated can be thrown and the resulting handleLostAll will only clean up active tasks
+<span class="nc" id="L175">        closeDirtyAndRevive(corruptedStandbyTasks, true);</span>
+
+        // We need to commit before closing the corrupted active tasks since this will force the ongoing txn to abort
+        try {
+<span class="nc" id="L179">            commitAndFillInConsumedOffsetsAndMetadataPerTaskMap(tasks()</span>
+<span class="nc" id="L180">                       .values()</span>
+<span class="nc" id="L181">                       .stream()</span>
+<span class="nc bnc" id="L182" title="All 4 branches missed.">                       .filter(t -&gt; t.state() == Task.State.RUNNING || t.state() == Task.State.RESTORING)</span>
+<span class="nc bnc" id="L183" title="All 2 branches missed.">                       .filter(t -&gt; !corruptedTasks.contains(t.id()))</span>
+<span class="nc" id="L184">                       .collect(Collectors.toSet()),</span>
+                                new HashMap&lt;&gt;()
+            );
+<span class="nc" id="L187">        } catch (final TaskCorruptedException e) {</span>
+<span class="nc" id="L188">            log.info(&quot;Some additional tasks were found corrupted while trying to commit, these will be added to the &quot; +</span>
+<span class="nc" id="L189">                         &quot;tasks to clean and revive: {}&quot;, e.corruptedTasks());</span>
+<span class="nc" id="L190">            corruptedActiveTasks.addAll(tasks.tasks(e.corruptedTasks()));</span>
+<span class="nc" id="L191">        } catch (final TimeoutException e) {</span>
+<span class="nc" id="L192">            log.info(&quot;Hit TimeoutException when committing all non-corrupted tasks, these will be closed and revived&quot;);</span>
+<span class="nc" id="L193">            final Collection&lt;Task&gt; uncorruptedTasks = new HashSet&lt;&gt;(tasks.activeTasks());</span>
+<span class="nc" id="L194">            uncorruptedTasks.removeAll(corruptedActiveTasks);</span>
+            // Those tasks which just timed out can just be closed dirty without marking changelogs as corrupted
+<span class="nc" id="L196">            closeDirtyAndRevive(uncorruptedTasks, false);</span>
+<span class="nc" id="L197">        }</span>
+
+<span class="nc" id="L199">        closeDirtyAndRevive(corruptedActiveTasks, true);</span>
+<span class="nc" id="L200">    }</span>
+
+    private void closeDirtyAndRevive(final Collection&lt;Task&gt; taskWithChangelogs, final boolean markAsCorrupted) {
+<span class="nc bnc" id="L203" title="All 2 branches missed.">        for (final Task task : taskWithChangelogs) {</span>
+<span class="nc" id="L204">            final Collection&lt;TopicPartition&gt; corruptedPartitions = task.changelogPartitions();</span>
+
+            // mark corrupted partitions to not be checkpointed, and then close the task as dirty
+<span class="nc bnc" id="L207" title="All 2 branches missed.">            if (markAsCorrupted) {</span>
+<span class="nc" id="L208">                task.markChangelogAsCorrupted(corruptedPartitions);</span>
+            }
+
+            try {
+                // we do not need to take the returned offsets since we are not going to commit anyways;
+                // this call is only used for active tasks to flush the cache before suspending and
+                // closing the topology
+<span class="nc" id="L215">                task.prepareCommit();</span>
+<span class="nc" id="L216">            } catch (final RuntimeException swallow) {</span>
+<span class="nc" id="L217">                log.error(&quot;Error flushing cache for corrupted task {} &quot;, task.id(), swallow);</span>
+<span class="nc" id="L218">            }</span>
+
+            try {
+<span class="nc" id="L221">                task.suspend();</span>
+
+                // we need to enforce a checkpoint that removes the corrupted partitions
+<span class="nc bnc" id="L224" title="All 2 branches missed.">                if (markAsCorrupted) {</span>
+<span class="nc" id="L225">                    task.postCommit(true);</span>
+                }
+<span class="nc" id="L227">            } catch (final RuntimeException swallow) {</span>
+<span class="nc" id="L228">                log.error(&quot;Error suspending corrupted task {} &quot;, task.id(), swallow);</span>
+<span class="nc" id="L229">            }</span>
+<span class="nc" id="L230">            task.closeDirty();</span>
+
+            // For active tasks pause their input partitions so we won't poll any more records
+            // for this task until it has been re-initialized;
+            // Note, closeDirty already clears the partition-group for the task.
+<span class="nc bnc" id="L235" title="All 2 branches missed.">            if (task.isActive()) {</span>
+<span class="nc" id="L236">                final Set&lt;TopicPartition&gt; currentAssignment = mainConsumer.assignment();</span>
+<span class="nc" id="L237">                final Set&lt;TopicPartition&gt; taskInputPartitions = task.inputPartitions();</span>
+<span class="nc" id="L238">                final Set&lt;TopicPartition&gt; assignedToPauseAndReset =</span>
+<span class="nc" id="L239">                    intersection(HashSet::new, currentAssignment, taskInputPartitions);</span>
+<span class="nc bnc" id="L240" title="All 2 branches missed.">                if (!assignedToPauseAndReset.equals(taskInputPartitions)) {</span>
+<span class="nc" id="L241">                    log.warn(</span>
+                        &quot;Expected the current consumer assignment {} to contain the input partitions {}. &quot; +
+                            &quot;Will proceed to recover.&quot;,
+                        currentAssignment,
+                        taskInputPartitions
+                    );
+                }
+
+<span class="nc" id="L249">                task.addPartitionsForOffsetReset(assignedToPauseAndReset);</span>
+            }
+<span class="nc" id="L251">            task.revive();</span>
+<span class="nc" id="L252">        }</span>
+<span class="nc" id="L253">    }</span>
+
+    /**
+     * @throws TaskMigratedException if the task producer got fenced (EOS only)
+     * @throws StreamsException fatal error while creating / initializing the task
+     *
+     * public for upgrade testing only
+     */
+    public void handleAssignment(final Map&lt;TaskId, Set&lt;TopicPartition&gt;&gt; activeTasks,
+                                 final Map&lt;TaskId, Set&lt;TopicPartition&gt;&gt; standbyTasks) {
+<span class="nc" id="L263">        log.info(&quot;Handle new assignment with:\n&quot; +</span>
+                     &quot;\tNew active tasks: {}\n&quot; +
+                     &quot;\tNew standby tasks: {}\n&quot; +
+                     &quot;\tExisting active tasks: {}\n&quot; +
+                     &quot;\tExisting standby tasks: {}&quot;,
+<span class="nc" id="L268">                 activeTasks.keySet(), standbyTasks.keySet(), activeTaskIds(), standbyTaskIds());</span>
+
+<span class="nc" id="L270">        builder.addSubscribedTopicsFromAssignment(</span>
+<span class="nc" id="L271">            activeTasks.values().stream().flatMap(Collection::stream).collect(Collectors.toList()),</span>
+            logPrefix
+        );
+
+<span class="nc" id="L275">        final LinkedHashMap&lt;TaskId, RuntimeException&gt; taskCloseExceptions = new LinkedHashMap&lt;&gt;();</span>
+<span class="nc" id="L276">        final Map&lt;TaskId, Set&lt;TopicPartition&gt;&gt; activeTasksToCreate = new HashMap&lt;&gt;(activeTasks);</span>
+<span class="nc" id="L277">        final Map&lt;TaskId, Set&lt;TopicPartition&gt;&gt; standbyTasksToCreate = new HashMap&lt;&gt;(standbyTasks);</span>
+<span class="nc" id="L278">        final Comparator&lt;Task&gt; byId = Comparator.comparing(Task::id);</span>
+<span class="nc" id="L279">        final Set&lt;Task&gt; tasksToRecycle = new TreeSet&lt;&gt;(byId);</span>
+<span class="nc" id="L280">        final Set&lt;Task&gt; tasksToCloseClean = new TreeSet&lt;&gt;(byId);</span>
+<span class="nc" id="L281">        final Set&lt;Task&gt; tasksToCloseDirty = new TreeSet&lt;&gt;(byId);</span>
+
+        // first rectify all existing tasks
+<span class="nc bnc" id="L284" title="All 2 branches missed.">        for (final Task task : tasks.allTasks()) {</span>
+<span class="nc bnc" id="L285" title="All 4 branches missed.">            if (activeTasks.containsKey(task.id()) &amp;&amp; task.isActive()) {</span>
+<span class="nc" id="L286">                tasks.updateInputPartitionsAndResume(task, activeTasks.get(task.id()));</span>
+<span class="nc" id="L287">                activeTasksToCreate.remove(task.id());</span>
+<span class="nc bnc" id="L288" title="All 4 branches missed.">            } else if (standbyTasks.containsKey(task.id()) &amp;&amp; !task.isActive()) {</span>
+<span class="nc" id="L289">                tasks.updateInputPartitionsAndResume(task, standbyTasks.get(task.id()));</span>
+<span class="nc" id="L290">                standbyTasksToCreate.remove(task.id());</span>
+<span class="nc bnc" id="L291" title="All 4 branches missed.">            } else if (activeTasks.containsKey(task.id()) || standbyTasks.containsKey(task.id())) {</span>
+                // check for tasks that were owned previously but have changed active/standby status
+<span class="nc" id="L293">                tasksToRecycle.add(task);</span>
+            } else {
+<span class="nc" id="L295">                tasksToCloseClean.add(task);</span>
+            }
+<span class="nc" id="L297">        }</span>
+
+        // close and recycle those tasks
+<span class="nc" id="L300">        handleCloseAndRecycle(</span>
+            tasksToRecycle,
+            tasksToCloseClean,
+            tasksToCloseDirty,
+            activeTasksToCreate,
+            standbyTasksToCreate,
+            taskCloseExceptions
+        );
+
+<span class="nc bnc" id="L309" title="All 2 branches missed.">        if (!taskCloseExceptions.isEmpty()) {</span>
+<span class="nc" id="L310">            log.error(&quot;Hit exceptions while closing / recycling tasks: {}&quot;, taskCloseExceptions);</span>
+
+<span class="nc bnc" id="L312" title="All 2 branches missed.">            for (final Map.Entry&lt;TaskId, RuntimeException&gt; entry : taskCloseExceptions.entrySet()) {</span>
+<span class="nc bnc" id="L313" title="All 2 branches missed.">                if (!(entry.getValue() instanceof TaskMigratedException)) {</span>
+<span class="nc bnc" id="L314" title="All 2 branches missed.">                    if (entry.getValue() instanceof KafkaException) {</span>
+<span class="nc" id="L315">                        throw entry.getValue();</span>
+                    } else {
+<span class="nc" id="L317">                        throw new RuntimeException(</span>
+<span class="nc" id="L318">                            &quot;Unexpected failure to close &quot; + taskCloseExceptions.size() +</span>
+<span class="nc" id="L319">                                &quot; task(s) [&quot; + taskCloseExceptions.keySet() + &quot;]. &quot; +</span>
+<span class="nc" id="L320">                                &quot;First unexpected exception (for task &quot; + entry.getKey() + &quot;) follows.&quot;, entry.getValue()</span>
+                        );
+                    }
+                }
+<span class="nc" id="L324">            }</span>
+
+            // If all exceptions are task-migrated, we would just throw the first one.
+<span class="nc" id="L327">            final Map.Entry&lt;TaskId, RuntimeException&gt; first = taskCloseExceptions.entrySet().iterator().next();</span>
+<span class="nc" id="L328">            throw first.getValue();</span>
+        }
+
+<span class="nc" id="L331">        tasks.createTasks(activeTasksToCreate, standbyTasksToCreate);</span>
+<span class="nc" id="L332">    }</span>
+
+    private void handleCloseAndRecycle(final Set&lt;Task&gt; tasksToRecycle,
+                                       final Set&lt;Task&gt; tasksToCloseClean,
+                                       final Set&lt;Task&gt; tasksToCloseDirty,
+                                       final Map&lt;TaskId, Set&lt;TopicPartition&gt;&gt; activeTasksToCreate,
+                                       final Map&lt;TaskId, Set&lt;TopicPartition&gt;&gt; standbyTasksToCreate,
+                                       final LinkedHashMap&lt;TaskId, RuntimeException&gt; taskCloseExceptions) {
+<span class="nc bnc" id="L340" title="All 2 branches missed.">        if (!tasksToCloseDirty.isEmpty()) {</span>
+<span class="nc" id="L341">            throw new IllegalArgumentException(&quot;Tasks to close-dirty should be empty&quot;);</span>
+        }
+
+        // for all tasks to close or recycle, we should first right a checkpoint as in post-commit
+<span class="nc" id="L345">        final List&lt;Task&gt; tasksToCheckpoint = new ArrayList&lt;&gt;(tasksToCloseClean);</span>
+<span class="nc" id="L346">        tasksToCheckpoint.addAll(tasksToRecycle);</span>
+<span class="nc bnc" id="L347" title="All 2 branches missed.">        for (final Task task : tasksToCheckpoint) {</span>
+            try {
+                // Note that we are not actually committing here but just check if we need to write checkpoint file:
+                // 1) for active tasks prepareCommit should return empty if it has committed during suspension successfully,
+                //    and their changelog positions should not change at all postCommit would not write the checkpoint again.
+                // 2) for standby tasks prepareCommit should always return empty, and then in postCommit we would probably
+                //    write the checkpoint file.
+<span class="nc" id="L354">                final Map&lt;TopicPartition, OffsetAndMetadata&gt; offsets = task.prepareCommit();</span>
+<span class="nc bnc" id="L355" title="All 2 branches missed.">                if (!offsets.isEmpty()) {</span>
+<span class="nc" id="L356">                    log.error(&quot;Task {} should have been committed when it was suspended, but it reports non-empty &quot; +</span>
+                                    &quot;offsets {} to commit; this means it failed during last commit and hence should be closed dirty&quot;,
+<span class="nc" id="L358">                            task.id(), offsets);</span>
+
+<span class="nc" id="L360">                    tasksToCloseDirty.add(task);</span>
+<span class="nc bnc" id="L361" title="All 2 branches missed.">                } else if (!task.isActive()) {</span>
+                    // For standby tasks, always try to first suspend before committing (checkpointing) it;
+                    // Since standby tasks do not actually need to commit offsets but only need to
+                    // flush / checkpoint state stores, so we only need to call postCommit here.
+<span class="nc" id="L365">                    task.suspend();</span>
+
+<span class="nc" id="L367">                    task.postCommit(true);</span>
+                }
+<span class="nc" id="L369">            } catch (final RuntimeException e) {</span>
+<span class="nc" id="L370">                final String uncleanMessage = String.format(</span>
+                        &quot;Failed to checkpoint task %s. Attempting to close remaining tasks before re-throwing:&quot;,
+<span class="nc" id="L372">                        task.id());</span>
+<span class="nc" id="L373">                log.error(uncleanMessage, e);</span>
+<span class="nc" id="L374">                taskCloseExceptions.putIfAbsent(task.id(), e);</span>
+                // We've already recorded the exception (which is the point of clean).
+                // Now, we should go ahead and complete the close because a half-closed task is no good to anyone.
+<span class="nc" id="L377">                tasksToCloseDirty.add(task);</span>
+<span class="nc" id="L378">            }</span>
+<span class="nc" id="L379">        }</span>
+
+<span class="nc" id="L381">        tasksToCloseClean.removeAll(tasksToCloseDirty);</span>
+<span class="nc bnc" id="L382" title="All 2 branches missed.">        for (final Task task : tasksToCloseClean) {</span>
+            try {
+<span class="nc" id="L384">                completeTaskCloseClean(task);</span>
+<span class="nc bnc" id="L385" title="All 2 branches missed.">                if (task.isActive()) {</span>
+<span class="nc" id="L386">                    tasks.cleanUpTaskProducerAndRemoveTask(task.id(), taskCloseExceptions);</span>
+                }
+<span class="nc" id="L388">            } catch (final RuntimeException e) {</span>
+<span class="nc" id="L389">                final String uncleanMessage = String.format(</span>
+                        &quot;Failed to close task %s cleanly. Attempting to close remaining tasks before re-throwing:&quot;,
+<span class="nc" id="L391">                        task.id());</span>
+<span class="nc" id="L392">                log.error(uncleanMessage, e);</span>
+<span class="nc" id="L393">                taskCloseExceptions.putIfAbsent(task.id(), e);</span>
+<span class="nc" id="L394">                tasksToCloseDirty.add(task);</span>
+<span class="nc" id="L395">            }</span>
+<span class="nc" id="L396">        }</span>
+
+<span class="nc" id="L398">        tasksToRecycle.removeAll(tasksToCloseDirty);</span>
+<span class="nc bnc" id="L399" title="All 2 branches missed.">        for (final Task oldTask : tasksToRecycle) {</span>
+            try {
+<span class="nc bnc" id="L401" title="All 2 branches missed.">                if (oldTask.isActive()) {</span>
+<span class="nc" id="L402">                    final Set&lt;TopicPartition&gt; partitions = standbyTasksToCreate.remove(oldTask.id());</span>
+<span class="nc" id="L403">                    tasks.convertActiveToStandby((StreamTask) oldTask, partitions, taskCloseExceptions);</span>
+<span class="nc" id="L404">                } else {</span>
+<span class="nc" id="L405">                    final Set&lt;TopicPartition&gt; partitions = activeTasksToCreate.remove(oldTask.id());</span>
+<span class="nc" id="L406">                    tasks.convertStandbyToActive((StandbyTask) oldTask, partitions);</span>
+                }
+<span class="nc" id="L408">            } catch (final RuntimeException e) {</span>
+<span class="nc" id="L409">                final String uncleanMessage = String.format(&quot;Failed to recycle task %s cleanly. Attempting to close remaining tasks before re-throwing:&quot;, oldTask.id());</span>
+<span class="nc" id="L410">                log.error(uncleanMessage, e);</span>
+<span class="nc" id="L411">                taskCloseExceptions.putIfAbsent(oldTask.id(), e);</span>
+<span class="nc" id="L412">                tasksToCloseDirty.add(oldTask);</span>
+<span class="nc" id="L413">            }</span>
+<span class="nc" id="L414">        }</span>
+
+        // for tasks that cannot be cleanly closed or recycled, close them dirty
+<span class="nc bnc" id="L417" title="All 2 branches missed.">        for (final Task task : tasksToCloseDirty) {</span>
+<span class="nc" id="L418">            closeTaskDirty(task);</span>
+<span class="nc" id="L419">            tasks.cleanUpTaskProducerAndRemoveTask(task.id(), taskCloseExceptions);</span>
+<span class="nc" id="L420">        }</span>
+<span class="nc" id="L421">    }</span>
+
+    /**
+     * Tries to initialize any new or still-uninitialized tasks, then checks if they can/have completed restoration.
+     *
+     * @throws IllegalStateException If store gets registered after initialized is already finished
+     * @throws StreamsException if the store's change log does not contain the partition
+     * @return {@code true} if all tasks are fully restored
+     */
+    boolean tryToCompleteRestoration(final long now, final java.util.function.Consumer&lt;Set&lt;TopicPartition&gt;&gt; offsetResetter) {
+<span class="nc" id="L431">        boolean allRunning = true;</span>
+
+<span class="nc" id="L433">        final List&lt;Task&gt; activeTasks = new LinkedList&lt;&gt;();</span>
+<span class="nc bnc" id="L434" title="All 2 branches missed.">        for (final Task task : tasks.allTasks()) {</span>
+            try {
+<span class="nc" id="L436">                task.initializeIfNeeded();</span>
+<span class="nc" id="L437">                task.clearTaskTimeout();</span>
+<span class="nc" id="L438">            } catch (final LockException lockException) {</span>
+                // it is possible that if there are multiple threads within the instance that one thread
+                // trying to grab the task from the other, while the other has not released the lock since
+                // it did not participate in the rebalance. In this case we can just retry in the next iteration
+<span class="nc" id="L442">                log.debug(&quot;Could not initialize task {} since: {}; will retry&quot;, task.id(), lockException.getMessage());</span>
+<span class="nc" id="L443">                allRunning = false;</span>
+<span class="nc" id="L444">            } catch (final TimeoutException timeoutException) {</span>
+<span class="nc" id="L445">                task.maybeInitTaskTimeoutOrThrow(now, timeoutException);</span>
+<span class="nc" id="L446">                allRunning = false;</span>
+<span class="nc" id="L447">            }</span>
+
+<span class="nc bnc" id="L449" title="All 2 branches missed.">            if (task.isActive()) {</span>
+<span class="nc" id="L450">                activeTasks.add(task);</span>
+            }
+<span class="nc" id="L452">        }</span>
+
+<span class="nc bnc" id="L454" title="All 4 branches missed.">        if (allRunning &amp;&amp; !activeTasks.isEmpty()) {</span>
+
+<span class="nc" id="L456">            final Set&lt;TopicPartition&gt; restored = changelogReader.completedChangelogs();</span>
+
+<span class="nc bnc" id="L458" title="All 2 branches missed.">            for (final Task task : activeTasks) {</span>
+<span class="nc bnc" id="L459" title="All 2 branches missed.">                if (restored.containsAll(task.changelogPartitions())) {</span>
+                    try {
+<span class="nc" id="L461">                        task.completeRestoration(offsetResetter);</span>
+<span class="nc" id="L462">                        task.clearTaskTimeout();</span>
+<span class="nc" id="L463">                    } catch (final TimeoutException timeoutException) {</span>
+<span class="nc" id="L464">                        task.maybeInitTaskTimeoutOrThrow(now, timeoutException);</span>
+<span class="nc" id="L465">                        log.debug(</span>
+<span class="nc" id="L466">                            String.format(</span>
+                                &quot;Could not complete restoration for %s due to the following exception; will retry&quot;,
+<span class="nc" id="L468">                                task.id()),</span>
+                            timeoutException
+                        );
+
+<span class="nc" id="L472">                        allRunning = false;</span>
+<span class="nc" id="L473">                    }</span>
+                } else {
+                    // we found a restoring task that isn't done restoring, which is evidence that
+                    // not all tasks are running
+<span class="nc" id="L477">                    allRunning = false;</span>
+                }
+<span class="nc" id="L479">            }</span>
+        }
+
+<span class="nc bnc" id="L482" title="All 2 branches missed.">        if (allRunning) {</span>
+            // we can call resume multiple times since it is idempotent.
+<span class="nc" id="L484">            mainConsumer.resume(mainConsumer.assignment());</span>
+        }
+
+<span class="nc" id="L487">        return allRunning;</span>
+    }
+
+    /**
+     * Handle the revoked partitions and prepare for closing the associated tasks in {@link #handleAssignment(Map, Map)}
+     * We should commit the revoking tasks first before suspending them as we will not officially own them anymore when
+     * {@link #handleAssignment(Map, Map)} is called. Note that only active task partitions are passed in from the
+     * rebalance listener, so we only need to consider/commit active tasks here
+     *
+     * If eos-v2 is used, we must commit ALL tasks. Otherwise, we can just commit those (active) tasks which are revoked
+     *
+     * @throws TaskMigratedException if the task producer got fenced (EOS only)
+     */
+    void handleRevocation(final Collection&lt;TopicPartition&gt; revokedPartitions) {
+<span class="nc" id="L501">        final Set&lt;TopicPartition&gt; remainingRevokedPartitions = new HashSet&lt;&gt;(revokedPartitions);</span>
+
+<span class="nc" id="L503">        final Set&lt;Task&gt; revokedActiveTasks = new HashSet&lt;&gt;();</span>
+<span class="nc" id="L504">        final Set&lt;Task&gt; commitNeededActiveTasks = new HashSet&lt;&gt;();</span>
+<span class="nc" id="L505">        final Map&lt;Task, Map&lt;TopicPartition, OffsetAndMetadata&gt;&gt; consumedOffsetsPerTask = new HashMap&lt;&gt;();</span>
+<span class="nc" id="L506">        final AtomicReference&lt;RuntimeException&gt; firstException = new AtomicReference&lt;&gt;(null);</span>
+
+<span class="nc bnc" id="L508" title="All 2 branches missed.">        for (final Task task : activeTaskIterable()) {</span>
+<span class="nc bnc" id="L509" title="All 2 branches missed.">            if (remainingRevokedPartitions.containsAll(task.inputPartitions())) {</span>
+                // when the task input partitions are included in the revoked list,
+                // this is an active task and should be revoked
+<span class="nc" id="L512">                revokedActiveTasks.add(task);</span>
+<span class="nc" id="L513">                remainingRevokedPartitions.removeAll(task.inputPartitions());</span>
+<span class="nc bnc" id="L514" title="All 2 branches missed.">            } else if (task.commitNeeded()) {</span>
+<span class="nc" id="L515">                commitNeededActiveTasks.add(task);</span>
+            }
+<span class="nc" id="L517">        }</span>
+
+<span class="nc bnc" id="L519" title="All 2 branches missed.">        if (!remainingRevokedPartitions.isEmpty()) {</span>
+<span class="nc" id="L520">            log.warn(&quot;The following partitions {} are missing from the task partitions. It could potentially &quot; +</span>
+                         &quot;due to race condition of consumer detecting the heartbeat failure, or the tasks &quot; +
+                         &quot;have been cleaned up by the handleAssignment callback.&quot;, remainingRevokedPartitions);
+        }
+
+<span class="nc" id="L525">        prepareCommitAndAddOffsetsToMap(revokedActiveTasks, consumedOffsetsPerTask);</span>
+
+        // if we need to commit any revoking task then we just commit all of those needed committing together
+<span class="nc bnc" id="L528" title="All 2 branches missed.">        final boolean shouldCommitAdditionalTasks = !consumedOffsetsPerTask.isEmpty();</span>
+<span class="nc bnc" id="L529" title="All 2 branches missed.">        if (shouldCommitAdditionalTasks) {</span>
+<span class="nc" id="L530">            prepareCommitAndAddOffsetsToMap(commitNeededActiveTasks, consumedOffsetsPerTask);</span>
+        }
+
+        // even if commit failed, we should still continue and complete suspending those tasks, so we would capture
+        // any exception and rethrow it at the end. some exceptions may be handled immediately and then swallowed,
+        // as such we just need to skip those dirty tasks in the checkpoint
+<span class="nc" id="L536">        final Set&lt;Task&gt; dirtyTasks = new HashSet&lt;&gt;();</span>
+        try {
+            // in handleRevocation we must call commitOffsetsOrTransaction() directly rather than
+            // commitAndFillInConsumedOffsetsAndMetadataPerTaskMap() to make sure we don't skip the
+            // offset commit because we are in a rebalance
+<span class="nc" id="L541">            commitOffsetsOrTransaction(consumedOffsetsPerTask);</span>
+<span class="nc" id="L542">        } catch (final TaskCorruptedException e) {</span>
+<span class="nc" id="L543">            log.warn(&quot;Some tasks were corrupted when trying to commit offsets, these will be cleaned and revived: {}&quot;,</span>
+<span class="nc" id="L544">                     e.corruptedTasks());</span>
+
+            // If we hit a TaskCorruptedException it must be EOS, just handle the cleanup for those corrupted tasks right here
+<span class="nc" id="L547">            dirtyTasks.addAll(tasks.tasks(e.corruptedTasks()));</span>
+<span class="nc" id="L548">            closeDirtyAndRevive(dirtyTasks, true);</span>
+<span class="nc" id="L549">        } catch (final TimeoutException e) {</span>
+<span class="nc" id="L550">            log.warn(&quot;Timed out while trying to commit all tasks during revocation, these will be cleaned and revived&quot;);</span>
+
+            // If we hit a TimeoutException it must be ALOS, just close dirty and revive without wiping the state
+<span class="nc" id="L553">            dirtyTasks.addAll(consumedOffsetsPerTask.keySet());</span>
+<span class="nc" id="L554">            closeDirtyAndRevive(dirtyTasks, false);</span>
+<span class="nc" id="L555">        } catch (final RuntimeException e) {</span>
+<span class="nc" id="L556">            log.error(&quot;Exception caught while committing those revoked tasks &quot; + revokedActiveTasks, e);</span>
+<span class="nc" id="L557">            firstException.compareAndSet(null, e);</span>
+<span class="nc" id="L558">            dirtyTasks.addAll(consumedOffsetsPerTask.keySet());</span>
+<span class="nc" id="L559">        }</span>
+
+        // we enforce checkpointing upon suspending a task: if it is resumed later we just proceed normally, if it is
+        // going to be closed we would checkpoint by then
+<span class="nc bnc" id="L563" title="All 2 branches missed.">        for (final Task task : revokedActiveTasks) {</span>
+<span class="nc bnc" id="L564" title="All 2 branches missed.">            if (!dirtyTasks.contains(task)) {</span>
+                try {
+<span class="nc" id="L566">                    task.postCommit(true);</span>
+<span class="nc" id="L567">                } catch (final RuntimeException e) {</span>
+<span class="nc" id="L568">                    log.error(&quot;Exception caught while post-committing task &quot; + task.id(), e);</span>
+<span class="nc" id="L569">                    firstException.compareAndSet(null, e);</span>
+<span class="nc" id="L570">                }</span>
+            }
+<span class="nc" id="L572">        }</span>
+
+<span class="nc bnc" id="L574" title="All 2 branches missed.">        if (shouldCommitAdditionalTasks) {</span>
+<span class="nc bnc" id="L575" title="All 2 branches missed.">            for (final Task task : commitNeededActiveTasks) {</span>
+<span class="nc bnc" id="L576" title="All 2 branches missed.">                if (!dirtyTasks.contains(task)) {</span>
+                    try {
+                        // for non-revoking active tasks, we should not enforce checkpoint
+                        // since if it is EOS enabled, no checkpoint should be written while
+                        // the task is in RUNNING tate
+<span class="nc" id="L581">                        task.postCommit(false);</span>
+<span class="nc" id="L582">                    } catch (final RuntimeException e) {</span>
+<span class="nc" id="L583">                        log.error(&quot;Exception caught while post-committing task &quot; + task.id(), e);</span>
+<span class="nc" id="L584">                        firstException.compareAndSet(null, e);</span>
+<span class="nc" id="L585">                    }</span>
+                }
+<span class="nc" id="L587">            }</span>
+        }
+
+<span class="nc bnc" id="L590" title="All 2 branches missed.">        for (final Task task : revokedActiveTasks) {</span>
+            try {
+<span class="nc" id="L592">                task.suspend();</span>
+<span class="nc" id="L593">            } catch (final RuntimeException e) {</span>
+<span class="nc" id="L594">                log.error(&quot;Caught the following exception while trying to suspend revoked task &quot; + task.id(), e);</span>
+<span class="nc" id="L595">                firstException.compareAndSet(null, new StreamsException(&quot;Failed to suspend &quot; + task.id(), e));</span>
+<span class="nc" id="L596">            }</span>
+<span class="nc" id="L597">        }</span>
+
+<span class="nc bnc" id="L599" title="All 2 branches missed.">        if (firstException.get() != null) {</span>
+<span class="nc" id="L600">            throw firstException.get();</span>
+        }
+<span class="nc" id="L602">    }</span>
+
+    private void prepareCommitAndAddOffsetsToMap(final Set&lt;Task&gt; tasksToPrepare,
+                                                 final Map&lt;Task, Map&lt;TopicPartition, OffsetAndMetadata&gt;&gt; consumedOffsetsPerTask) {
+<span class="nc bnc" id="L606" title="All 2 branches missed.">        for (final Task task : tasksToPrepare) {</span>
+<span class="nc" id="L607">            final Map&lt;TopicPartition, OffsetAndMetadata&gt; committableOffsets = task.prepareCommit();</span>
+<span class="nc bnc" id="L608" title="All 2 branches missed.">            if (!committableOffsets.isEmpty()) {</span>
+<span class="nc" id="L609">                consumedOffsetsPerTask.put(task, committableOffsets);</span>
+            }
+<span class="nc" id="L611">        }</span>
+<span class="nc" id="L612">    }</span>
+
+    /**
+     * Closes active tasks as zombies, as these partitions have been lost and are no longer owned.
+     * NOTE this method assumes that when it is called, EVERY task/partition has been lost and must
+     * be closed as a zombie.
+     *
+     * @throws TaskMigratedException if the task producer got fenced (EOS only)
+     */
+    void handleLostAll() {
+<span class="nc" id="L622">        log.debug(&quot;Closing lost active tasks as zombies.&quot;);</span>
+
+<span class="nc" id="L624">        final Set&lt;Task&gt; allTask = new HashSet&lt;&gt;(tasks.allTasks());</span>
+<span class="nc bnc" id="L625" title="All 2 branches missed.">        for (final Task task : allTask) {</span>
+            // Even though we've apparently dropped out of the group, we can continue safely to maintain our
+            // standby tasks while we rejoin.
+<span class="nc bnc" id="L628" title="All 2 branches missed.">            if (task.isActive()) {</span>
+<span class="nc" id="L629">                closeTaskDirty(task);</span>
+
+<span class="nc" id="L631">                tasks.cleanUpTaskProducerAndRemoveTask(task.id(), new HashMap&lt;&gt;());</span>
+            }
+<span class="nc" id="L633">        }</span>
+
+<span class="nc bnc" id="L635" title="All 2 branches missed.">        if (processingMode == EXACTLY_ONCE_V2) {</span>
+<span class="nc" id="L636">            tasks.reInitializeThreadProducer();</span>
+        }
+<span class="nc" id="L638">    }</span>
+
+    /**
+     * Compute the offset total summed across all stores in a task. Includes offset sum for any tasks we own the
+     * lock for, which includes assigned and unassigned tasks we locked in {@link #tryToLockAllNonEmptyTaskDirectories()}.
+     * Does not include stateless or non-logged tasks.
+     */
+    public Map&lt;TaskId, Long&gt; getTaskOffsetSums() {
+<span class="nc" id="L646">        final Map&lt;TaskId, Long&gt; taskOffsetSums = new HashMap&lt;&gt;();</span>
+
+        // Not all tasks will create directories, and there may be directories for tasks we don't currently own,
+        // so we consider all tasks that are either owned or on disk. This includes stateless tasks, which should
+        // just have an empty changelogOffsets map.
+<span class="nc bnc" id="L651" title="All 2 branches missed.">        for (final TaskId id : union(HashSet::new, lockedTaskDirectories, tasks.tasksPerId().keySet())) {</span>
+<span class="nc bnc" id="L652" title="All 2 branches missed.">            final Task task = tasks.owned(id) ? tasks.task(id) : null;</span>
+            // Closed and uninitialized tasks don't have any offsets so we should read directly from the checkpoint
+<span class="nc bnc" id="L654" title="All 6 branches missed.">            if (task != null &amp;&amp; task.state() != State.CREATED &amp;&amp; task.state() != State.CLOSED) {</span>
+<span class="nc" id="L655">                final Map&lt;TopicPartition, Long&gt; changelogOffsets = task.changelogOffsets();</span>
+<span class="nc bnc" id="L656" title="All 2 branches missed.">                if (changelogOffsets.isEmpty()) {</span>
+<span class="nc" id="L657">                    log.debug(&quot;Skipping to encode apparently stateless (or non-logged) offset sum for task {}&quot;, id);</span>
+                } else {
+<span class="nc" id="L659">                    taskOffsetSums.put(id, sumOfChangelogOffsets(id, changelogOffsets));</span>
+                }
+<span class="nc" id="L661">            } else {</span>
+<span class="nc" id="L662">                final File checkpointFile = stateDirectory.checkpointFileFor(id);</span>
+                try {
+<span class="nc bnc" id="L664" title="All 2 branches missed.">                    if (checkpointFile.exists()) {</span>
+<span class="nc" id="L665">                        taskOffsetSums.put(id, sumOfChangelogOffsets(id, new OffsetCheckpoint(checkpointFile).read()));</span>
+                    }
+<span class="nc" id="L667">                } catch (final IOException e) {</span>
+<span class="nc" id="L668">                    log.warn(String.format(&quot;Exception caught while trying to read checkpoint for task %s:&quot;, id), e);</span>
+<span class="nc" id="L669">                }</span>
+            }
+<span class="nc" id="L671">        }</span>
+
+<span class="nc" id="L673">        return taskOffsetSums;</span>
+    }
+
+    /**
+     * Makes a weak attempt to lock all non-empty task directories in the state dir. We are responsible for computing and
+     * reporting the offset sum for any unassigned tasks we obtain the lock for in the upcoming rebalance. Tasks
+     * that we locked but didn't own will be released at the end of the rebalance (unless of course we were
+     * assigned the task as a result of the rebalance). This method should be idempotent.
+     */
+    private void tryToLockAllNonEmptyTaskDirectories() {
+        // Always clear the set at the beginning as we're always dealing with the
+        // current set of actually-locked tasks.
+<span class="nc" id="L685">        lockedTaskDirectories.clear();</span>
+
+<span class="nc bnc" id="L687" title="All 2 branches missed.">        for (final TaskDirectory taskDir : stateDirectory.listNonEmptyTaskDirectories()) {</span>
+<span class="nc" id="L688">            final File dir = taskDir.file();</span>
+<span class="nc" id="L689">            final String namedTopology = taskDir.namedTopology();</span>
+            try {
+<span class="nc" id="L691">                final TaskId id = parseTaskDirectoryName(dir.getName(), namedTopology);</span>
+<span class="nc bnc" id="L692" title="All 2 branches missed.">                if (stateDirectory.lock(id)) {</span>
+<span class="nc" id="L693">                    lockedTaskDirectories.add(id);</span>
+<span class="nc bnc" id="L694" title="All 2 branches missed.">                    if (!tasks.owned(id)) {</span>
+<span class="nc" id="L695">                        log.debug(&quot;Temporarily locked unassigned task {} for the upcoming rebalance&quot;, id);</span>
+                    }
+                }
+<span class="nc" id="L698">            } catch (final TaskIdFormatException e) {</span>
+                // ignore any unknown files that sit in the same directory
+<span class="nc" id="L700">            }</span>
+<span class="nc" id="L701">        }</span>
+<span class="nc" id="L702">    }</span>
+
+    /**
+     * We must release the lock for any unassigned tasks that we temporarily locked in preparation for a
+     * rebalance in {@link #tryToLockAllNonEmptyTaskDirectories()}.
+     */
+    private void releaseLockedUnassignedTaskDirectories() {
+<span class="nc" id="L709">        final AtomicReference&lt;RuntimeException&gt; firstException = new AtomicReference&lt;&gt;(null);</span>
+
+<span class="nc" id="L711">        final Iterator&lt;TaskId&gt; taskIdIterator = lockedTaskDirectories.iterator();</span>
+<span class="nc bnc" id="L712" title="All 2 branches missed.">        while (taskIdIterator.hasNext()) {</span>
+<span class="nc" id="L713">            final TaskId id = taskIdIterator.next();</span>
+<span class="nc bnc" id="L714" title="All 2 branches missed.">            if (!tasks.owned(id)) {</span>
+<span class="nc" id="L715">                stateDirectory.unlock(id);</span>
+<span class="nc" id="L716">                taskIdIterator.remove();</span>
+            }
+<span class="nc" id="L718">        }</span>
+
+<span class="nc" id="L720">        final RuntimeException fatalException = firstException.get();</span>
+<span class="nc bnc" id="L721" title="All 2 branches missed.">        if (fatalException != null) {</span>
+<span class="nc" id="L722">            throw fatalException;</span>
+        }
+<span class="nc" id="L724">    }</span>
+
+    private long sumOfChangelogOffsets(final TaskId id, final Map&lt;TopicPartition, Long&gt; changelogOffsets) {
+<span class="nc" id="L727">        long offsetSum = 0L;</span>
+<span class="nc bnc" id="L728" title="All 2 branches missed.">        for (final Map.Entry&lt;TopicPartition, Long&gt; changelogEntry : changelogOffsets.entrySet()) {</span>
+<span class="nc" id="L729">            final long offset = changelogEntry.getValue();</span>
+
+
+<span class="nc bnc" id="L732" title="All 2 branches missed.">            if (offset == Task.LATEST_OFFSET) {</span>
+                // this condition can only be true for active tasks; never for standby
+                // for this case, the offset of all partitions is set to `LATEST_OFFSET`
+                // and we &quot;forward&quot; the sentinel value directly
+<span class="nc" id="L736">                return Task.LATEST_OFFSET;</span>
+<span class="nc bnc" id="L737" title="All 2 branches missed.">            } else if (offset != OffsetCheckpoint.OFFSET_UNKNOWN) {</span>
+<span class="nc bnc" id="L738" title="All 2 branches missed.">                if (offset &lt; 0) {</span>
+<span class="nc" id="L739">                    throw new IllegalStateException(&quot;Expected not to get a sentinel offset, but got: &quot; + changelogEntry);</span>
+                }
+<span class="nc" id="L741">                offsetSum += offset;</span>
+<span class="nc bnc" id="L742" title="All 2 branches missed.">                if (offsetSum &lt; 0) {</span>
+<span class="nc" id="L743">                    log.warn(&quot;Sum of changelog offsets for task {} overflowed, pinning to Long.MAX_VALUE&quot;, id);</span>
+<span class="nc" id="L744">                    return Long.MAX_VALUE;</span>
+                }
+            }
+<span class="nc" id="L747">        }</span>
+
+<span class="nc" id="L749">        return offsetSum;</span>
+    }
+
+    private void closeTaskDirty(final Task task) {
+        try {
+            // we call this function only to flush the case if necessary
+            // before suspending and closing the topology
+<span class="nc" id="L756">            task.prepareCommit();</span>
+<span class="nc" id="L757">        } catch (final RuntimeException swallow) {</span>
+<span class="nc" id="L758">            log.error(&quot;Error flushing caches of dirty task {} &quot;, task.id(), swallow);</span>
+<span class="nc" id="L759">        }</span>
+
+        try {
+<span class="nc" id="L762">            task.suspend();</span>
+<span class="nc" id="L763">        } catch (final RuntimeException swallow) {</span>
+<span class="nc" id="L764">            log.error(&quot;Error suspending dirty task {} &quot;, task.id(), swallow);</span>
+<span class="nc" id="L765">        }</span>
+<span class="nc" id="L766">        tasks.removeTaskBeforeClosing(task.id());</span>
+<span class="nc" id="L767">        task.closeDirty();</span>
+<span class="nc" id="L768">    }</span>
+
+    private void completeTaskCloseClean(final Task task) {
+<span class="nc" id="L771">        tasks.removeTaskBeforeClosing(task.id());</span>
+<span class="nc" id="L772">        task.closeClean();</span>
+<span class="nc" id="L773">    }</span>
+
+    void shutdown(final boolean clean) {
+<span class="nc" id="L776">        final AtomicReference&lt;RuntimeException&gt; firstException = new AtomicReference&lt;&gt;(null);</span>
+
+<span class="nc" id="L778">        final Set&lt;Task&gt; tasksToCloseDirty = new HashSet&lt;&gt;();</span>
+        // TODO: change type to `StreamTask`
+<span class="nc" id="L780">        final Set&lt;Task&gt; activeTasks = new TreeSet&lt;&gt;(Comparator.comparing(Task::id));</span>
+<span class="nc" id="L781">        activeTasks.addAll(tasks.activeTasks());</span>
+<span class="nc" id="L782">        tasksToCloseDirty.addAll(tryCloseCleanAllActiveTasks(clean, firstException));</span>
+<span class="nc" id="L783">        tasksToCloseDirty.addAll(tryCloseCleanAllStandbyTasks(clean, firstException));</span>
+
+<span class="nc bnc" id="L785" title="All 2 branches missed.">        for (final Task task : tasksToCloseDirty) {</span>
+<span class="nc" id="L786">            closeTaskDirty(task);</span>
+<span class="nc" id="L787">        }</span>
+
+        // TODO: change type to `StreamTask`
+<span class="nc bnc" id="L790" title="All 2 branches missed.">        for (final Task activeTask : activeTasks) {</span>
+<span class="nc" id="L791">            executeAndMaybeSwallow(</span>
+                clean,
+<span class="nc" id="L793">                () -&gt; tasks.closeAndRemoveTaskProducerIfNeeded(activeTask),</span>
+<span class="nc" id="L794">                e -&gt; firstException.compareAndSet(null, e),</span>
+<span class="nc" id="L795">                e -&gt; log.warn(&quot;Ignoring an exception while closing task &quot; + activeTask.id() + &quot; producer.&quot;, e)</span>
+            );
+<span class="nc" id="L797">        }</span>
+
+<span class="nc" id="L799">        executeAndMaybeSwallow(</span>
+            clean,
+<span class="nc" id="L801">            tasks::closeThreadProducerIfNeeded,</span>
+<span class="nc" id="L802">            e -&gt; firstException.compareAndSet(null, e),</span>
+<span class="nc" id="L803">            e -&gt; log.warn(&quot;Ignoring an exception while closing thread producer.&quot;, e)</span>
+        );
+
+<span class="nc" id="L806">        tasks.clear();</span>
+
+
+        // this should be called after closing all tasks, to make sure we unlock the task dir for tasks that may
+        // have still been in CREATED at the time of shutdown, since Task#close will not do so
+<span class="nc" id="L811">        executeAndMaybeSwallow(</span>
+            clean,
+            this::releaseLockedUnassignedTaskDirectories,
+<span class="nc" id="L814">            e -&gt; firstException.compareAndSet(null, e),</span>
+<span class="nc" id="L815">            e -&gt; log.warn(&quot;Ignoring an exception while unlocking remaining task directories.&quot;, e)</span>
+        );
+
+<span class="nc" id="L818">        final RuntimeException fatalException = firstException.get();</span>
+<span class="nc bnc" id="L819" title="All 2 branches missed.">        if (fatalException != null) {</span>
+<span class="nc" id="L820">            throw new RuntimeException(&quot;Unexpected exception while closing task&quot;, fatalException);</span>
+        }
+<span class="nc" id="L822">    }</span>
+
+    // Returns the set of active tasks that must be closed dirty
+    private Collection&lt;Task&gt; tryCloseCleanAllActiveTasks(final boolean clean,
+                                                         final AtomicReference&lt;RuntimeException&gt; firstException) {
+<span class="nc bnc" id="L827" title="All 2 branches missed.">        if (!clean) {</span>
+<span class="nc" id="L828">            return activeTaskIterable();</span>
+        }
+<span class="nc" id="L830">        final Comparator&lt;Task&gt; byId = Comparator.comparing(Task::id);</span>
+<span class="nc" id="L831">        final Set&lt;Task&gt; tasksToCommit = new TreeSet&lt;&gt;(byId);</span>
+<span class="nc" id="L832">        final Set&lt;Task&gt; tasksToCloseDirty = new TreeSet&lt;&gt;(byId);</span>
+<span class="nc" id="L833">        final Set&lt;Task&gt; tasksToCloseClean = new TreeSet&lt;&gt;(byId);</span>
+<span class="nc" id="L834">        final Map&lt;Task, Map&lt;TopicPartition, OffsetAndMetadata&gt;&gt; consumedOffsetsAndMetadataPerTask = new HashMap&lt;&gt;();</span>
+
+        // first committing all tasks and then suspend and close them clean
+<span class="nc bnc" id="L837" title="All 2 branches missed.">        for (final Task task : activeTaskIterable()) {</span>
+            try {
+<span class="nc" id="L839">                final Map&lt;TopicPartition, OffsetAndMetadata&gt; committableOffsets = task.prepareCommit();</span>
+<span class="nc" id="L840">                tasksToCommit.add(task);</span>
+<span class="nc bnc" id="L841" title="All 2 branches missed.">                if (!committableOffsets.isEmpty()) {</span>
+<span class="nc" id="L842">                    consumedOffsetsAndMetadataPerTask.put(task, committableOffsets);</span>
+                }
+<span class="nc" id="L844">                tasksToCloseClean.add(task);</span>
+<span class="nc" id="L845">            } catch (final TaskMigratedException e) {</span>
+                // just ignore the exception as it doesn't matter during shutdown
+<span class="nc" id="L847">                tasksToCloseDirty.add(task);</span>
+<span class="nc" id="L848">            } catch (final RuntimeException e) {</span>
+<span class="nc" id="L849">                firstException.compareAndSet(null, e);</span>
+<span class="nc" id="L850">                tasksToCloseDirty.add(task);</span>
+<span class="nc" id="L851">            }</span>
+<span class="nc" id="L852">        }</span>
+
+        // If any active tasks can't be committed, none of them can be, and all that need a commit must be closed dirty
+<span class="nc bnc" id="L855" title="All 4 branches missed.">        if (processingMode == EXACTLY_ONCE_V2 &amp;&amp; !tasksToCloseDirty.isEmpty()) {</span>
+<span class="nc" id="L856">            tasksToCloseClean.removeAll(tasksToCommit);</span>
+<span class="nc" id="L857">            tasksToCloseDirty.addAll(tasksToCommit);</span>
+        } else {
+            try {
+<span class="nc" id="L860">                commitOffsetsOrTransaction(consumedOffsetsAndMetadataPerTask);</span>
+
+<span class="nc bnc" id="L862" title="All 2 branches missed.">                for (final Task task : activeTaskIterable()) {</span>
+                    try {
+<span class="nc" id="L864">                        task.postCommit(true);</span>
+<span class="nc" id="L865">                    } catch (final RuntimeException e) {</span>
+<span class="nc" id="L866">                        log.error(&quot;Exception caught while post-committing task &quot; + task.id(), e);</span>
+<span class="nc" id="L867">                        firstException.compareAndSet(null, e);</span>
+<span class="nc" id="L868">                        tasksToCloseDirty.add(task);</span>
+<span class="nc" id="L869">                        tasksToCloseClean.remove(task);</span>
+<span class="nc" id="L870">                    }</span>
+<span class="nc" id="L871">                }</span>
+<span class="nc" id="L872">            } catch (final TimeoutException timeoutException) {</span>
+<span class="nc" id="L873">                firstException.compareAndSet(null, timeoutException);</span>
+
+<span class="nc" id="L875">                tasksToCloseClean.removeAll(tasksToCommit);</span>
+<span class="nc" id="L876">                tasksToCloseDirty.addAll(tasksToCommit);</span>
+<span class="nc" id="L877">            } catch (final TaskCorruptedException taskCorruptedException) {</span>
+<span class="nc" id="L878">                firstException.compareAndSet(null, taskCorruptedException);</span>
+
+<span class="nc" id="L880">                final Set&lt;TaskId&gt; corruptedTaskIds = taskCorruptedException.corruptedTasks();</span>
+<span class="nc" id="L881">                final Set&lt;Task&gt; corruptedTasks = tasksToCommit</span>
+<span class="nc" id="L882">                        .stream()</span>
+<span class="nc" id="L883">                        .filter(task -&gt; corruptedTaskIds.contains(task.id()))</span>
+<span class="nc" id="L884">                        .collect(Collectors.toSet());</span>
+
+<span class="nc" id="L886">                tasksToCloseClean.removeAll(corruptedTasks);</span>
+<span class="nc" id="L887">                tasksToCloseDirty.addAll(corruptedTasks);</span>
+<span class="nc" id="L888">            } catch (final RuntimeException e) {</span>
+<span class="nc" id="L889">                log.error(&quot;Exception caught while committing tasks during shutdown&quot;, e);</span>
+<span class="nc" id="L890">                firstException.compareAndSet(null, e);</span>
+
+                // If the commit fails, everyone who participated in it must be closed dirty
+<span class="nc" id="L893">                tasksToCloseClean.removeAll(tasksToCommit);</span>
+<span class="nc" id="L894">                tasksToCloseDirty.addAll(tasksToCommit);</span>
+<span class="nc" id="L895">            }</span>
+        }
+
+<span class="nc bnc" id="L898" title="All 2 branches missed.">        for (final Task task : tasksToCloseClean) {</span>
+            try {
+<span class="nc" id="L900">                task.suspend();</span>
+<span class="nc" id="L901">                completeTaskCloseClean(task);</span>
+<span class="nc" id="L902">            } catch (final RuntimeException e) {</span>
+<span class="nc" id="L903">                log.error(&quot;Exception caught while clean-closing task &quot; + task.id(), e);</span>
+<span class="nc" id="L904">                firstException.compareAndSet(null, e);</span>
+<span class="nc" id="L905">                tasksToCloseDirty.add(task);</span>
+<span class="nc" id="L906">            }</span>
+<span class="nc" id="L907">        }</span>
+
+<span class="nc" id="L909">        return tasksToCloseDirty;</span>
+    }
+
+    // Returns the set of standby tasks that must be closed dirty
+    private Collection&lt;Task&gt; tryCloseCleanAllStandbyTasks(final boolean clean,
+                                                          final AtomicReference&lt;RuntimeException&gt; firstException) {
+<span class="nc bnc" id="L915" title="All 2 branches missed.">        if (!clean) {</span>
+<span class="nc" id="L916">            return standbyTaskIterable();</span>
+        }
+<span class="nc" id="L918">        final Set&lt;Task&gt; tasksToCloseDirty = new HashSet&lt;&gt;();</span>
+
+        // first committing and then suspend / close clean
+<span class="nc bnc" id="L921" title="All 2 branches missed.">        for (final Task task : standbyTaskIterable()) {</span>
+            try {
+<span class="nc" id="L923">                task.prepareCommit();</span>
+<span class="nc" id="L924">                task.postCommit(true);</span>
+<span class="nc" id="L925">                task.suspend();</span>
+<span class="nc" id="L926">                completeTaskCloseClean(task);</span>
+<span class="nc" id="L927">            } catch (final TaskMigratedException e) {</span>
+                // just ignore the exception as it doesn't matter during shutdown
+<span class="nc" id="L929">                tasksToCloseDirty.add(task);</span>
+<span class="nc" id="L930">            } catch (final RuntimeException e) {</span>
+<span class="nc" id="L931">                firstException.compareAndSet(null, e);</span>
+<span class="nc" id="L932">                tasksToCloseDirty.add(task);</span>
+<span class="nc" id="L933">            }</span>
+<span class="nc" id="L934">        }</span>
+<span class="nc" id="L935">        return tasksToCloseDirty;</span>
+    }
+
+    Set&lt;TaskId&gt; activeTaskIds() {
+<span class="nc" id="L939">        return activeTaskStream()</span>
+<span class="nc" id="L940">            .map(Task::id)</span>
+<span class="nc" id="L941">            .collect(Collectors.toSet());</span>
+    }
+
+    Set&lt;TaskId&gt; standbyTaskIds() {
+<span class="nc" id="L945">        return standbyTaskStream()</span>
+<span class="nc" id="L946">            .map(Task::id)</span>
+<span class="nc" id="L947">            .collect(Collectors.toSet());</span>
+    }
+
+    Map&lt;TaskId, Task&gt; tasks() {
+        // not bothering with an unmodifiable map, since the tasks themselves are mutable, but
+        // if any outside code modifies the map or the tasks, it would be a severe transgression.
+<span class="nc" id="L953">        return tasks.tasksPerId();</span>
+    }
+
+    Map&lt;TaskId, Task&gt; activeTaskMap() {
+<span class="nc" id="L957">        return activeTaskStream().collect(Collectors.toMap(Task::id, t -&gt; t));</span>
+    }
+
+    List&lt;Task&gt; activeTaskIterable() {
+<span class="nc" id="L961">        return activeTaskStream().collect(Collectors.toList());</span>
+    }
+
+    private Stream&lt;Task&gt; activeTaskStream() {
+<span class="nc" id="L965">        return tasks.allTasks().stream().filter(Task::isActive);</span>
+    }
+
+    Map&lt;TaskId, Task&gt; standbyTaskMap() {
+<span class="nc" id="L969">        return standbyTaskStream().collect(Collectors.toMap(Task::id, t -&gt; t));</span>
+    }
+
+    private List&lt;Task&gt; standbyTaskIterable() {
+<span class="nc" id="L973">        return standbyTaskStream().collect(Collectors.toList());</span>
+    }
+
+    private Stream&lt;Task&gt; standbyTaskStream() {
+<span class="nc bnc" id="L977" title="All 2 branches missed.">        return tasks.allTasks().stream().filter(t -&gt; !t.isActive());</span>
+    }
+
+    // For testing only.
+    int commitAll() {
+<span class="nc" id="L982">        return commit(new HashSet&lt;&gt;(tasks.allTasks()));</span>
+    }
+
+    /**
+     * Take records and add them to each respective task
+     *
+     * @param records Records, can be null
+     */
+    void addRecordsToTasks(final ConsumerRecords&lt;byte[], byte[]&gt; records) {
+<span class="nc bnc" id="L991" title="All 2 branches missed.">        for (final TopicPartition partition : records.partitions()) {</span>
+<span class="nc" id="L992">            final Task activeTask = tasks.activeTasksForInputPartition(partition);</span>
+
+<span class="nc bnc" id="L994" title="All 2 branches missed.">            if (activeTask == null) {</span>
+<span class="nc" id="L995">                log.error(&quot;Unable to locate active task for received-record partition {}. Current tasks: {}&quot;,</span>
+<span class="nc" id="L996">                    partition, toString(&quot;&gt;&quot;));</span>
+<span class="nc" id="L997">                throw new NullPointerException(&quot;Task was unexpectedly missing for partition &quot; + partition);</span>
+            }
+
+<span class="nc" id="L1000">            activeTask.addRecords(partition, records.records(partition));</span>
+<span class="nc" id="L1001">        }</span>
+<span class="nc" id="L1002">    }</span>
+
+    /**
+     * @throws TaskMigratedException if committing offsets failed (non-EOS)
+     *                               or if the task producer got fenced (EOS)
+     * @throws TimeoutException if task.timeout.ms has been exceeded (non-EOS)
+     * @throws TaskCorruptedException if committing offsets failed due to TimeoutException (EOS)
+     * @return number of committed offsets, or -1 if we are in the middle of a rebalance and cannot commit
+     */
+    int commit(final Collection&lt;Task&gt; tasksToCommit) {
+<span class="nc" id="L1012">        int committed = 0;</span>
+
+<span class="nc" id="L1014">        final Map&lt;Task, Map&lt;TopicPartition, OffsetAndMetadata&gt;&gt; consumedOffsetsAndMetadataPerTask = new HashMap&lt;&gt;();</span>
+        try {
+<span class="nc" id="L1016">            committed = commitAndFillInConsumedOffsetsAndMetadataPerTaskMap(tasksToCommit, consumedOffsetsAndMetadataPerTask);</span>
+<span class="nc" id="L1017">        } catch (final TimeoutException timeoutException) {</span>
+<span class="nc" id="L1018">            consumedOffsetsAndMetadataPerTask</span>
+<span class="nc" id="L1019">                .keySet()</span>
+<span class="nc" id="L1020">                .forEach(t -&gt; t.maybeInitTaskTimeoutOrThrow(time.milliseconds(), timeoutException));</span>
+<span class="nc" id="L1021">        }</span>
+
+<span class="nc" id="L1023">        return committed;</span>
+    }
+
+    /**
+     * @throws TaskMigratedException if committing offsets failed (non-EOS)
+     *                               or if the task producer got fenced (EOS)
+     * @throws TimeoutException if committing offsets failed due to TimeoutException (non-EOS)
+     * @throws TaskCorruptedException if committing offsets failed due to TimeoutException (EOS)
+     * @param consumedOffsetsAndMetadataPerTask an empty map that will be filled in with the prepared offsets
+     * @return number of committed offsets, or -1 if we are in the middle of a rebalance and cannot commit
+     */
+    private int commitAndFillInConsumedOffsetsAndMetadataPerTaskMap(final Collection&lt;Task&gt; tasksToCommit,
+                                                                    final Map&lt;Task, Map&lt;TopicPartition, OffsetAndMetadata&gt;&gt; consumedOffsetsAndMetadataPerTask) {
+<span class="nc bnc" id="L1036" title="All 2 branches missed.">        if (rebalanceInProgress) {</span>
+<span class="nc" id="L1037">            return -1;</span>
+        }
+
+<span class="nc" id="L1040">        int committed = 0;</span>
+<span class="nc bnc" id="L1041" title="All 2 branches missed.">        for (final Task task : tasksToCommit) {</span>
+<span class="nc bnc" id="L1042" title="All 2 branches missed.">            if (task.commitNeeded()) {</span>
+<span class="nc" id="L1043">                final Map&lt;TopicPartition, OffsetAndMetadata&gt; offsetAndMetadata = task.prepareCommit();</span>
+<span class="nc bnc" id="L1044" title="All 2 branches missed.">                if (task.isActive()) {</span>
+<span class="nc" id="L1045">                    consumedOffsetsAndMetadataPerTask.put(task, offsetAndMetadata);</span>
+                }
+            }
+<span class="nc" id="L1048">        }</span>
+
+<span class="nc" id="L1050">        commitOffsetsOrTransaction(consumedOffsetsAndMetadataPerTask);</span>
+
+<span class="nc bnc" id="L1052" title="All 2 branches missed.">        for (final Task task : tasksToCommit) {</span>
+<span class="nc bnc" id="L1053" title="All 2 branches missed.">            if (task.commitNeeded()) {</span>
+<span class="nc" id="L1054">                task.clearTaskTimeout();</span>
+<span class="nc" id="L1055">                ++committed;</span>
+<span class="nc" id="L1056">                task.postCommit(false);</span>
+            }
+<span class="nc" id="L1058">        }</span>
+<span class="nc" id="L1059">        return committed;</span>
+    }
+
+    /**
+     * @throws TaskMigratedException if committing offsets failed (non-EOS)
+     *                               or if the task producer got fenced (EOS)
+     */
+    int maybeCommitActiveTasksPerUserRequested() {
+<span class="nc bnc" id="L1067" title="All 2 branches missed.">        if (rebalanceInProgress) {</span>
+<span class="nc" id="L1068">            return -1;</span>
+        } else {
+<span class="nc bnc" id="L1070" title="All 2 branches missed.">            for (final Task task : activeTaskIterable()) {</span>
+<span class="nc bnc" id="L1071" title="All 4 branches missed.">                if (task.commitRequested() &amp;&amp; task.commitNeeded()) {</span>
+<span class="nc" id="L1072">                    return commit(activeTaskIterable());</span>
+                }
+<span class="nc" id="L1074">            }</span>
+<span class="nc" id="L1075">            return 0;</span>
+        }
+    }
+
+    /**
+     * Caution: do not invoke this directly if it's possible a rebalance is occurring, as the commit will fail. If
+     * this is a possibility, prefer the {@link #commitAndFillInConsumedOffsetsAndMetadataPerTaskMap} instead.
+     *
+     * @throws TaskMigratedException   if committing offsets failed due to CommitFailedException (non-EOS)
+     * @throws TimeoutException        if committing offsets failed due to TimeoutException (non-EOS)
+     * @throws TaskCorruptedException  if committing offsets failed due to TimeoutException (EOS)
+     */
+    private void commitOffsetsOrTransaction(final Map&lt;Task, Map&lt;TopicPartition, OffsetAndMetadata&gt;&gt; offsetsPerTask) {
+<span class="nc" id="L1088">        log.debug(&quot;Committing task offsets {}&quot;, offsetsPerTask.entrySet().stream().collect(Collectors.toMap(t -&gt; t.getKey().id(), Entry::getValue))); // avoid logging actual Task objects</span>
+
+<span class="nc" id="L1090">        final Set&lt;TaskId&gt; corruptedTasks = new HashSet&lt;&gt;();</span>
+
+<span class="nc bnc" id="L1092" title="All 2 branches missed.">        if (!offsetsPerTask.isEmpty()) {</span>
+<span class="nc bnc" id="L1093" title="All 2 branches missed.">            if (processingMode == EXACTLY_ONCE_ALPHA) {</span>
+<span class="nc bnc" id="L1094" title="All 2 branches missed.">                for (final Map.Entry&lt;Task, Map&lt;TopicPartition, OffsetAndMetadata&gt;&gt; taskToCommit : offsetsPerTask.entrySet()) {</span>
+<span class="nc" id="L1095">                    final Task task = taskToCommit.getKey();</span>
+                    try {
+<span class="nc" id="L1097">                        tasks.streamsProducerForTask(task.id())</span>
+<span class="nc" id="L1098">                            .commitTransaction(taskToCommit.getValue(), mainConsumer.groupMetadata());</span>
+<span class="nc" id="L1099">                        updateTaskCommitMetadata(taskToCommit.getValue());</span>
+<span class="nc" id="L1100">                    } catch (final TimeoutException timeoutException) {</span>
+<span class="nc" id="L1101">                        log.error(</span>
+<span class="nc" id="L1102">                            String.format(&quot;Committing task %s failed.&quot;, task.id()),</span>
+                            timeoutException
+                        );
+<span class="nc" id="L1105">                        corruptedTasks.add(task.id());</span>
+<span class="nc" id="L1106">                    }</span>
+<span class="nc" id="L1107">                }</span>
+            } else {
+<span class="nc" id="L1109">                final Map&lt;TopicPartition, OffsetAndMetadata&gt; allOffsets = offsetsPerTask.values().stream()</span>
+<span class="nc" id="L1110">                    .flatMap(e -&gt; e.entrySet().stream()).collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));</span>
+
+<span class="nc bnc" id="L1112" title="All 2 branches missed.">                if (processingMode == EXACTLY_ONCE_V2) {</span>
+                    try {
+<span class="nc" id="L1114">                        tasks.threadProducer().commitTransaction(allOffsets, mainConsumer.groupMetadata());</span>
+<span class="nc" id="L1115">                        updateTaskCommitMetadata(allOffsets);</span>
+<span class="nc" id="L1116">                    } catch (final TimeoutException timeoutException) {</span>
+<span class="nc" id="L1117">                        log.error(</span>
+<span class="nc" id="L1118">                            String.format(&quot;Committing task(s) %s failed.&quot;,</span>
+                                offsetsPerTask
+<span class="nc" id="L1120">                                    .keySet()</span>
+<span class="nc" id="L1121">                                    .stream()</span>
+<span class="nc" id="L1122">                                    .map(t -&gt; t.id().toString())</span>
+<span class="nc" id="L1123">                                    .collect(Collectors.joining(&quot;, &quot;))),</span>
+                            timeoutException
+                        );
+<span class="nc" id="L1126">                        offsetsPerTask</span>
+<span class="nc" id="L1127">                            .keySet()</span>
+<span class="nc" id="L1128">                            .forEach(task -&gt; corruptedTasks.add(task.id()));</span>
+<span class="nc" id="L1129">                    }</span>
+                } else {
+                    try {
+<span class="nc" id="L1132">                        mainConsumer.commitSync(allOffsets);</span>
+<span class="nc" id="L1133">                        updateTaskCommitMetadata(allOffsets);</span>
+<span class="nc" id="L1134">                    } catch (final CommitFailedException error) {</span>
+<span class="nc" id="L1135">                        throw new TaskMigratedException(&quot;Consumer committing offsets failed, &quot; +</span>
+                                                            &quot;indicating the corresponding thread is no longer part of the group&quot;, error);
+<span class="nc" id="L1137">                    } catch (final TimeoutException timeoutException) {</span>
+<span class="nc" id="L1138">                        log.error(</span>
+<span class="nc" id="L1139">                            String.format(&quot;Committing task(s) %s failed.&quot;,</span>
+                                offsetsPerTask
+<span class="nc" id="L1141">                                    .keySet()</span>
+<span class="nc" id="L1142">                                    .stream()</span>
+<span class="nc" id="L1143">                                    .map(t -&gt; t.id().toString())</span>
+<span class="nc" id="L1144">                                    .collect(Collectors.joining(&quot;, &quot;))),</span>
+                            timeoutException
+                        );
+<span class="nc" id="L1147">                        throw timeoutException;</span>
+<span class="nc" id="L1148">                    } catch (final KafkaException error) {</span>
+<span class="nc" id="L1149">                        throw new StreamsException(&quot;Error encountered committing offsets via consumer&quot;, error);</span>
+<span class="nc" id="L1150">                    }</span>
+                }
+            }
+
+<span class="nc bnc" id="L1154" title="All 2 branches missed.">            if (!corruptedTasks.isEmpty()) {</span>
+<span class="nc" id="L1155">                throw new TaskCorruptedException(corruptedTasks);</span>
+            }
+        }
+<span class="nc" id="L1158">    }</span>
+
+    private void updateTaskCommitMetadata(final Map&lt;TopicPartition, OffsetAndMetadata&gt; allOffsets) {
+<span class="nc bnc" id="L1161" title="All 2 branches missed.">        for (final Task task: tasks.activeTasks()) {</span>
+<span class="nc bnc" id="L1162" title="All 2 branches missed.">            if (task instanceof StreamTask) {</span>
+<span class="nc bnc" id="L1163" title="All 2 branches missed.">                for (final TopicPartition topicPartition : task.inputPartitions()) {</span>
+<span class="nc bnc" id="L1164" title="All 2 branches missed.">                    if (allOffsets.containsKey(topicPartition)) {</span>
+<span class="nc" id="L1165">                        ((StreamTask) task).updateCommittedOffsets(topicPartition, allOffsets.get(topicPartition).offset());</span>
+                    }
+<span class="nc" id="L1167">                }</span>
+            }
+<span class="nc" id="L1169">        }</span>
+<span class="nc" id="L1170">    }</span>
+
+    public void updateTaskEndMetadata(final TopicPartition topicPartition, final Long offset) {
+<span class="nc bnc" id="L1173" title="All 2 branches missed.">        for (final Task task: tasks.activeTasks()) {</span>
+<span class="nc bnc" id="L1174" title="All 2 branches missed.">            if (task instanceof StreamTask) {</span>
+<span class="nc bnc" id="L1175" title="All 2 branches missed.">                if (task.inputPartitions().contains(topicPartition)) {</span>
+<span class="nc" id="L1176">                    ((StreamTask) task).updateEndOffsets(topicPartition, offset);</span>
+                }
+            }
+<span class="nc" id="L1179">        }</span>
+<span class="nc" id="L1180">    }</span>
+
+    /**
+     * @throws TaskMigratedException if the task producer got fenced (EOS only)
+     */
+    int process(final int maxNumRecords, final Time time) {
+<span class="nc" id="L1186">        int totalProcessed = 0;</span>
+
+<span class="nc" id="L1188">        long now = time.milliseconds();</span>
+<span class="nc bnc" id="L1189" title="All 2 branches missed.">        for (final Task task : activeTaskIterable()) {</span>
+<span class="nc" id="L1190">            int processed = 0;</span>
+<span class="nc" id="L1191">            final long then = now;</span>
+            try {
+<span class="nc bnc" id="L1193" title="All 4 branches missed.">                while (processed &lt; maxNumRecords &amp;&amp; task.process(now)) {</span>
+<span class="nc" id="L1194">                    task.clearTaskTimeout();</span>
+<span class="nc" id="L1195">                    processed++;</span>
+                }
+<span class="nc" id="L1197">            } catch (final TimeoutException timeoutException) {</span>
+<span class="nc" id="L1198">                task.maybeInitTaskTimeoutOrThrow(now, timeoutException);</span>
+<span class="nc" id="L1199">                log.debug(</span>
+<span class="nc" id="L1200">                    String.format(</span>
+                        &quot;Could not complete processing records for %s due to the following exception; will move to next task and retry later&quot;,
+<span class="nc" id="L1202">                        task.id()),</span>
+                    timeoutException
+                );
+<span class="nc" id="L1205">            } catch (final TaskMigratedException e) {</span>
+<span class="nc" id="L1206">                log.info(&quot;Failed to process stream task {} since it got migrated to another thread already. &quot; +</span>
+<span class="nc" id="L1207">                             &quot;Will trigger a new rebalance and close all tasks as zombies together.&quot;, task.id());</span>
+<span class="nc" id="L1208">                throw e;</span>
+<span class="nc" id="L1209">            } catch (final RuntimeException e) {</span>
+<span class="nc" id="L1210">                log.error(&quot;Failed to process stream task {} due to the following error:&quot;, task.id(), e);</span>
+<span class="nc" id="L1211">                throw e;</span>
+            } finally {
+<span class="nc" id="L1213">                now = time.milliseconds();</span>
+<span class="nc" id="L1214">                totalProcessed += processed;</span>
+<span class="nc" id="L1215">                task.recordProcessBatchTime(now - then);</span>
+            }
+<span class="nc" id="L1217">        }</span>
+
+<span class="nc" id="L1219">        return totalProcessed;</span>
+    }
+
+    void recordTaskProcessRatio(final long totalProcessLatencyMs, final long now) {
+<span class="nc bnc" id="L1223" title="All 2 branches missed.">        for (final Task task : activeTaskIterable()) {</span>
+<span class="nc" id="L1224">            task.recordProcessTimeRatioAndBufferSize(totalProcessLatencyMs, now);</span>
+<span class="nc" id="L1225">        }</span>
+<span class="nc" id="L1226">    }</span>
+
+    /**
+     * @throws TaskMigratedException if the task producer got fenced (EOS only)
+     */
+    int punctuate() {
+<span class="nc" id="L1232">        int punctuated = 0;</span>
+
+<span class="nc bnc" id="L1234" title="All 2 branches missed.">        for (final Task task : activeTaskIterable()) {</span>
+            try {
+<span class="nc bnc" id="L1236" title="All 2 branches missed.">                if (task.maybePunctuateStreamTime()) {</span>
+<span class="nc" id="L1237">                    punctuated++;</span>
+                }
+<span class="nc bnc" id="L1239" title="All 2 branches missed.">                if (task.maybePunctuateSystemTime()) {</span>
+<span class="nc" id="L1240">                    punctuated++;</span>
+                }
+<span class="nc" id="L1242">            } catch (final TaskMigratedException e) {</span>
+<span class="nc" id="L1243">                log.info(&quot;Failed to punctuate stream task {} since it got migrated to another thread already. &quot; +</span>
+<span class="nc" id="L1244">                             &quot;Will trigger a new rebalance and close all tasks as zombies together.&quot;, task.id());</span>
+<span class="nc" id="L1245">                throw e;</span>
+<span class="nc" id="L1246">            } catch (final KafkaException e) {</span>
+<span class="nc" id="L1247">                log.error(&quot;Failed to punctuate stream task {} due to the following error:&quot;, task.id(), e);</span>
+<span class="nc" id="L1248">                throw e;</span>
+<span class="nc" id="L1249">            }</span>
+<span class="nc" id="L1250">        }</span>
+
+<span class="nc" id="L1252">        return punctuated;</span>
+    }
+
+    void maybePurgeCommittedRecords() {
+        // we do not check any possible exceptions since none of them are fatal
+        // that should cause the application to fail, and we will try delete with
+        // newer offsets anyways.
+<span class="nc bnc" id="L1259" title="All 4 branches missed.">        if (deleteRecordsResult == null || deleteRecordsResult.all().isDone()) {</span>
+
+<span class="nc bnc" id="L1261" title="All 4 branches missed.">            if (deleteRecordsResult != null &amp;&amp; deleteRecordsResult.all().isCompletedExceptionally()) {</span>
+<span class="nc" id="L1262">                log.debug(&quot;Previous delete-records request has failed: {}. Try sending the new request now&quot;,</span>
+<span class="nc" id="L1263">                          deleteRecordsResult.lowWatermarks());</span>
+            }
+
+<span class="nc" id="L1266">            final Map&lt;TopicPartition, RecordsToDelete&gt; recordsToDelete = new HashMap&lt;&gt;();</span>
+<span class="nc bnc" id="L1267" title="All 2 branches missed.">            for (final Task task : activeTaskIterable()) {</span>
+<span class="nc bnc" id="L1268" title="All 2 branches missed.">                for (final Map.Entry&lt;TopicPartition, Long&gt; entry : task.purgeableOffsets().entrySet()) {</span>
+<span class="nc" id="L1269">                    recordsToDelete.put(entry.getKey(), RecordsToDelete.beforeOffset(entry.getValue()));</span>
+<span class="nc" id="L1270">                }</span>
+<span class="nc" id="L1271">            }</span>
+<span class="nc bnc" id="L1272" title="All 2 branches missed.">            if (!recordsToDelete.isEmpty()) {</span>
+<span class="nc" id="L1273">                deleteRecordsResult = adminClient.deleteRecords(recordsToDelete);</span>
+<span class="nc" id="L1274">                log.trace(&quot;Sent delete-records request: {}&quot;, recordsToDelete);</span>
+            }
+        }
+<span class="nc" id="L1277">    }</span>
+
+    /**
+     * Produces a string representation containing useful information about the TaskManager.
+     * This is useful in debugging scenarios.
+     *
+     * @return A string representation of the TaskManager instance.
+     */
+    @Override
+    public String toString() {
+<span class="nc" id="L1287">        return toString(&quot;&quot;);</span>
+    }
+
+    public String toString(final String indent) {
+<span class="nc" id="L1291">        final StringBuilder stringBuilder = new StringBuilder();</span>
+<span class="nc" id="L1292">        stringBuilder.append(&quot;TaskManager\n&quot;);</span>
+<span class="nc" id="L1293">        stringBuilder.append(indent).append(&quot;\tMetadataState:\n&quot;);</span>
+<span class="nc" id="L1294">        stringBuilder.append(indent).append(&quot;\tTasks:\n&quot;);</span>
+<span class="nc bnc" id="L1295" title="All 2 branches missed.">        for (final Task task : tasks.allTasks()) {</span>
+<span class="nc" id="L1296">            stringBuilder.append(indent)</span>
+<span class="nc" id="L1297">                         .append(&quot;\t\t&quot;)</span>
+<span class="nc" id="L1298">                         .append(task.id())</span>
+<span class="nc" id="L1299">                         .append(&quot; &quot;)</span>
+<span class="nc" id="L1300">                         .append(task.state())</span>
+<span class="nc" id="L1301">                         .append(&quot; &quot;)</span>
+<span class="nc" id="L1302">                         .append(task.getClass().getSimpleName())</span>
+<span class="nc bnc" id="L1303" title="All 2 branches missed.">                         .append('(').append(task.isActive() ? &quot;active&quot; : &quot;standby&quot;).append(')');</span>
+<span class="nc" id="L1304">        }</span>
+<span class="nc" id="L1305">        return stringBuilder.toString();</span>
+    }
+
+    Map&lt;MetricName, Metric&gt; producerMetrics() {
+<span class="nc" id="L1309">        return tasks.producerMetrics();</span>
+    }
+
+    Set&lt;String&gt; producerClientIds() {
+<span class="nc" id="L1313">        return tasks.producerClientIds();</span>
+    }
+
+    Set&lt;TaskId&gt; lockedTaskDirectories() {
+<span class="nc" id="L1317">        return Collections.unmodifiableSet(lockedTaskDirectories);</span>
+    }
+
+    public static void executeAndMaybeSwallow(final boolean clean,
+                                              final Runnable runnable,
+                                              final java.util.function.Consumer&lt;RuntimeException&gt; actionIfClean,
+                                              final java.util.function.Consumer&lt;RuntimeException&gt; actionIfNotClean) {
+        try {
+<span class="nc" id="L1325">            runnable.run();</span>
+<span class="nc" id="L1326">        } catch (final RuntimeException e) {</span>
+<span class="nc bnc" id="L1327" title="All 2 branches missed.">            if (clean) {</span>
+<span class="nc" id="L1328">                actionIfClean.accept(e);</span>
+            } else {
+<span class="nc" id="L1330">                actionIfNotClean.accept(e);</span>
+            }
+<span class="nc" id="L1332">        }</span>
+<span class="nc" id="L1333">    }</span>
+
+    public static void executeAndMaybeSwallow(final boolean clean,
+                                              final Runnable runnable,
+                                              final String name,
+                                              final Logger log) {
+<span class="nc" id="L1339">        executeAndMaybeSwallow(clean, runnable, e -&gt; {</span>
+<span class="nc" id="L1340">            throw e; },</span>
+<span class="nc" id="L1341">            e -&gt; log.debug(&quot;Ignoring error in unclean {}&quot;, name));</span>
+<span class="nc" id="L1342">    }</span>
+
+    boolean needsInitializationOrRestoration() {
+<span class="nc" id="L1345">        return tasks().values().stream().anyMatch(Task::needsInitializationOrRestoration);</span>
+    }
+
+    // for testing only
+    void addTask(final Task task) {
+<span class="nc" id="L1350">        tasks.addTask(task);</span>
+<span class="nc" id="L1351">    }</span>
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

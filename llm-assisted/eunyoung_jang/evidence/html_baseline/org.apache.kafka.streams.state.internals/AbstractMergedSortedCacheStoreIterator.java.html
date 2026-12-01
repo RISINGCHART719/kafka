@@ -1,0 +1,195 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>AbstractMergedSortedCacheStoreIterator.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">streams</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.streams.state.internals</a> &gt; <span class="el_source">AbstractMergedSortedCacheStoreIterator.java</span></div><h1>AbstractMergedSortedCacheStoreIterator.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.streams.state.internals;
+
+import org.apache.kafka.common.utils.Bytes;
+import org.apache.kafka.streams.KeyValue;
+import org.apache.kafka.streams.state.KeyValueIterator;
+
+import java.util.NoSuchElementException;
+
+/**
+ * Merges two iterators. Assumes each of them is sorted by key
+ *
+ * @param &lt;K&gt;
+ * @param &lt;V&gt;
+ */
+abstract class AbstractMergedSortedCacheStoreIterator&lt;K, KS, V, VS&gt; implements KeyValueIterator&lt;K, V&gt; {
+    private final PeekingKeyValueIterator&lt;Bytes, LRUCacheEntry&gt; cacheIterator;
+    private final KeyValueIterator&lt;KS, VS&gt; storeIterator;
+    private final boolean forward;
+
+    AbstractMergedSortedCacheStoreIterator(final PeekingKeyValueIterator&lt;Bytes, LRUCacheEntry&gt; cacheIterator,
+                                           final KeyValueIterator&lt;KS, VS&gt; storeIterator,
+<span class="nc" id="L38">                                           final boolean forward) {</span>
+<span class="nc" id="L39">        this.cacheIterator = cacheIterator;</span>
+<span class="nc" id="L40">        this.storeIterator = storeIterator;</span>
+<span class="nc" id="L41">        this.forward = forward;</span>
+<span class="nc" id="L42">    }</span>
+
+    abstract int compare(final Bytes cacheKey, final KS storeKey);
+
+    abstract K deserializeStoreKey(final KS key);
+
+    abstract KeyValue&lt;K, V&gt; deserializeStorePair(final KeyValue&lt;KS, VS&gt; pair);
+
+    abstract K deserializeCacheKey(final Bytes cacheKey);
+
+    abstract V deserializeCacheValue(final LRUCacheEntry cacheEntry);
+
+    private boolean isDeletedCacheEntry(final KeyValue&lt;Bytes, LRUCacheEntry&gt; nextFromCache) {
+<span class="nc bnc" id="L55" title="All 2 branches missed.">        return nextFromCache.value.value() == null;</span>
+    }
+
+    @Override
+    public boolean hasNext() {
+        // skip over items deleted from cache, and corresponding store items if they have the same key
+<span class="nc bnc" id="L61" title="All 4 branches missed.">        while (cacheIterator.hasNext() &amp;&amp; isDeletedCacheEntry(cacheIterator.peekNext())) {</span>
+<span class="nc bnc" id="L62" title="All 2 branches missed.">            if (storeIterator.hasNext()) {</span>
+<span class="nc" id="L63">                final KS nextStoreKey = storeIterator.peekNextKey();</span>
+                // advance the store iterator if the key is the same as the deleted cache key
+<span class="nc bnc" id="L65" title="All 2 branches missed.">                if (compare(cacheIterator.peekNextKey(), nextStoreKey) == 0) {</span>
+<span class="nc" id="L66">                    storeIterator.next();</span>
+                }
+            }
+<span class="nc" id="L69">            cacheIterator.next();</span>
+        }
+
+<span class="nc bnc" id="L72" title="All 4 branches missed.">        return cacheIterator.hasNext() || storeIterator.hasNext();</span>
+    }
+
+    @Override
+    public KeyValue&lt;K, V&gt; next() {
+<span class="nc bnc" id="L77" title="All 2 branches missed.">        if (!hasNext()) {</span>
+<span class="nc" id="L78">            throw new NoSuchElementException();</span>
+        }
+
+<span class="nc bnc" id="L81" title="All 2 branches missed.">        final Bytes nextCacheKey = cacheIterator.hasNext() ? cacheIterator.peekNextKey() : null;</span>
+<span class="nc bnc" id="L82" title="All 2 branches missed.">        final KS nextStoreKey = storeIterator.hasNext() ? storeIterator.peekNextKey() : null;</span>
+
+<span class="nc bnc" id="L84" title="All 2 branches missed.">        if (nextCacheKey == null) {</span>
+<span class="nc" id="L85">            return nextStoreValue(nextStoreKey);</span>
+        }
+
+<span class="nc bnc" id="L88" title="All 2 branches missed.">        if (nextStoreKey == null) {</span>
+<span class="nc" id="L89">            return nextCacheValue(nextCacheKey);</span>
+        }
+
+<span class="nc" id="L92">        final int comparison = compare(nextCacheKey, nextStoreKey);</span>
+<span class="nc" id="L93">        return chooseNextValue(nextCacheKey, nextStoreKey, comparison);</span>
+    }
+
+    private KeyValue&lt;K, V&gt; chooseNextValue(final Bytes nextCacheKey,
+                                           final KS nextStoreKey,
+                                           final int comparison) {
+<span class="nc bnc" id="L99" title="All 2 branches missed.">        if (forward) {</span>
+<span class="nc bnc" id="L100" title="All 2 branches missed.">            if (comparison &gt; 0) {</span>
+<span class="nc" id="L101">                return nextStoreValue(nextStoreKey);</span>
+<span class="nc bnc" id="L102" title="All 2 branches missed.">            } else if (comparison &lt; 0) {</span>
+<span class="nc" id="L103">                return nextCacheValue(nextCacheKey);</span>
+            } else {
+                // skip the same keyed element
+<span class="nc" id="L106">                storeIterator.next();</span>
+<span class="nc" id="L107">                return nextCacheValue(nextCacheKey);</span>
+            }
+        } else {
+<span class="nc bnc" id="L110" title="All 2 branches missed.">            if (comparison &lt; 0) {</span>
+<span class="nc" id="L111">                return nextStoreValue(nextStoreKey);</span>
+<span class="nc bnc" id="L112" title="All 2 branches missed.">            } else if (comparison &gt; 0) {</span>
+<span class="nc" id="L113">                return nextCacheValue(nextCacheKey);</span>
+            } else {
+                // skip the same keyed element
+<span class="nc" id="L116">                storeIterator.next();</span>
+<span class="nc" id="L117">                return nextCacheValue(nextCacheKey);</span>
+            }
+        }
+    }
+
+    private KeyValue&lt;K, V&gt; nextStoreValue(final KS nextStoreKey) {
+<span class="nc" id="L123">        final KeyValue&lt;KS, VS&gt; next = storeIterator.next();</span>
+
+<span class="nc bnc" id="L125" title="All 2 branches missed.">        if (!next.key.equals(nextStoreKey)) {</span>
+<span class="nc" id="L126">            throw new IllegalStateException(&quot;Next record key is not the peeked key value; this should not happen&quot;);</span>
+        }
+
+<span class="nc" id="L129">        return deserializeStorePair(next);</span>
+    }
+
+    private KeyValue&lt;K, V&gt; nextCacheValue(final Bytes nextCacheKey) {
+<span class="nc" id="L133">        final KeyValue&lt;Bytes, LRUCacheEntry&gt; next = cacheIterator.next();</span>
+
+<span class="nc bnc" id="L135" title="All 2 branches missed.">        if (!next.key.equals(nextCacheKey)) {</span>
+<span class="nc" id="L136">            throw new IllegalStateException(&quot;Next record key is not the peeked key value; this should not happen&quot;);</span>
+        }
+
+<span class="nc" id="L139">        return KeyValue.pair(deserializeCacheKey(next.key), deserializeCacheValue(next.value));</span>
+    }
+
+    @Override
+    public K peekNextKey() {
+<span class="nc bnc" id="L144" title="All 2 branches missed.">        if (!hasNext()) {</span>
+<span class="nc" id="L145">            throw new NoSuchElementException();</span>
+        }
+
+<span class="nc bnc" id="L148" title="All 2 branches missed.">        final Bytes nextCacheKey = cacheIterator.hasNext() ? cacheIterator.peekNextKey() : null;</span>
+<span class="nc bnc" id="L149" title="All 2 branches missed.">        final KS nextStoreKey = storeIterator.hasNext() ? storeIterator.peekNextKey() : null;</span>
+
+<span class="nc bnc" id="L151" title="All 2 branches missed.">        if (nextCacheKey == null) {</span>
+<span class="nc" id="L152">            return deserializeStoreKey(nextStoreKey);</span>
+        }
+
+<span class="nc bnc" id="L155" title="All 2 branches missed.">        if (nextStoreKey == null) {</span>
+<span class="nc" id="L156">            return deserializeCacheKey(nextCacheKey);</span>
+        }
+
+<span class="nc" id="L159">        final int comparison = compare(nextCacheKey, nextStoreKey);</span>
+<span class="nc" id="L160">        return chooseNextKey(nextCacheKey, nextStoreKey, comparison);</span>
+    }
+
+    private K chooseNextKey(final Bytes nextCacheKey,
+                            final KS nextStoreKey,
+                            final int comparison) {
+<span class="nc bnc" id="L166" title="All 2 branches missed.">        if (forward) {</span>
+<span class="nc bnc" id="L167" title="All 2 branches missed.">            if (comparison &gt; 0) {</span>
+<span class="nc" id="L168">                return deserializeStoreKey(nextStoreKey);</span>
+<span class="nc bnc" id="L169" title="All 2 branches missed.">            } else if (comparison &lt; 0) {</span>
+<span class="nc" id="L170">                return deserializeCacheKey(nextCacheKey);</span>
+            } else {
+                // skip the same keyed element
+<span class="nc" id="L173">                storeIterator.next();</span>
+<span class="nc" id="L174">                return deserializeCacheKey(nextCacheKey);</span>
+            }
+        } else {
+<span class="nc bnc" id="L177" title="All 2 branches missed.">            if (comparison &lt; 0) {</span>
+<span class="nc" id="L178">                return deserializeStoreKey(nextStoreKey);</span>
+<span class="nc bnc" id="L179" title="All 2 branches missed.">            } else if (comparison &gt; 0) {</span>
+<span class="nc" id="L180">                return deserializeCacheKey(nextCacheKey);</span>
+            } else {
+                // skip the same keyed element
+<span class="nc" id="L183">                storeIterator.next();</span>
+<span class="nc" id="L184">                return deserializeCacheKey(nextCacheKey);</span>
+            }
+        }
+    }
+
+    @Override
+    public void close() {
+<span class="nc" id="L191">        cacheIterator.close();</span>
+<span class="nc" id="L192">        storeIterator.close();</span>
+<span class="nc" id="L193">    }</span>
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

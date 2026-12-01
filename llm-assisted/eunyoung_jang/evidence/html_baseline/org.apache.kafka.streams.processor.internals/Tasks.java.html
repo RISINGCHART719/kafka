@@ -1,0 +1,308 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>Tasks.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">streams</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.streams.processor.internals</a> &gt; <span class="el_source">Tasks.java</span></div><h1>Tasks.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.streams.processor.internals;
+
+import org.apache.kafka.clients.consumer.Consumer;
+import org.apache.kafka.common.Metric;
+import org.apache.kafka.common.MetricName;
+import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.utils.LogContext;
+import org.apache.kafka.streams.processor.TaskId;
+import org.apache.kafka.streams.processor.internals.metrics.StreamsMetricsImpl;
+
+import java.util.HashSet;
+import org.slf4j.Logger;
+
+import java.util.Collection;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.stream.Collectors;
+
+class Tasks {
+    private final Logger log;
+    private final InternalTopologyBuilder builder;
+    private final StreamsMetricsImpl streamsMetrics;
+
+<span class="nc" id="L43">    private final Map&lt;TaskId, Task&gt; allTasksPerId = new TreeMap&lt;&gt;();</span>
+<span class="nc" id="L44">    private final Map&lt;TaskId, Task&gt; readOnlyTasksPerId = Collections.unmodifiableMap(allTasksPerId);</span>
+<span class="nc" id="L45">    private final Collection&lt;Task&gt; readOnlyTasks = Collections.unmodifiableCollection(allTasksPerId.values());</span>
+
+    // TODO: change type to `StreamTask`
+<span class="nc" id="L48">    private final Map&lt;TaskId, Task&gt; activeTasksPerId = new TreeMap&lt;&gt;();</span>
+    // TODO: change type to `StreamTask`
+<span class="nc" id="L50">    private final Map&lt;TopicPartition, Task&gt; activeTasksPerPartition = new HashMap&lt;&gt;();</span>
+    // TODO: change type to `StreamTask`
+<span class="nc" id="L52">    private final Map&lt;TaskId, Task&gt; readOnlyActiveTasksPerId = Collections.unmodifiableMap(activeTasksPerId);</span>
+<span class="nc" id="L53">    private final Set&lt;TaskId&gt; readOnlyActiveTaskIds = Collections.unmodifiableSet(activeTasksPerId.keySet());</span>
+    // TODO: change type to `StreamTask`
+<span class="nc" id="L55">    private final Collection&lt;Task&gt; readOnlyActiveTasks = Collections.unmodifiableCollection(activeTasksPerId.values());</span>
+
+    // TODO: change type to `StandbyTask`
+<span class="nc" id="L58">    private final Map&lt;TaskId, Task&gt; standbyTasksPerId = new TreeMap&lt;&gt;();</span>
+    // TODO: change type to `StandbyTask`
+<span class="nc" id="L60">    private final Map&lt;TaskId, Task&gt; readOnlyStandbyTasksPerId = Collections.unmodifiableMap(standbyTasksPerId);</span>
+<span class="nc" id="L61">    private final Set&lt;TaskId&gt; readOnlyStandbyTaskIds = Collections.unmodifiableSet(standbyTasksPerId.keySet());</span>
+
+    private final ActiveTaskCreator activeTaskCreator;
+    private final StandbyTaskCreator standbyTaskCreator;
+
+    private Consumer&lt;byte[], byte[]&gt; mainConsumer;
+
+    Tasks(final String logPrefix,
+          final InternalTopologyBuilder builder,
+          final StreamsMetricsImpl streamsMetrics,
+          final ActiveTaskCreator activeTaskCreator,
+<span class="nc" id="L72">          final StandbyTaskCreator standbyTaskCreator) {</span>
+
+<span class="nc" id="L74">        final LogContext logContext = new LogContext(logPrefix);</span>
+<span class="nc" id="L75">        log = logContext.logger(getClass());</span>
+
+<span class="nc" id="L77">        this.builder = builder;</span>
+<span class="nc" id="L78">        this.streamsMetrics = streamsMetrics;</span>
+<span class="nc" id="L79">        this.activeTaskCreator = activeTaskCreator;</span>
+<span class="nc" id="L80">        this.standbyTaskCreator = standbyTaskCreator;</span>
+<span class="nc" id="L81">    }</span>
+
+    void setMainConsumer(final Consumer&lt;byte[], byte[]&gt; mainConsumer) {
+<span class="nc" id="L84">        this.mainConsumer = mainConsumer;</span>
+<span class="nc" id="L85">    }</span>
+
+    void createTasks(final Map&lt;TaskId, Set&lt;TopicPartition&gt;&gt; activeTasksToCreate,
+                     final Map&lt;TaskId, Set&lt;TopicPartition&gt;&gt; standbyTasksToCreate) {
+<span class="nc bnc" id="L89" title="All 2 branches missed.">        for (final Map.Entry&lt;TaskId, Set&lt;TopicPartition&gt;&gt; taskToBeCreated : activeTasksToCreate.entrySet()) {</span>
+<span class="nc" id="L90">            final TaskId taskId = taskToBeCreated.getKey();</span>
+
+<span class="nc bnc" id="L92" title="All 2 branches missed.">            if (activeTasksPerId.containsKey(taskId)) {</span>
+<span class="nc" id="L93">                throw new IllegalStateException(&quot;Attempted to create an active task that we already own: &quot; + taskId);</span>
+            }
+<span class="nc" id="L95">        }</span>
+
+<span class="nc bnc" id="L97" title="All 2 branches missed.">        for (final Map.Entry&lt;TaskId, Set&lt;TopicPartition&gt;&gt; taskToBeCreated : standbyTasksToCreate.entrySet()) {</span>
+<span class="nc" id="L98">            final TaskId taskId = taskToBeCreated.getKey();</span>
+
+<span class="nc bnc" id="L100" title="All 2 branches missed.">            if (standbyTasksPerId.containsKey(taskId)) {</span>
+<span class="nc" id="L101">                throw new IllegalStateException(&quot;Attempted to create a standby task that we already own: &quot; + taskId);</span>
+            }
+<span class="nc" id="L103">        }</span>
+
+        // keep this check to simplify testing (ie, no need to mock `activeTaskCreator`)
+<span class="nc bnc" id="L106" title="All 2 branches missed.">        if (!activeTasksToCreate.isEmpty()) {</span>
+            // TODO: change type to `StreamTask`
+<span class="nc bnc" id="L108" title="All 2 branches missed.">            for (final Task activeTask : activeTaskCreator.createTasks(mainConsumer, activeTasksToCreate)) {</span>
+<span class="nc" id="L109">                activeTasksPerId.put(activeTask.id(), activeTask);</span>
+<span class="nc" id="L110">                allTasksPerId.put(activeTask.id(), activeTask);</span>
+<span class="nc bnc" id="L111" title="All 2 branches missed.">                for (final TopicPartition topicPartition : activeTask.inputPartitions()) {</span>
+<span class="nc" id="L112">                    activeTasksPerPartition.put(topicPartition, activeTask);</span>
+<span class="nc" id="L113">                }</span>
+<span class="nc" id="L114">            }</span>
+        }
+
+        // keep this check to simplify testing (ie, no need to mock `standbyTaskCreator`)
+<span class="nc bnc" id="L118" title="All 2 branches missed.">        if (!standbyTasksToCreate.isEmpty()) {</span>
+            // TODO: change type to `StandbyTask`
+<span class="nc bnc" id="L120" title="All 2 branches missed.">            for (final Task standbyTask : standbyTaskCreator.createTasks(standbyTasksToCreate)) {</span>
+<span class="nc" id="L121">                standbyTasksPerId.put(standbyTask.id(), standbyTask);</span>
+<span class="nc" id="L122">                allTasksPerId.put(standbyTask.id(), standbyTask);</span>
+<span class="nc" id="L123">            }</span>
+        }
+<span class="nc" id="L125">    }</span>
+
+    void convertActiveToStandby(final StreamTask activeTask,
+                                final Set&lt;TopicPartition&gt; partitions,
+                                final Map&lt;TaskId, RuntimeException&gt; taskCloseExceptions) {
+<span class="nc bnc" id="L130" title="All 2 branches missed.">        if (activeTasksPerId.remove(activeTask.id()) == null) {</span>
+<span class="nc" id="L131">            throw new IllegalStateException(&quot;Attempted to convert unknown active task to standby task: &quot; + activeTask.id());</span>
+        }
+<span class="nc" id="L133">        final Set&lt;TopicPartition&gt; toBeRemoved = activeTasksPerPartition.entrySet().stream()</span>
+<span class="nc" id="L134">            .filter(e -&gt; e.getValue().id().equals(activeTask.id()))</span>
+<span class="nc" id="L135">            .map(Map.Entry::getKey)</span>
+<span class="nc" id="L136">            .collect(Collectors.toSet());</span>
+<span class="nc" id="L137">        toBeRemoved.forEach(activeTasksPerPartition::remove);</span>
+
+<span class="nc" id="L139">        cleanUpTaskProducerAndRemoveTask(activeTask.id(), taskCloseExceptions);</span>
+
+<span class="nc" id="L141">        final StandbyTask standbyTask = standbyTaskCreator.createStandbyTaskFromActive(activeTask, partitions);</span>
+<span class="nc" id="L142">        standbyTasksPerId.put(standbyTask.id(), standbyTask);</span>
+<span class="nc" id="L143">        allTasksPerId.put(standbyTask.id(), standbyTask);</span>
+<span class="nc" id="L144">    }</span>
+
+    void convertStandbyToActive(final StandbyTask standbyTask, final Set&lt;TopicPartition&gt; partitions) {
+<span class="nc bnc" id="L147" title="All 2 branches missed.">        if (standbyTasksPerId.remove(standbyTask.id()) == null) {</span>
+<span class="nc" id="L148">            throw new IllegalStateException(&quot;Attempted to convert unknown standby task to stream task: &quot; + standbyTask.id());</span>
+        }
+
+<span class="nc" id="L151">        final StreamTask activeTask = activeTaskCreator.createActiveTaskFromStandby(standbyTask, partitions, mainConsumer);</span>
+<span class="nc" id="L152">        activeTasksPerId.put(activeTask.id(), activeTask);</span>
+<span class="nc bnc" id="L153" title="All 2 branches missed.">        for (final TopicPartition topicPartition : activeTask.inputPartitions()) {</span>
+<span class="nc" id="L154">            activeTasksPerPartition.put(topicPartition, activeTask);</span>
+<span class="nc" id="L155">        }</span>
+<span class="nc" id="L156">        allTasksPerId.put(activeTask.id(), activeTask);</span>
+<span class="nc" id="L157">    }</span>
+
+    void updateInputPartitionsAndResume(final Task task, final Set&lt;TopicPartition&gt; topicPartitions) {
+<span class="nc bnc" id="L160" title="All 2 branches missed.">        final boolean requiresUpdate = !task.inputPartitions().equals(topicPartitions);</span>
+<span class="nc bnc" id="L161" title="All 2 branches missed.">        if (requiresUpdate) {</span>
+<span class="nc" id="L162">            log.debug(&quot;Update task {} inputPartitions: current {}, new {}&quot;, task, task.inputPartitions(), topicPartitions);</span>
+<span class="nc bnc" id="L163" title="All 2 branches missed.">            for (final TopicPartition inputPartition : task.inputPartitions()) {</span>
+<span class="nc" id="L164">                activeTasksPerPartition.remove(inputPartition);</span>
+<span class="nc" id="L165">            }</span>
+<span class="nc bnc" id="L166" title="All 2 branches missed.">            if (task.isActive()) {</span>
+<span class="nc bnc" id="L167" title="All 2 branches missed.">                for (final TopicPartition topicPartition : topicPartitions) {</span>
+<span class="nc" id="L168">                    activeTasksPerPartition.put(topicPartition, task);</span>
+<span class="nc" id="L169">                }</span>
+            }
+<span class="nc" id="L171">            task.updateInputPartitions(topicPartitions, builder.nodeToSourceTopics());</span>
+        }
+<span class="nc" id="L173">        task.resume();</span>
+<span class="nc" id="L174">    }</span>
+
+    void cleanUpTaskProducerAndRemoveTask(final TaskId taskId,
+                                          final Map&lt;TaskId, RuntimeException&gt; taskCloseExceptions) {
+        try {
+<span class="nc" id="L179">            activeTaskCreator.closeAndRemoveTaskProducerIfNeeded(taskId);</span>
+<span class="nc" id="L180">        } catch (final RuntimeException e) {</span>
+<span class="nc" id="L181">            final String uncleanMessage = String.format(&quot;Failed to close task %s cleanly. Attempting to close remaining tasks before re-throwing:&quot;, taskId);</span>
+<span class="nc" id="L182">            log.error(uncleanMessage, e);</span>
+<span class="nc" id="L183">            taskCloseExceptions.putIfAbsent(taskId, e);</span>
+<span class="nc" id="L184">        }</span>
+<span class="nc" id="L185">        removeTaskBeforeClosing(taskId);</span>
+<span class="nc" id="L186">    }</span>
+
+    void reInitializeThreadProducer() {
+<span class="nc" id="L189">        activeTaskCreator.reInitializeThreadProducer();</span>
+<span class="nc" id="L190">    }</span>
+
+    void closeThreadProducerIfNeeded() {
+<span class="nc" id="L193">        activeTaskCreator.closeThreadProducerIfNeeded();</span>
+<span class="nc" id="L194">    }</span>
+
+    // TODO: change type to `StreamTask`
+    void closeAndRemoveTaskProducerIfNeeded(final Task activeTask) {
+<span class="nc" id="L198">        activeTaskCreator.closeAndRemoveTaskProducerIfNeeded(activeTask.id());</span>
+<span class="nc" id="L199">    }</span>
+
+    void removeTaskBeforeClosing(final TaskId taskId) {
+<span class="nc" id="L202">        activeTasksPerId.remove(taskId);</span>
+<span class="nc" id="L203">        final Set&lt;TopicPartition&gt; toBeRemoved = activeTasksPerPartition.entrySet().stream()</span>
+<span class="nc" id="L204">            .filter(e -&gt; e.getValue().id().equals(taskId))</span>
+<span class="nc" id="L205">            .map(Map.Entry::getKey)</span>
+<span class="nc" id="L206">            .collect(Collectors.toSet());</span>
+<span class="nc" id="L207">        toBeRemoved.forEach(activeTasksPerPartition::remove);</span>
+<span class="nc" id="L208">        standbyTasksPerId.remove(taskId);</span>
+<span class="nc" id="L209">        allTasksPerId.remove(taskId);</span>
+<span class="nc" id="L210">    }</span>
+
+    void clear() {
+<span class="nc" id="L213">        activeTasksPerId.clear();</span>
+<span class="nc" id="L214">        activeTasksPerPartition.clear();</span>
+<span class="nc" id="L215">        standbyTasksPerId.clear();</span>
+<span class="nc" id="L216">        allTasksPerId.clear();</span>
+<span class="nc" id="L217">    }</span>
+
+    // TODO: change return type to `StreamTask`
+    Task activeTasksForInputPartition(final TopicPartition partition) {
+<span class="nc" id="L221">        return activeTasksPerPartition.get(partition);</span>
+    }
+
+    // TODO: change return type to `StandbyTask`
+    Task standbyTask(final TaskId taskId) {
+<span class="nc bnc" id="L226" title="All 2 branches missed.">        if (!standbyTasksPerId.containsKey(taskId)) {</span>
+<span class="nc" id="L227">            throw new IllegalStateException(&quot;Standby task unknown: &quot; + taskId);</span>
+        }
+<span class="nc" id="L229">        return standbyTasksPerId.get(taskId);</span>
+    }
+
+    Task task(final TaskId taskId) {
+<span class="nc bnc" id="L233" title="All 2 branches missed.">        if (!allTasksPerId.containsKey(taskId)) {</span>
+<span class="nc" id="L234">            throw new IllegalStateException(&quot;Task unknown: &quot; + taskId);</span>
+        }
+<span class="nc" id="L236">        return allTasksPerId.get(taskId);</span>
+    }
+
+    Collection&lt;Task&gt; tasks(final Collection&lt;TaskId&gt; taskIds) {
+<span class="nc" id="L240">        final Set&lt;Task&gt; tasks = new HashSet&lt;&gt;();</span>
+<span class="nc bnc" id="L241" title="All 2 branches missed.">        for (final TaskId taskId : taskIds) {</span>
+<span class="nc" id="L242">            tasks.add(task(taskId));</span>
+<span class="nc" id="L243">        }</span>
+<span class="nc" id="L244">        return tasks;</span>
+    }
+
+    // TODO: change return type to `StreamTask`
+    Collection&lt;Task&gt; activeTasks() {
+<span class="nc" id="L249">        return readOnlyActiveTasks;</span>
+    }
+
+    Collection&lt;Task&gt; allTasks() {
+<span class="nc" id="L253">        return readOnlyTasks;</span>
+    }
+
+    Set&lt;TaskId&gt; activeTaskIds() {
+<span class="nc" id="L257">        return readOnlyActiveTaskIds;</span>
+    }
+
+    Set&lt;TaskId&gt; standbyTaskIds() {
+<span class="nc" id="L261">        return readOnlyStandbyTaskIds;</span>
+    }
+
+    // TODO: change return type to `StreamTask`
+    Map&lt;TaskId, Task&gt; activeTaskMap() {
+<span class="nc" id="L266">        return readOnlyActiveTasksPerId;</span>
+    }
+
+    // TODO: change return type to `StandbyTask`
+    Map&lt;TaskId, Task&gt; standbyTaskMap() {
+<span class="nc" id="L271">        return readOnlyStandbyTasksPerId;</span>
+    }
+
+    Map&lt;TaskId, Task&gt; tasksPerId() {
+<span class="nc" id="L275">        return readOnlyTasksPerId;</span>
+    }
+
+    boolean owned(final TaskId taskId) {
+<span class="nc" id="L279">        return allTasksPerId.containsKey(taskId);</span>
+    }
+
+    StreamsProducer streamsProducerForTask(final TaskId taskId) {
+<span class="nc" id="L283">        return activeTaskCreator.streamsProducerForTask(taskId);</span>
+    }
+
+    StreamsProducer threadProducer() {
+<span class="nc" id="L287">        return activeTaskCreator.threadProducer();</span>
+    }
+
+    Map&lt;MetricName, Metric&gt; producerMetrics() {
+<span class="nc" id="L291">        return activeTaskCreator.producerMetrics();</span>
+    }
+
+    Set&lt;String&gt; producerClientIds() {
+<span class="nc" id="L295">        return activeTaskCreator.producerClientIds();</span>
+    }
+
+    // for testing only
+    void addTask(final Task task) {
+<span class="nc bnc" id="L300" title="All 2 branches missed.">        if (task.isActive()) {</span>
+<span class="nc" id="L301">            activeTasksPerId.put(task.id(), task);</span>
+        } else {
+<span class="nc" id="L303">            standbyTasksPerId.put(task.id(), task);</span>
+        }
+<span class="nc" id="L305">        allTasksPerId.put(task.id(), task);</span>
+<span class="nc" id="L306">    }</span>
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

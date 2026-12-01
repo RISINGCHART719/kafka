@@ -16,6 +16,8 @@
  */
 package org.apache.kafka.streams.processor.internals;
 
+import org.apache.kafka.common.header.Headers;
+import org.apache.kafka.common.header.internals.RecordHeaders;
 import org.apache.kafka.common.serialization.Serdes;
 import org.apache.kafka.streams.StreamsConfig;
 import org.apache.kafka.streams.processor.ProcessorContext;
@@ -34,6 +36,7 @@ import static org.easymock.EasyMock.replay;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.junit.Assert.fail;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 public class ProcessorContextTest {
     private ProcessorContext context;
@@ -60,6 +63,27 @@ public class ProcessorContextTest {
         ((InternalProcessorContext) context).transitionToActive(mock(StreamTask.class), null, null);
     }
 
+    @Test 
+    public void testHashCodeThrowsUnsupportedOperationException() {
+        // Create a ProcessorRecordContext with required arguments
+        long timestamp = 123456789L;
+        int partition = 0;
+        int offset = 100;
+        String topic = "test-topic";
+        Headers headers = new RecordHeaders();
+
+        ProcessorRecordContext context = new ProcessorRecordContext(timestamp, partition, offset, topic, headers);
+
+        // Suppress deprecation warning
+        @SuppressWarnings("deprecation")
+        int hashCode = context.hashCode();
+
+        // Assert that calling hashCode() throws UnsupportedOperationException
+        assertThrows(UnsupportedOperationException.class, () -> {
+            context.hashCode(); // Call the method inside the lambda
+        });
+    }
+    
     @Test
     public void shouldNotAllowToScheduleZeroMillisecondPunctuation() {
         try {

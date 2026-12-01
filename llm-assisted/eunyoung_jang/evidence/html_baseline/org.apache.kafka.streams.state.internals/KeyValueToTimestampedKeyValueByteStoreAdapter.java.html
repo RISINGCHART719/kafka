@@ -1,0 +1,157 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>KeyValueToTimestampedKeyValueByteStoreAdapter.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">streams</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.streams.state.internals</a> &gt; <span class="el_source">KeyValueToTimestampedKeyValueByteStoreAdapter.java</span></div><h1>KeyValueToTimestampedKeyValueByteStoreAdapter.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.streams.state.internals;
+
+import org.apache.kafka.common.serialization.Serializer;
+import org.apache.kafka.common.utils.Bytes;
+import org.apache.kafka.streams.KeyValue;
+import org.apache.kafka.streams.processor.ProcessorContext;
+import org.apache.kafka.streams.processor.StateStore;
+import org.apache.kafka.streams.processor.StateStoreContext;
+import org.apache.kafka.streams.state.KeyValueBytesStoreSupplier;
+import org.apache.kafka.streams.state.KeyValueIterator;
+import org.apache.kafka.streams.state.KeyValueStore;
+
+import java.util.List;
+
+import static org.apache.kafka.streams.state.TimestampedBytesStore.convertToTimestampedFormat;
+import static org.apache.kafka.streams.state.internals.ValueAndTimestampDeserializer.rawValue;
+
+/**
+ * This class is used to ensure backward compatibility at DSL level between
+ * {@link org.apache.kafka.streams.state.TimestampedKeyValueStore} and {@link KeyValueStore}.
+ * &lt;p&gt;
+ * If a user provides a supplier for plain {@code KeyValueStores} via
+ * {@link org.apache.kafka.streams.kstream.Materialized#as(KeyValueBytesStoreSupplier)} this adapter is used to
+ * translate between old a new {@code byte[]} format of the value.
+ *
+ * @see KeyValueToTimestampedKeyValueIteratorAdapter
+ */
+public class KeyValueToTimestampedKeyValueByteStoreAdapter implements KeyValueStore&lt;Bytes, byte[]&gt; {
+    final KeyValueStore&lt;Bytes, byte[]&gt; store;
+
+<span class="nc" id="L47">    KeyValueToTimestampedKeyValueByteStoreAdapter(final KeyValueStore&lt;Bytes, byte[]&gt; store) {</span>
+<span class="nc bnc" id="L48" title="All 2 branches missed.">        if (!store.persistent()) {</span>
+<span class="nc" id="L49">            throw new IllegalArgumentException(&quot;Provided store must be a persistent store, but it is not.&quot;);</span>
+        }
+<span class="nc" id="L51">        this.store = store;</span>
+<span class="nc" id="L52">    }</span>
+
+    @Override
+    public void put(final Bytes key,
+                    final byte[] valueWithTimestamp) {
+<span class="nc bnc" id="L57" title="All 2 branches missed.">        store.put(key, valueWithTimestamp == null ? null : rawValue(valueWithTimestamp));</span>
+<span class="nc" id="L58">    }</span>
+
+    @Override
+    public byte[] putIfAbsent(final Bytes key,
+                              final byte[] valueWithTimestamp) {
+<span class="nc" id="L63">        return convertToTimestampedFormat(store.putIfAbsent(</span>
+            key,
+<span class="nc bnc" id="L65" title="All 2 branches missed.">            valueWithTimestamp == null ? null : rawValue(valueWithTimestamp)));</span>
+    }
+
+    @Override
+    public void putAll(final List&lt;KeyValue&lt;Bytes, byte[]&gt;&gt; entries) {
+<span class="nc bnc" id="L70" title="All 2 branches missed.">        for (final KeyValue&lt;Bytes, byte[]&gt; entry : entries) {</span>
+<span class="nc" id="L71">            final byte[] valueWithTimestamp = entry.value;</span>
+<span class="nc bnc" id="L72" title="All 2 branches missed.">            store.put(entry.key, valueWithTimestamp == null ? null : rawValue(valueWithTimestamp));</span>
+<span class="nc" id="L73">        }</span>
+<span class="nc" id="L74">    }</span>
+
+    @Override
+    public byte[] delete(final Bytes key) {
+<span class="nc" id="L78">        return convertToTimestampedFormat(store.delete(key));</span>
+    }
+
+    @Override
+    public String name() {
+<span class="nc" id="L83">        return store.name();</span>
+    }
+
+    @Deprecated
+    @Override
+    public void init(final ProcessorContext context,
+                     final StateStore root) {
+<span class="nc" id="L90">        store.init(context, root);</span>
+<span class="nc" id="L91">    }</span>
+
+    @Override
+    public void init(final StateStoreContext context, final StateStore root) {
+<span class="nc" id="L95">        store.init(context, root);</span>
+<span class="nc" id="L96">    }</span>
+
+    @Override
+    public void flush() {
+<span class="nc" id="L100">        store.flush();</span>
+<span class="nc" id="L101">    }</span>
+
+    @Override
+    public void close() {
+<span class="nc" id="L105">        store.close();</span>
+<span class="nc" id="L106">    }</span>
+
+    @Override
+    public boolean persistent() {
+<span class="nc" id="L110">        return true;</span>
+    }
+
+    @Override
+    public boolean isOpen() {
+<span class="nc" id="L115">        return store.isOpen();</span>
+    }
+
+    @Override
+    public byte[] get(final Bytes key) {
+<span class="nc" id="L120">        return convertToTimestampedFormat(store.get(key));</span>
+    }
+
+    @Override
+    public KeyValueIterator&lt;Bytes, byte[]&gt; range(final Bytes from,
+                                                 final Bytes to) {
+<span class="nc" id="L126">        return new KeyValueToTimestampedKeyValueIteratorAdapter&lt;&gt;(store.range(from, to));</span>
+    }
+
+    @Override
+    public KeyValueIterator&lt;Bytes, byte[]&gt; reverseRange(final Bytes from,
+                                                        final Bytes to) {
+<span class="nc" id="L132">        return new KeyValueToTimestampedKeyValueIteratorAdapter&lt;&gt;(store.reverseRange(from, to));</span>
+    }
+
+    @Override
+    public KeyValueIterator&lt;Bytes, byte[]&gt; all() {
+<span class="nc" id="L137">        return new KeyValueToTimestampedKeyValueIteratorAdapter&lt;&gt;(store.all());</span>
+    }
+
+    @Override
+    public KeyValueIterator&lt;Bytes, byte[]&gt; reverseAll() {
+<span class="nc" id="L142">        return new KeyValueToTimestampedKeyValueIteratorAdapter&lt;&gt;(store.reverseAll());</span>
+    }
+
+    @Override
+    public &lt;PS extends Serializer&lt;P&gt;, P&gt; KeyValueIterator&lt;Bytes, byte[]&gt; prefixScan(final P prefix,
+                                                                                    final PS prefixKeySerializer) {
+<span class="nc" id="L148">        return new KeyValueToTimestampedKeyValueIteratorAdapter&lt;&gt;(store.prefixScan(prefix, prefixKeySerializer));</span>
+    }
+
+    @Override
+    public long approximateNumEntries() {
+<span class="nc" id="L153">        return store.approximateNumEntries();</span>
+    }
+
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

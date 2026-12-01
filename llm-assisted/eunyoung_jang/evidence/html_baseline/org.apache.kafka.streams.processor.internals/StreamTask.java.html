@@ -1,0 +1,1258 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>StreamTask.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">streams</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.streams.processor.internals</a> &gt; <span class="el_source">StreamTask.java</span></div><h1>StreamTask.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.streams.processor.internals;
+
+import org.apache.kafka.clients.consumer.Consumer;
+import org.apache.kafka.clients.consumer.ConsumerConfig;
+import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.kafka.clients.consumer.OffsetAndMetadata;
+import org.apache.kafka.common.KafkaException;
+import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.errors.TimeoutException;
+import org.apache.kafka.common.header.internals.RecordHeaders;
+import org.apache.kafka.common.metrics.Sensor;
+import org.apache.kafka.common.utils.LogContext;
+import org.apache.kafka.common.utils.Time;
+import org.apache.kafka.streams.StreamsConfig;
+import org.apache.kafka.streams.errors.DeserializationExceptionHandler;
+import org.apache.kafka.streams.errors.LockException;
+import org.apache.kafka.streams.errors.StreamsException;
+import org.apache.kafka.streams.errors.TaskCorruptedException;
+import org.apache.kafka.streams.errors.TaskMigratedException;
+import org.apache.kafka.streams.errors.TopologyException;
+import org.apache.kafka.streams.processor.Cancellable;
+import org.apache.kafka.streams.processor.PunctuationType;
+import org.apache.kafka.streams.processor.Punctuator;
+import org.apache.kafka.streams.processor.TaskId;
+import org.apache.kafka.streams.processor.TimestampExtractor;
+import org.apache.kafka.streams.processor.api.Record;
+import org.apache.kafka.streams.processor.internals.metrics.ProcessorNodeMetrics;
+import org.apache.kafka.streams.processor.internals.metrics.StreamsMetricsImpl;
+import org.apache.kafka.streams.processor.internals.metrics.TaskMetrics;
+import org.apache.kafka.streams.processor.internals.metrics.ThreadMetrics;
+import org.apache.kafka.streams.state.internals.ThreadCache;
+
+import java.io.IOException;
+import java.io.PrintWriter;
+import java.io.StringWriter;
+import java.nio.ByteBuffer;
+import java.util.Base64;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.function.Function;
+import java.util.stream.Collectors;
+
+import static java.util.Collections.singleton;
+import static org.apache.kafka.streams.processor.internals.metrics.StreamsMetricsImpl.maybeMeasureLatency;
+
+/**
+ * A StreamTask is associated with a {@link PartitionGroup}, and is assigned to a StreamThread for processing.
+ */
+public class StreamTask extends AbstractTask implements ProcessorNodePunctuator, Task {
+
+    // visible for testing
+    static final byte LATEST_MAGIC_BYTE = 1;
+
+    private final Time time;
+    private final Consumer&lt;byte[], byte[]&gt; mainConsumer;
+
+    // we want to abstract eos logic out of StreamTask, however
+    // there's still an optimization that requires this info to be
+    // leaked into this class, which is to checkpoint after committing if EOS is not enabled.
+    private final boolean eosEnabled;
+
+    private final int maxBufferedSize;
+    private final PartitionGroup partitionGroup;
+    private final RecordCollector recordCollector;
+    private final PartitionGroup.RecordInfo recordInfo;
+    private final Map&lt;TopicPartition, Long&gt; consumedOffsets;
+    private final Map&lt;TopicPartition, Long&gt; committedOffsets;
+    private final Map&lt;TopicPartition, Long&gt; highWatermark;
+    private final Set&lt;TopicPartition&gt; resetOffsetsForPartitions;
+    private Optional&lt;Long&gt; timeCurrentIdlingStarted;
+    private final PunctuationQueue streamTimePunctuationQueue;
+    private final PunctuationQueue systemTimePunctuationQueue;
+    private final StreamsMetricsImpl streamsMetrics;
+
+<span class="nc" id="L96">    private long processTimeMs = 0L;</span>
+
+    private final Sensor closeTaskSensor;
+    private final Sensor processRatioSensor;
+    private final Sensor processLatencySensor;
+    private final Sensor punctuateLatencySensor;
+    private final Sensor bufferedRecordsSensor;
+<span class="nc" id="L103">    private final Map&lt;String, Sensor&gt; e2eLatencySensors = new HashMap&lt;&gt;();</span>
+
+    @SuppressWarnings(&quot;rawtypes&quot;)
+    private final InternalProcessorContext processorContext;
+
+    private final RecordQueueCreator recordQueueCreator;
+
+    private StampedRecord record;
+<span class="nc" id="L111">    private boolean commitNeeded = false;</span>
+<span class="nc" id="L112">    private boolean commitRequested = false;</span>
+<span class="nc" id="L113">    private boolean hasPendingTxCommit = false;</span>
+
+    @SuppressWarnings(&quot;rawtypes&quot;)
+    public StreamTask(final TaskId id,
+                      final Set&lt;TopicPartition&gt; inputPartitions,
+                      final ProcessorTopology topology,
+                      final Consumer&lt;byte[], byte[]&gt; mainConsumer,
+                      final StreamsConfig config,
+                      final StreamsMetricsImpl streamsMetrics,
+                      final StateDirectory stateDirectory,
+                      final ThreadCache cache,
+                      final Time time,
+                      final ProcessorStateManager stateMgr,
+                      final RecordCollector recordCollector,
+                      final InternalProcessorContext processorContext,
+                      final LogContext logContext) {
+<span class="nc" id="L129">        super(</span>
+            id,
+            topology,
+            stateDirectory,
+            stateMgr,
+            inputPartitions,
+<span class="nc" id="L135">            config.getLong(StreamsConfig.TASK_TIMEOUT_MS_CONFIG),</span>
+            &quot;task&quot;,
+            StreamTask.class
+        );
+<span class="nc" id="L139">        this.mainConsumer = mainConsumer;</span>
+
+<span class="nc" id="L141">        this.processorContext = processorContext;</span>
+<span class="nc" id="L142">        processorContext.transitionToActive(this, recordCollector, cache);</span>
+
+<span class="nc" id="L144">        this.time = time;</span>
+<span class="nc" id="L145">        this.recordCollector = recordCollector;</span>
+<span class="nc" id="L146">        eosEnabled = StreamThread.eosEnabled(config);</span>
+
+<span class="nc" id="L148">        final String threadId = Thread.currentThread().getName();</span>
+<span class="nc" id="L149">        this.streamsMetrics = streamsMetrics;</span>
+<span class="nc" id="L150">        closeTaskSensor = ThreadMetrics.closeTaskSensor(threadId, streamsMetrics);</span>
+<span class="nc" id="L151">        final String taskId = id.toString();</span>
+<span class="nc" id="L152">        processRatioSensor = TaskMetrics.activeProcessRatioSensor(threadId, taskId, streamsMetrics);</span>
+<span class="nc" id="L153">        processLatencySensor = TaskMetrics.processLatencySensor(threadId, taskId, streamsMetrics);</span>
+<span class="nc" id="L154">        punctuateLatencySensor = TaskMetrics.punctuateSensor(threadId, taskId, streamsMetrics);</span>
+<span class="nc" id="L155">        bufferedRecordsSensor = TaskMetrics.activeBufferedRecordsSensor(threadId, taskId, streamsMetrics);</span>
+
+<span class="nc bnc" id="L157" title="All 2 branches missed.">        for (final String terminalNodeName : topology.terminalNodes()) {</span>
+<span class="nc" id="L158">            e2eLatencySensors.put(</span>
+                terminalNodeName,
+<span class="nc" id="L160">                ProcessorNodeMetrics.e2ELatencySensor(threadId, taskId, terminalNodeName, streamsMetrics)</span>
+            );
+<span class="nc" id="L162">        }</span>
+
+<span class="nc bnc" id="L164" title="All 2 branches missed.">        for (final ProcessorNode&lt;?, ?, ?, ?&gt; sourceNode : topology.sources()) {</span>
+<span class="nc" id="L165">            final String sourceNodeName = sourceNode.name();</span>
+<span class="nc" id="L166">            e2eLatencySensors.put(</span>
+                sourceNodeName,
+<span class="nc" id="L168">                ProcessorNodeMetrics.e2ELatencySensor(threadId, taskId, sourceNodeName, streamsMetrics)</span>
+            );
+<span class="nc" id="L170">        }</span>
+
+<span class="nc" id="L172">        streamTimePunctuationQueue = new PunctuationQueue();</span>
+<span class="nc" id="L173">        systemTimePunctuationQueue = new PunctuationQueue();</span>
+<span class="nc" id="L174">        maxBufferedSize = config.getInt(StreamsConfig.BUFFERED_RECORDS_PER_PARTITION_CONFIG);</span>
+
+        // initialize the consumed and committed offset cache
+<span class="nc" id="L177">        consumedOffsets = new HashMap&lt;&gt;();</span>
+<span class="nc" id="L178">        resetOffsetsForPartitions = new HashSet&lt;&gt;();</span>
+
+<span class="nc" id="L180">        recordQueueCreator = new RecordQueueCreator(this.logContext, config.defaultTimestampExtractor(), config.defaultDeserializationExceptionHandler());</span>
+
+<span class="nc" id="L182">        recordInfo = new PartitionGroup.RecordInfo();</span>
+
+        final Sensor enforcedProcessingSensor;
+<span class="nc" id="L185">        enforcedProcessingSensor = TaskMetrics.enforcedProcessingSensor(threadId, taskId, streamsMetrics);</span>
+<span class="nc" id="L186">        final long maxTaskIdleMs = config.getLong(StreamsConfig.MAX_TASK_IDLE_MS_CONFIG);</span>
+<span class="nc" id="L187">        partitionGroup = new PartitionGroup(</span>
+            logContext,
+<span class="nc" id="L189">            createPartitionQueues(),</span>
+<span class="nc" id="L190">            mainConsumer::currentLag,</span>
+<span class="nc" id="L191">            TaskMetrics.recordLatenessSensor(threadId, taskId, streamsMetrics),</span>
+            enforcedProcessingSensor,
+            maxTaskIdleMs
+        );
+
+<span class="nc" id="L196">        stateMgr.registerGlobalStateStores(topology.globalStateStores());</span>
+<span class="nc" id="L197">        committedOffsets = new HashMap&lt;&gt;();</span>
+<span class="nc" id="L198">        highWatermark = new HashMap&lt;&gt;();</span>
+<span class="nc bnc" id="L199" title="All 2 branches missed.">        for (final TopicPartition topicPartition: inputPartitions) {</span>
+<span class="nc" id="L200">            committedOffsets.put(topicPartition, -1L);</span>
+<span class="nc" id="L201">            highWatermark.put(topicPartition, -1L);</span>
+<span class="nc" id="L202">        }</span>
+<span class="nc" id="L203">        timeCurrentIdlingStarted = Optional.empty();</span>
+<span class="nc" id="L204">    }</span>
+
+    // create queues for each assigned partition and associate them
+    // to corresponding source nodes in the processor topology
+    private Map&lt;TopicPartition, RecordQueue&gt; createPartitionQueues() {
+<span class="nc" id="L209">        final Map&lt;TopicPartition, RecordQueue&gt; partitionQueues = new HashMap&lt;&gt;();</span>
+<span class="nc bnc" id="L210" title="All 2 branches missed.">        for (final TopicPartition partition : inputPartitions()) {</span>
+<span class="nc" id="L211">            partitionQueues.put(partition, recordQueueCreator.createQueue(partition));</span>
+<span class="nc" id="L212">        }</span>
+<span class="nc" id="L213">        return partitionQueues;</span>
+    }
+
+    @Override
+    public boolean isActive() {
+<span class="nc" id="L218">        return true;</span>
+    }
+
+    /**
+     * @throws LockException    could happen when multi-threads within the single instance, could retry
+     * @throws TimeoutException if initializing record collector timed out
+     * @throws StreamsException fatal error, should close the thread
+     */
+    @Override
+    public void initializeIfNeeded() {
+<span class="nc bnc" id="L228" title="All 2 branches missed.">        if (state() == State.CREATED) {</span>
+<span class="nc" id="L229">            recordCollector.initialize();</span>
+
+<span class="nc" id="L231">            StateManagerUtil.registerStateStores(log, logPrefix, topology, stateMgr, stateDirectory, processorContext);</span>
+
+            // without EOS the checkpoint file would not be deleted after loading, and
+            // with EOS we would not checkpoint ever during running state anyways.
+            // therefore we can initialize the snapshot as empty so that we would checkpoint right after loading
+<span class="nc" id="L236">            offsetSnapshotSinceLastFlush = Collections.emptyMap();</span>
+
+<span class="nc" id="L238">            transitionTo(State.RESTORING);</span>
+
+<span class="nc" id="L240">            log.info(&quot;Initialized&quot;);</span>
+        }
+<span class="nc" id="L242">    }</span>
+
+    public void addPartitionsForOffsetReset(final Set&lt;TopicPartition&gt; partitionsForOffsetReset) {
+<span class="nc" id="L245">        mainConsumer.pause(partitionsForOffsetReset);</span>
+<span class="nc" id="L246">        resetOffsetsForPartitions.addAll(partitionsForOffsetReset);</span>
+<span class="nc" id="L247">    }</span>
+
+    /**
+     * @throws TimeoutException if fetching committed offsets timed out
+     */
+    @Override
+    public void completeRestoration(final java.util.function.Consumer&lt;Set&lt;TopicPartition&gt;&gt; offsetResetter) {
+<span class="nc bnc" id="L254" title="All 4 branches missed.">        switch (state()) {</span>
+            case RUNNING:
+<span class="nc" id="L256">                return;</span>
+
+            case RESTORING:
+<span class="nc" id="L259">                resetOffsetsIfNeededAndInitializeMetadata(offsetResetter);</span>
+<span class="nc" id="L260">                initializeTopology();</span>
+<span class="nc" id="L261">                processorContext.initialize();</span>
+
+<span class="nc" id="L263">                transitionTo(State.RUNNING);</span>
+
+<span class="nc" id="L265">                log.info(&quot;Restored and ready to run&quot;);</span>
+
+<span class="nc" id="L267">                break;</span>
+
+            case CREATED:
+            case SUSPENDED:
+            case CLOSED:
+<span class="nc" id="L272">                throw new IllegalStateException(&quot;Illegal state &quot; + state() + &quot; while completing restoration for active task &quot; + id);</span>
+
+            default:
+<span class="nc" id="L275">                throw new IllegalStateException(&quot;Unknown state &quot; + state() + &quot; while completing restoration for active task &quot; + id);</span>
+        }
+<span class="nc" id="L277">    }</span>
+
+    @Override
+    public void suspend() {
+<span class="nc bnc" id="L281" title="All 6 branches missed.">        switch (state()) {</span>
+            case CREATED:
+<span class="nc" id="L283">                transitToSuspend();</span>
+<span class="nc" id="L284">                break;</span>
+
+            case RESTORING:
+<span class="nc" id="L287">                transitToSuspend();</span>
+<span class="nc" id="L288">                break;</span>
+
+            case RUNNING:
+                try {
+                    // use try-catch to ensure state transition to SUSPENDED even if user code throws in `Processor#close()`
+<span class="nc" id="L293">                    closeTopology();</span>
+
+                    // we must clear the buffered records when suspending because upon resuming the consumer would
+                    // re-fetch those records starting from the committed position
+<span class="nc" id="L297">                    partitionGroup.clear();</span>
+                } finally {
+<span class="nc" id="L299">                    transitToSuspend();</span>
+<span class="nc" id="L300">                    log.info(&quot;Suspended running&quot;);</span>
+                }
+
+<span class="nc" id="L303">                break;</span>
+
+            case SUSPENDED:
+<span class="nc" id="L306">                log.info(&quot;Skip suspending since state is {}&quot;, state());</span>
+
+<span class="nc" id="L308">                break;</span>
+
+            case CLOSED:
+<span class="nc" id="L311">                throw new IllegalStateException(&quot;Illegal state &quot; + state() + &quot; while suspending active task &quot; + id);</span>
+
+            default:
+<span class="nc" id="L314">                throw new IllegalStateException(&quot;Unknown state &quot; + state() + &quot; while suspending active task &quot; + id);</span>
+        }
+<span class="nc" id="L316">    }</span>
+
+    @SuppressWarnings(&quot;unchecked&quot;)
+    private void closeTopology() {
+<span class="nc" id="L320">        log.trace(&quot;Closing processor topology&quot;);</span>
+
+        // close the processors
+        // make sure close() is called for each node even when there is a RuntimeException
+<span class="nc" id="L324">        RuntimeException exception = null;</span>
+<span class="nc bnc" id="L325" title="All 2 branches missed.">        for (final ProcessorNode&lt;?, ?, ?, ?&gt; node : topology.processors()) {</span>
+<span class="nc" id="L326">            processorContext.setCurrentNode(node);</span>
+            try {
+<span class="nc" id="L328">                node.close();</span>
+<span class="nc" id="L329">            } catch (final RuntimeException e) {</span>
+<span class="nc" id="L330">                exception = e;</span>
+            } finally {
+<span class="nc" id="L332">                processorContext.setCurrentNode(null);</span>
+            }
+<span class="nc" id="L334">        }</span>
+
+<span class="nc bnc" id="L336" title="All 2 branches missed.">        if (exception != null) {</span>
+<span class="nc" id="L337">            throw exception;</span>
+        }
+<span class="nc" id="L339">    }</span>
+
+    /**
+     * &lt;pre&gt;
+     * - resume the task
+     * &lt;/pre&gt;
+     */
+    @Override
+    public void resume() {
+<span class="nc bnc" id="L348" title="All 4 branches missed.">        switch (state()) {</span>
+            case CREATED:
+            case RUNNING:
+            case RESTORING:
+                // no need to do anything, just let them continue running / restoring / closing
+<span class="nc" id="L353">                log.trace(&quot;Skip resuming since state is {}&quot;, state());</span>
+<span class="nc" id="L354">                break;</span>
+
+            case SUSPENDED:
+                // just transit the state without any logical changes: suspended and restoring states
+                // are not actually any different for inner modules
+
+                // Deleting checkpoint file before transition to RESTORING state (KAFKA-10362)
+                try {
+<span class="nc" id="L362">                    stateMgr.deleteCheckPointFileIfEOSEnabled();</span>
+<span class="nc" id="L363">                    log.debug(&quot;Deleted check point file upon resuming with EOS enabled&quot;);</span>
+<span class="nc" id="L364">                } catch (final IOException ioe) {</span>
+<span class="nc" id="L365">                    log.error(&quot;Encountered error while deleting the checkpoint file due to this exception&quot;, ioe);</span>
+<span class="nc" id="L366">                }</span>
+
+<span class="nc" id="L368">                transitionTo(State.RESTORING);</span>
+<span class="nc" id="L369">                log.info(&quot;Resumed to restoring state&quot;);</span>
+
+<span class="nc" id="L371">                break;</span>
+
+            case CLOSED:
+<span class="nc" id="L374">                throw new IllegalStateException(&quot;Illegal state &quot; + state() + &quot; while resuming active task &quot; + id);</span>
+
+            default:
+<span class="nc" id="L377">                throw new IllegalStateException(&quot;Unknown state &quot; + state() + &quot; while resuming active task &quot; + id);</span>
+        }
+<span class="nc" id="L379">        timeCurrentIdlingStarted = Optional.empty();</span>
+<span class="nc" id="L380">    }</span>
+
+    /**
+     * @throws StreamsException fatal error that should cause the thread to die
+     * @throws TaskMigratedException recoverable error that would cause the task to be removed
+     * @return offsets that should be committed for this task
+     */
+    @Override
+    public Map&lt;TopicPartition, OffsetAndMetadata&gt; prepareCommit() {
+<span class="nc bnc" id="L389" title="All 3 branches missed.">        switch (state()) {</span>
+            case CREATED:
+            case RESTORING:
+            case RUNNING:
+            case SUSPENDED:
+                // the commitNeeded flag just indicates whether we have reached RUNNING and processed any new data,
+                // so it only indicates whether the record collector should be flushed or not, whereas the state
+                // manager should always be flushed; either there is newly restored data or the flush will be a no-op
+<span class="nc bnc" id="L397" title="All 2 branches missed.">                if (commitNeeded) {</span>
+                    // we need to flush the store caches before flushing the record collector since it may cause some
+                    // cached records to be processed and hence generate more records to be sent out
+                    //
+                    // TODO: this should be removed after we decouple caching with emitting
+<span class="nc" id="L402">                    stateMgr.flushCache();</span>
+<span class="nc" id="L403">                    recordCollector.flush();</span>
+<span class="nc" id="L404">                    hasPendingTxCommit = eosEnabled;</span>
+
+<span class="nc" id="L406">                    log.debug(&quot;Prepared {} task for committing&quot;, state());</span>
+<span class="nc" id="L407">                    return committableOffsetsAndMetadata();</span>
+                } else {
+<span class="nc" id="L409">                    log.debug(&quot;Skipped preparing {} task for commit since there is nothing to commit&quot;, state());</span>
+<span class="nc" id="L410">                    return Collections.emptyMap();</span>
+                }
+
+            case CLOSED:
+<span class="nc" id="L414">                throw new IllegalStateException(&quot;Illegal state &quot; + state() + &quot; while preparing active task &quot; + id + &quot; for committing&quot;);</span>
+
+            default:
+<span class="nc" id="L417">                throw new IllegalStateException(&quot;Unknown state &quot; + state() + &quot; while preparing active task &quot; + id + &quot; for committing&quot;);</span>
+        }
+    }
+
+    private Map&lt;TopicPartition, OffsetAndMetadata&gt; committableOffsetsAndMetadata() {
+        final Map&lt;TopicPartition, OffsetAndMetadata&gt; committableOffsets;
+
+<span class="nc bnc" id="L424" title="All 4 branches missed.">        switch (state()) {</span>
+            case CREATED:
+            case RESTORING:
+<span class="nc" id="L427">                committableOffsets = Collections.emptyMap();</span>
+
+<span class="nc" id="L429">                break;</span>
+
+            case RUNNING:
+            case SUSPENDED:
+<span class="nc" id="L433">                final Map&lt;TopicPartition, Long&gt; partitionTimes = extractPartitionTimes();</span>
+
+<span class="nc" id="L435">                committableOffsets = new HashMap&lt;&gt;(consumedOffsets.size());</span>
+<span class="nc bnc" id="L436" title="All 2 branches missed.">                for (final Map.Entry&lt;TopicPartition, Long&gt; entry : consumedOffsets.entrySet()) {</span>
+<span class="nc" id="L437">                    final TopicPartition partition = entry.getKey();</span>
+<span class="nc" id="L438">                    Long offset = partitionGroup.headRecordOffset(partition);</span>
+<span class="nc bnc" id="L439" title="All 2 branches missed.">                    if (offset == null) {</span>
+                        try {
+<span class="nc" id="L441">                            offset = mainConsumer.position(partition);</span>
+<span class="nc" id="L442">                        } catch (final TimeoutException error) {</span>
+                            // the `consumer.position()` call should never block, because we know that we did process data
+                            // for the requested partition and thus the consumer should have a valid local position
+                            // that it can return immediately
+
+                            // hence, a `TimeoutException` indicates a bug and thus we rethrow it as fatal `IllegalStateException`
+<span class="nc" id="L448">                            throw new IllegalStateException(error);</span>
+<span class="nc" id="L449">                        } catch (final KafkaException fatal) {</span>
+<span class="nc" id="L450">                            throw new StreamsException(fatal);</span>
+<span class="nc" id="L451">                        }</span>
+                    }
+<span class="nc" id="L453">                    final long partitionTime = partitionTimes.get(partition);</span>
+<span class="nc" id="L454">                    committableOffsets.put(partition, new OffsetAndMetadata(offset, encodeTimestamp(partitionTime)));</span>
+<span class="nc" id="L455">                }</span>
+
+<span class="nc" id="L457">                break;</span>
+
+            case CLOSED:
+<span class="nc" id="L460">                throw new IllegalStateException(&quot;Illegal state &quot; + state() + &quot; while getting committable offsets for active task &quot; + id);</span>
+
+            default:
+<span class="nc" id="L463">                throw new IllegalStateException(&quot;Unknown state &quot; + state() + &quot; while post committing active task &quot; + id);</span>
+        }
+
+<span class="nc" id="L466">        return committableOffsets;</span>
+    }
+
+    @Override
+    public void postCommit(final boolean enforceCheckpoint) {
+<span class="nc bnc" id="L471" title="All 5 branches missed.">        switch (state()) {</span>
+            case CREATED:
+                // We should never write a checkpoint for a CREATED task as we may overwrite an existing checkpoint
+                // with empty uninitialized offsets
+<span class="nc" id="L475">                log.debug(&quot;Skipped writing checkpoint for {} task&quot;, state());</span>
+
+<span class="nc" id="L477">                break;</span>
+
+            case RESTORING:
+            case SUSPENDED:
+<span class="nc" id="L481">                maybeWriteCheckpoint(enforceCheckpoint);</span>
+<span class="nc" id="L482">                log.debug(&quot;Finalized commit for {} task with enforce checkpoint {}&quot;, state(), enforceCheckpoint);</span>
+
+<span class="nc" id="L484">                break;</span>
+
+            case RUNNING:
+<span class="nc bnc" id="L487" title="All 4 branches missed.">                if (enforceCheckpoint || !eosEnabled) {</span>
+<span class="nc" id="L488">                    maybeWriteCheckpoint(enforceCheckpoint);</span>
+                }
+<span class="nc" id="L490">                log.debug(&quot;Finalized commit for {} task with eos {} enforce checkpoint {}&quot;, state(), eosEnabled, enforceCheckpoint);</span>
+
+<span class="nc" id="L492">                break;</span>
+
+            case CLOSED:
+<span class="nc" id="L495">                throw new IllegalStateException(&quot;Illegal state &quot; + state() + &quot; while post committing active task &quot; + id);</span>
+
+            default:
+<span class="nc" id="L498">                throw new IllegalStateException(&quot;Unknown state &quot; + state() + &quot; while post committing active task &quot; + id);</span>
+        }
+
+<span class="nc" id="L501">        clearCommitStatuses();</span>
+<span class="nc" id="L502">    }</span>
+
+    private void clearCommitStatuses() {
+<span class="nc" id="L505">        commitNeeded = false;</span>
+<span class="nc" id="L506">        commitRequested = false;</span>
+<span class="nc" id="L507">        hasPendingTxCommit = false;</span>
+<span class="nc" id="L508">    }</span>
+
+    private Map&lt;TopicPartition, Long&gt; extractPartitionTimes() {
+<span class="nc" id="L511">        final Map&lt;TopicPartition, Long&gt; partitionTimes = new HashMap&lt;&gt;();</span>
+<span class="nc bnc" id="L512" title="All 2 branches missed.">        for (final TopicPartition partition : partitionGroup.partitions()) {</span>
+<span class="nc" id="L513">            partitionTimes.put(partition, partitionGroup.partitionTimestamp(partition));</span>
+<span class="nc" id="L514">        }</span>
+<span class="nc" id="L515">        return partitionTimes;</span>
+    }
+
+    @Override
+    public void closeClean() {
+<span class="nc" id="L520">        validateClean();</span>
+<span class="nc" id="L521">        removeAllSensors();</span>
+<span class="nc" id="L522">        clearCommitStatuses();</span>
+<span class="nc" id="L523">        close(true);</span>
+<span class="nc" id="L524">        log.info(&quot;Closed clean&quot;);</span>
+<span class="nc" id="L525">    }</span>
+
+    @Override
+    public void closeDirty() {
+<span class="nc" id="L529">        removeAllSensors();</span>
+<span class="nc" id="L530">        clearCommitStatuses();</span>
+<span class="nc" id="L531">        close(false);</span>
+<span class="nc" id="L532">        log.info(&quot;Closed dirty&quot;);</span>
+<span class="nc" id="L533">    }</span>
+
+    @Override
+    public void updateInputPartitions(final Set&lt;TopicPartition&gt; topicPartitions, final Map&lt;String, List&lt;String&gt;&gt; allTopologyNodesToSourceTopics) {
+<span class="nc" id="L537">        super.updateInputPartitions(topicPartitions, allTopologyNodesToSourceTopics);</span>
+<span class="nc" id="L538">        partitionGroup.updatePartitions(topicPartitions, recordQueueCreator::createQueue);</span>
+<span class="nc" id="L539">    }</span>
+
+    @Override
+    public void closeCleanAndRecycleState() {
+<span class="nc" id="L543">        validateClean();</span>
+<span class="nc" id="L544">        removeAllSensors();</span>
+<span class="nc" id="L545">        clearCommitStatuses();</span>
+<span class="nc bnc" id="L546" title="All 3 branches missed.">        switch (state()) {</span>
+            case SUSPENDED:
+<span class="nc" id="L548">                stateMgr.recycle();</span>
+<span class="nc" id="L549">                recordCollector.closeClean();</span>
+
+<span class="nc" id="L551">                break;</span>
+
+            case CREATED:
+            case RESTORING:
+            case RUNNING:
+            case CLOSED:
+<span class="nc" id="L557">                throw new IllegalStateException(&quot;Illegal state &quot; + state() + &quot; while recycling active task &quot; + id);</span>
+            default:
+<span class="nc" id="L559">                throw new IllegalStateException(&quot;Unknown state &quot; + state() + &quot; while recycling active task &quot; + id);</span>
+        }
+
+<span class="nc" id="L562">        closeTaskSensor.record();</span>
+
+<span class="nc" id="L564">        transitionTo(State.CLOSED);</span>
+
+<span class="nc" id="L566">        log.info(&quot;Closed clean and recycled state&quot;);</span>
+<span class="nc" id="L567">    }</span>
+
+    /**
+     * The following exceptions maybe thrown from the state manager flushing call
+     *
+     * @throws TaskMigratedException recoverable error sending changelog records that would cause the task to be removed
+     * @throws StreamsException fatal error when flushing the state store, for example sending changelog records failed
+     *                          or flushing state store get IO errors; such error should cause the thread to die
+     */
+    @Override
+    protected void maybeWriteCheckpoint(final boolean enforceCheckpoint) {
+        // commitNeeded indicates we may have processed some records since last commit
+        // and hence we need to refresh checkpointable offsets regardless whether we should checkpoint or not
+<span class="nc bnc" id="L580" title="All 4 branches missed.">        if (commitNeeded || enforceCheckpoint) {</span>
+<span class="nc" id="L581">            stateMgr.updateChangelogOffsets(checkpointableOffsets());</span>
+        }
+
+<span class="nc" id="L584">        super.maybeWriteCheckpoint(enforceCheckpoint);</span>
+<span class="nc" id="L585">    }</span>
+
+    private void validateClean() {
+        // It may be that we failed to commit a task during handleRevocation, but &quot;forgot&quot; this and tried to
+        // closeClean in handleAssignment. We should throw if we detect this to force the TaskManager to closeDirty
+<span class="nc bnc" id="L590" title="All 2 branches missed.">        if (commitNeeded) {</span>
+<span class="nc" id="L591">            log.debug(&quot;Tried to close clean but there was pending uncommitted data, this means we failed to&quot;</span>
+                          + &quot; commit and should close as dirty instead&quot;);
+<span class="nc" id="L593">            throw new TaskMigratedException(&quot;Tried to close dirty task as clean&quot;);</span>
+        }
+<span class="nc" id="L595">    }</span>
+
+    private void removeAllSensors() {
+<span class="nc" id="L598">        streamsMetrics.removeAllTaskLevelSensors(Thread.currentThread().getName(), id.toString());</span>
+<span class="nc bnc" id="L599" title="All 2 branches missed.">        for (final String nodeName : e2eLatencySensors.keySet()) {</span>
+<span class="nc" id="L600">            streamsMetrics.removeAllNodeLevelSensors(Thread.currentThread().getName(), id.toString(), nodeName);</span>
+<span class="nc" id="L601">        }</span>
+<span class="nc" id="L602">    }</span>
+
+    /**
+     * You must commit a task and checkpoint the state manager before closing as this will release the state dir lock
+     */
+    private void close(final boolean clean) {
+<span class="nc bnc" id="L608" title="All 4 branches missed.">        switch (state()) {</span>
+            case SUSPENDED:
+                // first close state manager (which is idempotent) then close the record collector
+                // if the latter throws and we re-close dirty which would close the state manager again.
+<span class="nc" id="L612">                TaskManager.executeAndMaybeSwallow(</span>
+                    clean,
+<span class="nc" id="L614">                    () -&gt; StateManagerUtil.closeStateManager(</span>
+                        log,
+                        logPrefix,
+                        clean,
+                        eosEnabled,
+                        stateMgr,
+                        stateDirectory,
+                        TaskType.ACTIVE
+                    ),
+                    &quot;state manager close&quot;,
+                    log);
+
+<span class="nc" id="L626">                TaskManager.executeAndMaybeSwallow(</span>
+                    clean,
+<span class="nc bnc" id="L628" title="All 2 branches missed.">                    clean ? recordCollector::closeClean : recordCollector::closeDirty,</span>
+                    &quot;record collector close&quot;,
+                    log
+                );
+
+<span class="nc" id="L633">                break;</span>
+
+            case CLOSED:
+<span class="nc" id="L636">                log.trace(&quot;Skip closing since state is {}&quot;, state());</span>
+<span class="nc" id="L637">                return;</span>
+
+            case CREATED:
+            case RESTORING:
+            case RUNNING:
+<span class="nc" id="L642">                throw new IllegalStateException(&quot;Illegal state &quot; + state() + &quot; while closing active task &quot; + id);</span>
+
+            default:
+<span class="nc" id="L645">                throw new IllegalStateException(&quot;Unknown state &quot; + state() + &quot; while closing active task &quot; + id);</span>
+        }
+
+<span class="nc" id="L648">        record = null;</span>
+<span class="nc" id="L649">        partitionGroup.clear();</span>
+<span class="nc" id="L650">        closeTaskSensor.record();</span>
+
+<span class="nc" id="L652">        transitionTo(State.CLOSED);</span>
+<span class="nc" id="L653">    }</span>
+
+    /**
+     * An active task is processable if its buffer contains data for all of its input
+     * source topic partitions, or if it is enforced to be processable.
+     */
+    public boolean isProcessable(final long wallClockTime) {
+<span class="nc bnc" id="L660" title="All 2 branches missed.">        if (state() == State.CLOSED) {</span>
+            // a task is only closing / closed when 1) task manager is closing, 2) a rebalance is undergoing;
+            // in either case we can just log it and move on without notifying the thread since the consumer
+            // would soon be updated to not return any records for this task anymore.
+<span class="nc" id="L664">            log.info(&quot;Stream task {} is already in {} state, skip processing it.&quot;, id(), state());</span>
+
+<span class="nc" id="L666">            return false;</span>
+        }
+
+<span class="nc bnc" id="L669" title="All 2 branches missed.">        if (hasPendingTxCommit) {</span>
+            // if the task has a pending TX commit, we should just retry the commit but not process any records
+            // thus, the task is not processable, even if there is available data in the record queue
+<span class="nc" id="L672">            return false;</span>
+        }
+<span class="nc" id="L674">        final boolean readyToProcess = partitionGroup.readyToProcess(wallClockTime);</span>
+<span class="nc bnc" id="L675" title="All 2 branches missed.">        if (!readyToProcess) {</span>
+<span class="nc bnc" id="L676" title="All 2 branches missed.">            if (!timeCurrentIdlingStarted.isPresent()) {</span>
+<span class="nc" id="L677">                timeCurrentIdlingStarted = Optional.of(wallClockTime);</span>
+            }
+        } else {
+<span class="nc" id="L680">            timeCurrentIdlingStarted = Optional.empty();</span>
+        }
+<span class="nc" id="L682">        return readyToProcess;</span>
+    }
+
+    /**
+     * Process one record.
+     *
+     * @return true if this method processes a record, false if it does not process a record.
+     * @throws TaskMigratedException if the task producer got fenced (EOS only)
+     */
+    @SuppressWarnings(&quot;unchecked&quot;)
+    public boolean process(final long wallClockTime) {
+<span class="nc bnc" id="L693" title="All 2 branches missed.">        if (record == null) {</span>
+<span class="nc bnc" id="L694" title="All 2 branches missed.">            if (!isProcessable(wallClockTime)) {</span>
+<span class="nc" id="L695">                return false;</span>
+            }
+
+            // get the next record to process
+<span class="nc" id="L699">            record = partitionGroup.nextRecord(recordInfo, wallClockTime);</span>
+
+            // if there is no record to process, return immediately
+<span class="nc bnc" id="L702" title="All 2 branches missed.">            if (record == null) {</span>
+<span class="nc" id="L703">                return false;</span>
+            }
+        }
+
+
+        try {
+            // process the record by passing to the source node of the topology
+<span class="nc" id="L710">            final ProcessorNode&lt;Object, Object, Object, Object&gt; currNode = (ProcessorNode&lt;Object, Object, Object, Object&gt;) recordInfo.node();</span>
+<span class="nc" id="L711">            final TopicPartition partition = recordInfo.partition();</span>
+
+<span class="nc" id="L713">            log.trace(&quot;Start processing one record [{}]&quot;, record);</span>
+
+<span class="nc" id="L715">            final ProcessorRecordContext recordContext = new ProcessorRecordContext(</span>
+                record.timestamp,
+<span class="nc" id="L717">                record.offset(),</span>
+<span class="nc" id="L718">                record.partition(),</span>
+<span class="nc" id="L719">                record.topic(),</span>
+<span class="nc" id="L720">                record.headers()</span>
+            );
+<span class="nc" id="L722">            updateProcessorContext(currNode, wallClockTime, recordContext);</span>
+
+<span class="nc" id="L724">            maybeRecordE2ELatency(record.timestamp, wallClockTime, currNode.name());</span>
+<span class="nc" id="L725">            final Record&lt;Object, Object&gt; toProcess = new Record&lt;&gt;(</span>
+<span class="nc" id="L726">                record.key(),</span>
+<span class="nc" id="L727">                record.value(),</span>
+<span class="nc" id="L728">                processorContext.timestamp(),</span>
+<span class="nc" id="L729">                processorContext.headers()</span>
+            );
+<span class="nc" id="L731">            maybeMeasureLatency(() -&gt; currNode.process(toProcess), time, processLatencySensor);</span>
+
+<span class="nc" id="L733">            log.trace(&quot;Completed processing one record [{}]&quot;, record);</span>
+
+            // update the consumed offset map after processing is done
+<span class="nc" id="L736">            consumedOffsets.put(partition, record.offset());</span>
+<span class="nc" id="L737">            commitNeeded = true;</span>
+
+            // after processing this record, if its partition queue's buffered size has been
+            // decreased to the threshold, we can then resume the consumption on this partition
+<span class="nc bnc" id="L741" title="All 2 branches missed.">            if (recordInfo.queue().size() == maxBufferedSize) {</span>
+<span class="nc" id="L742">                mainConsumer.resume(singleton(partition));</span>
+            }
+
+<span class="nc" id="L745">            record = null;</span>
+<span class="nc" id="L746">        } catch (final TimeoutException timeoutException) {</span>
+<span class="nc bnc" id="L747" title="All 2 branches missed.">            if (!eosEnabled) {</span>
+<span class="nc" id="L748">                throw timeoutException;</span>
+            } else {
+<span class="nc" id="L750">                record = null;</span>
+<span class="nc" id="L751">                throw new TaskCorruptedException(Collections.singleton(id));</span>
+            }
+<span class="nc" id="L753">        } catch (final StreamsException exception) {</span>
+<span class="nc" id="L754">            record = null;</span>
+<span class="nc" id="L755">            throw exception;</span>
+<span class="nc" id="L756">        } catch (final RuntimeException e) {</span>
+<span class="nc" id="L757">            final StreamsException error = new StreamsException(</span>
+<span class="nc" id="L758">                String.format(</span>
+                    &quot;Exception caught in process. taskId=%s, processor=%s, topic=%s, partition=%d, offset=%d, stacktrace=%s&quot;,
+<span class="nc" id="L760">                    id(),</span>
+<span class="nc" id="L761">                    processorContext.currentNode().name(),</span>
+<span class="nc" id="L762">                    record.topic(),</span>
+<span class="nc" id="L763">                    record.partition(),</span>
+<span class="nc" id="L764">                    record.offset(),</span>
+<span class="nc" id="L765">                    getStacktraceString(e)</span>
+                ),
+                e
+            );
+<span class="nc" id="L769">            record = null;</span>
+
+<span class="nc" id="L771">            throw error;</span>
+        } finally {
+<span class="nc" id="L773">            processorContext.setCurrentNode(null);</span>
+        }
+
+<span class="nc" id="L776">        return true;</span>
+    }
+
+    @Override
+    public void recordProcessBatchTime(final long processBatchTime) {
+<span class="nc" id="L781">        processTimeMs += processBatchTime;</span>
+<span class="nc" id="L782">    }</span>
+
+    @Override
+    public void recordProcessTimeRatioAndBufferSize(final long allTaskProcessMs, final long now) {
+<span class="nc" id="L786">        bufferedRecordsSensor.record(partitionGroup.numBuffered());</span>
+<span class="nc" id="L787">        processRatioSensor.record((double) processTimeMs / allTaskProcessMs, now);</span>
+<span class="nc" id="L788">        processTimeMs = 0L;</span>
+<span class="nc" id="L789">    }</span>
+
+    private String getStacktraceString(final RuntimeException e) {
+<span class="nc" id="L792">        String stacktrace = null;</span>
+<span class="nc" id="L793">        try (final StringWriter stringWriter = new StringWriter();</span>
+<span class="nc" id="L794">             final PrintWriter printWriter = new PrintWriter(stringWriter)) {</span>
+<span class="nc" id="L795">            e.printStackTrace(printWriter);</span>
+<span class="nc" id="L796">            stacktrace = stringWriter.toString();</span>
+<span class="nc" id="L797">        } catch (final IOException ioe) {</span>
+<span class="nc" id="L798">            log.error(&quot;Encountered error extracting stacktrace from this exception&quot;, ioe);</span>
+<span class="nc" id="L799">        }</span>
+<span class="nc" id="L800">        return stacktrace;</span>
+    }
+
+    /**
+     * @throws IllegalStateException if the current node is not null
+     * @throws TaskMigratedException if the task producer got fenced (EOS only)
+     */
+    @SuppressWarnings(&quot;unchecked&quot;)
+    @Override
+    public void punctuate(final ProcessorNode&lt;?, ?, ?, ?&gt; node,
+                          final long timestamp,
+                          final PunctuationType type,
+                          final Punctuator punctuator) {
+<span class="nc bnc" id="L813" title="All 2 branches missed.">        if (processorContext.currentNode() != null) {</span>
+<span class="nc" id="L814">            throw new IllegalStateException(String.format(&quot;%sCurrent node is not null&quot;, logPrefix));</span>
+        }
+
+        // when punctuating, we need to preserve the timestamp (this can be either system time or event time)
+        // while other record context are set as dummy: null topic, -1 partition, -1 offset and empty header
+<span class="nc" id="L819">        final ProcessorRecordContext recordContext = new ProcessorRecordContext(</span>
+            timestamp,
+            -1L,
+            -1,
+            null,
+            new RecordHeaders()
+        );
+<span class="nc" id="L826">        updateProcessorContext(node, time.milliseconds(), recordContext);</span>
+
+<span class="nc bnc" id="L828" title="All 2 branches missed.">        if (log.isTraceEnabled()) {</span>
+<span class="nc" id="L829">            log.trace(&quot;Punctuating processor {} with timestamp {} and punctuation type {}&quot;, node.name(), timestamp, type);</span>
+        }
+
+        try {
+<span class="nc" id="L833">            maybeMeasureLatency(() -&gt; node.punctuate(timestamp, punctuator), time, punctuateLatencySensor);</span>
+<span class="nc" id="L834">        } catch (final StreamsException e) {</span>
+<span class="nc" id="L835">            throw e;</span>
+<span class="nc" id="L836">        } catch (final RuntimeException e) {</span>
+<span class="nc" id="L837">            throw new StreamsException(String.format(&quot;%sException caught while punctuating processor '%s'&quot;, logPrefix, node.name()), e);</span>
+        } finally {
+<span class="nc" id="L839">            processorContext.setCurrentNode(null);</span>
+        }
+<span class="nc" id="L841">    }</span>
+
+    @SuppressWarnings(&quot;unchecked&quot;)
+    private void updateProcessorContext(final ProcessorNode&lt;?, ?, ?, ?&gt; currNode,
+                                        final long wallClockTime,
+                                        final ProcessorRecordContext recordContext) {
+<span class="nc" id="L847">        processorContext.setRecordContext(recordContext);</span>
+<span class="nc" id="L848">        processorContext.setCurrentNode(currNode);</span>
+<span class="nc" id="L849">        processorContext.setSystemTimeMs(wallClockTime);</span>
+<span class="nc" id="L850">    }</span>
+
+    /**
+     * Return all the checkpointable offsets(written + consumed) to the state manager.
+     * Currently only changelog topic offsets need to be checkpointed.
+     */
+    private Map&lt;TopicPartition, Long&gt; checkpointableOffsets() {
+<span class="nc" id="L857">        final Map&lt;TopicPartition, Long&gt; checkpointableOffsets = new HashMap&lt;&gt;(recordCollector.offsets());</span>
+<span class="nc bnc" id="L858" title="All 2 branches missed.">        for (final Map.Entry&lt;TopicPartition, Long&gt; entry : consumedOffsets.entrySet()) {</span>
+<span class="nc" id="L859">            checkpointableOffsets.putIfAbsent(entry.getKey(), entry.getValue());</span>
+<span class="nc" id="L860">        }</span>
+
+<span class="nc" id="L862">        log.debug(&quot;Checkpointable offsets {}&quot;, checkpointableOffsets);</span>
+
+<span class="nc" id="L864">        return checkpointableOffsets;</span>
+    }
+
+    private void resetOffsetsIfNeededAndInitializeMetadata(final java.util.function.Consumer&lt;Set&lt;TopicPartition&gt;&gt; offsetResetter) {
+        try {
+<span class="nc" id="L869">            final Map&lt;TopicPartition, OffsetAndMetadata&gt; offsetsAndMetadata = mainConsumer.committed(inputPartitions());</span>
+
+<span class="nc bnc" id="L871" title="All 2 branches missed.">            for (final Map.Entry&lt;TopicPartition, OffsetAndMetadata&gt; committedEntry : offsetsAndMetadata.entrySet()) {</span>
+<span class="nc bnc" id="L872" title="All 2 branches missed.">                if (resetOffsetsForPartitions.contains(committedEntry.getKey())) {</span>
+<span class="nc" id="L873">                    final OffsetAndMetadata offsetAndMetadata = committedEntry.getValue();</span>
+<span class="nc bnc" id="L874" title="All 2 branches missed.">                    if (offsetAndMetadata != null) {</span>
+<span class="nc" id="L875">                        mainConsumer.seek(committedEntry.getKey(), offsetAndMetadata);</span>
+<span class="nc" id="L876">                        resetOffsetsForPartitions.remove(committedEntry.getKey());</span>
+                    }
+                }
+<span class="nc" id="L879">            }</span>
+
+<span class="nc" id="L881">            offsetResetter.accept(resetOffsetsForPartitions);</span>
+<span class="nc" id="L882">            resetOffsetsForPartitions.clear();</span>
+
+<span class="nc" id="L884">            initializeTaskTime(offsetsAndMetadata.entrySet().stream()</span>
+<span class="nc bnc" id="L885" title="All 2 branches missed.">                .filter(e -&gt; e.getValue() != null)</span>
+<span class="nc" id="L886">                .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue))</span>
+            );
+<span class="nc" id="L888">        } catch (final TimeoutException timeoutException) {</span>
+<span class="nc" id="L889">            log.warn(</span>
+                &quot;Encountered {} while trying to fetch committed offsets, will retry initializing the metadata in the next loop.&quot; +
+                    &quot;\nConsider overwriting consumer config {} to a larger value to avoid timeout errors&quot;,
+<span class="nc" id="L892">                time.toString(),</span>
+                ConsumerConfig.DEFAULT_API_TIMEOUT_MS_CONFIG);
+
+            // re-throw to trigger `task.timeout.ms`
+<span class="nc" id="L896">            throw timeoutException;</span>
+<span class="nc" id="L897">        } catch (final KafkaException e) {</span>
+<span class="nc" id="L898">            throw new StreamsException(String.format(&quot;task [%s] Failed to initialize offsets for %s&quot;, id, inputPartitions()), e);</span>
+<span class="nc" id="L899">        }</span>
+<span class="nc" id="L900">    }</span>
+
+    private void initializeTaskTime(final Map&lt;TopicPartition, OffsetAndMetadata&gt; offsetsAndMetadata) {
+<span class="nc bnc" id="L903" title="All 2 branches missed.">        for (final Map.Entry&lt;TopicPartition, OffsetAndMetadata&gt; entry : offsetsAndMetadata.entrySet()) {</span>
+<span class="nc" id="L904">            final TopicPartition partition = entry.getKey();</span>
+<span class="nc" id="L905">            final OffsetAndMetadata metadata = entry.getValue();</span>
+
+<span class="nc bnc" id="L907" title="All 2 branches missed.">            if (metadata != null) {</span>
+<span class="nc" id="L908">                final long committedTimestamp = decodeTimestamp(metadata.metadata());</span>
+<span class="nc" id="L909">                partitionGroup.setPartitionTime(partition, committedTimestamp);</span>
+<span class="nc" id="L910">                log.debug(&quot;A committed timestamp was detected: setting the partition time of partition {}&quot;</span>
+<span class="nc" id="L911">                    + &quot; to {} in stream task {}&quot;, partition, committedTimestamp, id);</span>
+<span class="nc" id="L912">            } else {</span>
+<span class="nc" id="L913">                log.debug(&quot;No committed timestamp was found in metadata for partition {}&quot;, partition);</span>
+            }
+<span class="nc" id="L915">        }</span>
+
+<span class="nc" id="L917">        final Set&lt;TopicPartition&gt; nonCommitted = new HashSet&lt;&gt;(inputPartitions());</span>
+<span class="nc" id="L918">        nonCommitted.removeAll(offsetsAndMetadata.keySet());</span>
+<span class="nc bnc" id="L919" title="All 2 branches missed.">        for (final TopicPartition partition : nonCommitted) {</span>
+<span class="nc" id="L920">            log.debug(&quot;No committed offset for partition {}, therefore no timestamp can be found for this partition&quot;, partition);</span>
+<span class="nc" id="L921">        }</span>
+<span class="nc" id="L922">    }</span>
+
+    @Override
+    public Map&lt;TopicPartition, Long&gt; purgeableOffsets() {
+<span class="nc" id="L926">        final Map&lt;TopicPartition, Long&gt; purgeableConsumedOffsets = new HashMap&lt;&gt;();</span>
+<span class="nc bnc" id="L927" title="All 2 branches missed.">        for (final Map.Entry&lt;TopicPartition, Long&gt; entry : consumedOffsets.entrySet()) {</span>
+<span class="nc" id="L928">            final TopicPartition tp = entry.getKey();</span>
+<span class="nc bnc" id="L929" title="All 2 branches missed.">            if (topology.isRepartitionTopic(tp.topic())) {</span>
+<span class="nc" id="L930">                purgeableConsumedOffsets.put(tp, entry.getValue() + 1);</span>
+            }
+<span class="nc" id="L932">        }</span>
+
+<span class="nc" id="L934">        return purgeableConsumedOffsets;</span>
+    }
+
+    @SuppressWarnings(&quot;unchecked&quot;)
+    private void initializeTopology() {
+        // initialize the task by initializing all its processor nodes in the topology
+<span class="nc" id="L940">        log.trace(&quot;Initializing processor nodes of the topology&quot;);</span>
+<span class="nc bnc" id="L941" title="All 2 branches missed.">        for (final ProcessorNode&lt;?, ?, ?, ?&gt; node : topology.processors()) {</span>
+<span class="nc" id="L942">            processorContext.setCurrentNode(node);</span>
+            try {
+<span class="nc" id="L944">                node.init(processorContext);</span>
+            } finally {
+<span class="nc" id="L946">                processorContext.setCurrentNode(null);</span>
+            }
+<span class="nc" id="L948">        }</span>
+<span class="nc" id="L949">    }</span>
+
+    /**
+     * Adds records to queues. If a record has an invalid (i.e., negative) timestamp, the record is skipped
+     * and not added to the queue for processing
+     *
+     * @param partition the partition
+     * @param records   the records
+     */
+    @Override
+    public void addRecords(final TopicPartition partition, final Iterable&lt;ConsumerRecord&lt;byte[], byte[]&gt;&gt; records) {
+<span class="nc" id="L960">        final int newQueueSize = partitionGroup.addRawRecords(partition, records);</span>
+
+<span class="nc bnc" id="L962" title="All 2 branches missed.">        if (log.isTraceEnabled()) {</span>
+<span class="nc" id="L963">            log.trace(&quot;Added records into the buffered queue of partition {}, new queue size is {}&quot;, partition, newQueueSize);</span>
+        }
+
+        // if after adding these records, its partition queue's buffered size has been
+        // increased beyond the threshold, we can then pause the consumption for this partition
+<span class="nc bnc" id="L968" title="All 2 branches missed.">        if (newQueueSize &gt; maxBufferedSize) {</span>
+<span class="nc" id="L969">            mainConsumer.pause(singleton(partition));</span>
+        }
+<span class="nc" id="L971">    }</span>
+
+    /**
+     * Schedules a punctuation for the processor
+     *
+     * @param interval the interval in milliseconds
+     * @param type     the punctuation type
+     * @throws IllegalStateException if the current node is not null
+     */
+    public Cancellable schedule(final long interval, final PunctuationType type, final Punctuator punctuator) {
+<span class="nc bnc" id="L981" title="All 3 branches missed.">        switch (type) {</span>
+            case STREAM_TIME:
+                // align punctuation to 0L, punctuate as soon as we have data
+<span class="nc" id="L984">                return schedule(0L, interval, type, punctuator);</span>
+            case WALL_CLOCK_TIME:
+                // align punctuation to now, punctuate after interval has elapsed
+<span class="nc" id="L987">                return schedule(time.milliseconds() + interval, interval, type, punctuator);</span>
+            default:
+<span class="nc" id="L989">                throw new IllegalArgumentException(&quot;Unrecognized PunctuationType: &quot; + type);</span>
+        }
+    }
+
+    /**
+     * Schedules a punctuation for the processor
+     *
+     * @param startTime time of the first punctuation
+     * @param interval  the interval in milliseconds
+     * @param type      the punctuation type
+     * @throws IllegalStateException if the current node is not null
+     */
+    private Cancellable schedule(final long startTime, final long interval, final PunctuationType type, final Punctuator punctuator) {
+<span class="nc bnc" id="L1002" title="All 2 branches missed.">        if (processorContext.currentNode() == null) {</span>
+<span class="nc" id="L1003">            throw new IllegalStateException(String.format(&quot;%sCurrent node is null&quot;, logPrefix));</span>
+        }
+
+<span class="nc" id="L1006">        final PunctuationSchedule schedule = new PunctuationSchedule(processorContext.currentNode(), startTime, interval, punctuator);</span>
+
+<span class="nc bnc" id="L1008" title="All 3 branches missed.">        switch (type) {</span>
+            case STREAM_TIME:
+                // STREAM_TIME punctuation is data driven, will first punctuate as soon as stream-time is known and &gt;= time,
+                // stream-time is known when we have received at least one record from each input topic
+<span class="nc" id="L1012">                return streamTimePunctuationQueue.schedule(schedule);</span>
+            case WALL_CLOCK_TIME:
+                // WALL_CLOCK_TIME is driven by the wall clock time, will first punctuate when now &gt;= time
+<span class="nc" id="L1015">                return systemTimePunctuationQueue.schedule(schedule);</span>
+            default:
+<span class="nc" id="L1017">                throw new IllegalArgumentException(&quot;Unrecognized PunctuationType: &quot; + type);</span>
+        }
+    }
+
+    /**
+     * Possibly trigger registered stream-time punctuation functions if
+     * current partition group timestamp has reached the defined stamp
+     * Note, this is only called in the presence of new records
+     *
+     * @throws TaskMigratedException if the task producer got fenced (EOS only)
+     */
+    public boolean maybePunctuateStreamTime() {
+<span class="nc" id="L1029">        final long streamTime = partitionGroup.streamTime();</span>
+
+        // if the timestamp is not known yet, meaning there is not enough data accumulated
+        // to reason stream partition time, then skip.
+<span class="nc bnc" id="L1033" title="All 2 branches missed.">        if (streamTime == RecordQueue.UNKNOWN) {</span>
+<span class="nc" id="L1034">            return false;</span>
+        } else {
+<span class="nc" id="L1036">            final boolean punctuated = streamTimePunctuationQueue.mayPunctuate(streamTime, PunctuationType.STREAM_TIME, this);</span>
+
+<span class="nc bnc" id="L1038" title="All 2 branches missed.">            if (punctuated) {</span>
+<span class="nc" id="L1039">                commitNeeded = true;</span>
+            }
+
+<span class="nc" id="L1042">            return punctuated;</span>
+        }
+    }
+
+    /**
+     * Possibly trigger registered system-time punctuation functions if
+     * current system timestamp has reached the defined stamp
+     * Note, this is called irrespective of the presence of new records
+     *
+     * @throws TaskMigratedException if the task producer got fenced (EOS only)
+     */
+    public boolean maybePunctuateSystemTime() {
+<span class="nc" id="L1054">        final long systemTime = time.milliseconds();</span>
+
+<span class="nc" id="L1056">        final boolean punctuated = systemTimePunctuationQueue.mayPunctuate(systemTime, PunctuationType.WALL_CLOCK_TIME, this);</span>
+
+<span class="nc bnc" id="L1058" title="All 2 branches missed.">        if (punctuated) {</span>
+<span class="nc" id="L1059">            commitNeeded = true;</span>
+        }
+
+<span class="nc" id="L1062">        return punctuated;</span>
+    }
+
+    void maybeRecordE2ELatency(final long recordTimestamp, final long now, final String nodeName) {
+<span class="nc" id="L1066">        final Sensor e2eLatencySensor = e2eLatencySensors.get(nodeName);</span>
+<span class="nc bnc" id="L1067" title="All 2 branches missed.">        if (e2eLatencySensor == null) {</span>
+<span class="nc" id="L1068">            throw new IllegalStateException(&quot;Requested to record e2e latency but could not find sensor for node &quot; + nodeName);</span>
+<span class="nc bnc" id="L1069" title="All 4 branches missed.">        } else if (e2eLatencySensor.shouldRecord() &amp;&amp; e2eLatencySensor.hasMetrics()) {</span>
+<span class="nc" id="L1070">            e2eLatencySensor.record(now - recordTimestamp, now);</span>
+        }
+<span class="nc" id="L1072">    }</span>
+
+    /**
+     * Request committing the current task's state
+     */
+    void requestCommit() {
+<span class="nc" id="L1078">        commitRequested = true;</span>
+<span class="nc" id="L1079">    }</span>
+
+    /**
+     * Whether or not a request has been made to commit the current state
+     */
+    @Override
+    public boolean commitRequested() {
+<span class="nc" id="L1086">        return commitRequested;</span>
+    }
+
+    static String encodeTimestamp(final long partitionTime) {
+<span class="nc" id="L1090">        final ByteBuffer buffer = ByteBuffer.allocate(9);</span>
+<span class="nc" id="L1091">        buffer.put(LATEST_MAGIC_BYTE);</span>
+<span class="nc" id="L1092">        buffer.putLong(partitionTime);</span>
+<span class="nc" id="L1093">        return Base64.getEncoder().encodeToString(buffer.array());</span>
+    }
+
+    long decodeTimestamp(final String encryptedString) {
+<span class="nc bnc" id="L1097" title="All 2 branches missed.">        if (encryptedString.isEmpty()) {</span>
+<span class="nc" id="L1098">            return RecordQueue.UNKNOWN;</span>
+        }
+<span class="nc" id="L1100">        final ByteBuffer buffer = ByteBuffer.wrap(Base64.getDecoder().decode(encryptedString));</span>
+<span class="nc" id="L1101">        final byte version = buffer.get();</span>
+<span class="nc bnc" id="L1102" title="All 2 branches missed.">        switch (version) {</span>
+            case LATEST_MAGIC_BYTE:
+<span class="nc" id="L1104">                return buffer.getLong();</span>
+            default:
+<span class="nc" id="L1106">                log.warn(&quot;Unsupported offset metadata version found. Supported version {}. Found version {}.&quot;,</span>
+<span class="nc" id="L1107">                         LATEST_MAGIC_BYTE, version);</span>
+<span class="nc" id="L1108">                return RecordQueue.UNKNOWN;</span>
+        }
+    }
+
+    @SuppressWarnings(&quot;rawtypes&quot;)
+    public InternalProcessorContext processorContext() {
+<span class="nc" id="L1114">        return processorContext;</span>
+    }
+
+    /**
+     * Produces a string representation containing useful information about a Task.
+     * This is useful in debugging scenarios.
+     *
+     * @return A string representation of the StreamTask instance.
+     */
+    @Override
+    public String toString() {
+<span class="nc" id="L1125">        return toString(&quot;&quot;);</span>
+    }
+
+    /**
+     * Produces a string representation containing useful information about a Task starting with the given indent.
+     * This is useful in debugging scenarios.
+     *
+     * @return A string representation of the Task instance.
+     */
+    public String toString(final String indent) {
+<span class="nc" id="L1135">        final StringBuilder sb = new StringBuilder();</span>
+<span class="nc" id="L1136">        sb.append(indent);</span>
+<span class="nc" id="L1137">        sb.append(&quot;TaskId: &quot;);</span>
+<span class="nc" id="L1138">        sb.append(id);</span>
+<span class="nc" id="L1139">        sb.append(&quot;\n&quot;);</span>
+
+        // print topology
+<span class="nc bnc" id="L1142" title="All 2 branches missed.">        if (topology != null) {</span>
+<span class="nc" id="L1143">            sb.append(indent).append(topology.toString(indent + &quot;\t&quot;));</span>
+        }
+
+        // print assigned partitions
+<span class="nc" id="L1147">        final Set&lt;TopicPartition&gt; partitions = inputPartitions();</span>
+<span class="nc bnc" id="L1148" title="All 4 branches missed.">        if (partitions != null &amp;&amp; !partitions.isEmpty()) {</span>
+<span class="nc" id="L1149">            sb.append(indent).append(&quot;Partitions [&quot;);</span>
+<span class="nc bnc" id="L1150" title="All 2 branches missed.">            for (final TopicPartition topicPartition : partitions) {</span>
+<span class="nc" id="L1151">                sb.append(topicPartition).append(&quot;, &quot;);</span>
+<span class="nc" id="L1152">            }</span>
+<span class="nc" id="L1153">            sb.setLength(sb.length() - 2);</span>
+<span class="nc" id="L1154">            sb.append(&quot;]\n&quot;);</span>
+        }
+<span class="nc" id="L1156">        return sb.toString();</span>
+    }
+
+    @Override
+    public boolean commitNeeded() {
+<span class="nc" id="L1161">        return commitNeeded;</span>
+    }
+
+    @Override
+    public Map&lt;TopicPartition, Long&gt; changelogOffsets() {
+<span class="nc bnc" id="L1166" title="All 2 branches missed.">        if (state() == State.RUNNING) {</span>
+            // if we are in running state, just return the latest offset sentinel indicating
+            // we should be at the end of the changelog
+<span class="nc" id="L1169">            return changelogPartitions().stream()</span>
+<span class="nc" id="L1170">                                        .collect(Collectors.toMap(Function.identity(), tp -&gt; Task.LATEST_OFFSET));</span>
+        } else {
+<span class="nc" id="L1172">            return Collections.unmodifiableMap(stateMgr.changelogOffsets());</span>
+        }
+    }
+
+    @Override
+    public Map&lt;TopicPartition, Long&gt; committedOffsets() {
+<span class="nc" id="L1178">        return Collections.unmodifiableMap(committedOffsets);</span>
+    }
+
+    @Override
+    public Map&lt;TopicPartition, Long&gt; highWaterMark() {
+<span class="nc" id="L1183">        return Collections.unmodifiableMap(highWatermark);</span>
+    }
+
+    private void transitToSuspend() {
+<span class="nc" id="L1187">        log.info(&quot;Suspended {}&quot;, state());</span>
+<span class="nc" id="L1188">        transitionTo(State.SUSPENDED);</span>
+<span class="nc" id="L1189">        timeCurrentIdlingStarted = Optional.of(System.currentTimeMillis());</span>
+<span class="nc" id="L1190">    }</span>
+
+    @Override
+    public Optional&lt;Long&gt; timeCurrentIdlingStarted() {
+<span class="nc" id="L1194">        return timeCurrentIdlingStarted;</span>
+    }
+
+    public void updateCommittedOffsets(final TopicPartition topicPartition, final Long offset) {
+<span class="nc" id="L1198">        committedOffsets.put(topicPartition, offset);</span>
+<span class="nc" id="L1199">    }</span>
+
+    public void updateEndOffsets(final TopicPartition topicPartition, final Long offset) {
+<span class="nc" id="L1202">        highWatermark.put(topicPartition, offset);</span>
+<span class="nc" id="L1203">    }</span>
+
+    public boolean hasRecordsQueued() {
+<span class="nc bnc" id="L1206" title="All 2 branches missed.">        return numBuffered() &gt; 0;</span>
+    }
+
+    RecordCollector recordCollector() {
+<span class="nc" id="L1210">        return recordCollector;</span>
+    }
+
+    // below are visible for testing only
+    int numBuffered() {
+<span class="nc" id="L1215">        return partitionGroup.numBuffered();</span>
+    }
+
+    long streamTime() {
+<span class="nc" id="L1219">        return partitionGroup.streamTime();</span>
+    }
+
+    private class RecordQueueCreator {
+        private final LogContext logContext;
+        private final TimestampExtractor defaultTimestampExtractor;
+        private final DeserializationExceptionHandler defaultDeserializationExceptionHandler;
+
+        private RecordQueueCreator(final LogContext logContext,
+                                   final TimestampExtractor defaultTimestampExtractor,
+<span class="nc" id="L1229">                                   final DeserializationExceptionHandler defaultDeserializationExceptionHandler) {</span>
+<span class="nc" id="L1230">            this.logContext = logContext;</span>
+<span class="nc" id="L1231">            this.defaultTimestampExtractor = defaultTimestampExtractor;</span>
+<span class="nc" id="L1232">            this.defaultDeserializationExceptionHandler = defaultDeserializationExceptionHandler;</span>
+<span class="nc" id="L1233">        }</span>
+
+        public RecordQueue createQueue(final TopicPartition partition) {
+<span class="nc" id="L1236">            final SourceNode&lt;?, ?&gt; source = topology.source(partition.topic());</span>
+<span class="nc bnc" id="L1237" title="All 2 branches missed.">            if (source == null) {</span>
+<span class="nc" id="L1238">                throw new TopologyException(</span>
+                        &quot;Topic is unknown to the topology. &quot; +
+                                &quot;This may happen if different KafkaStreams instances of the same application execute different Topologies. &quot; +
+                                &quot;Note that Topologies are only identical if all operators are added in the same order.&quot;
+                );
+            }
+
+<span class="nc" id="L1245">            final TimestampExtractor sourceTimestampExtractor = source.getTimestampExtractor();</span>
+<span class="nc bnc" id="L1246" title="All 2 branches missed.">            final TimestampExtractor timestampExtractor = sourceTimestampExtractor != null ? sourceTimestampExtractor : defaultTimestampExtractor;</span>
+<span class="nc" id="L1247">            return new RecordQueue(</span>
+                    partition,
+                    source,
+                    timestampExtractor,
+                    defaultDeserializationExceptionHandler,
+<span class="nc" id="L1252">                    processorContext,</span>
+                    logContext
+            );
+        }
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

@@ -1,0 +1,1202 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>KTableImpl.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">streams</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.streams.kstream.internals</a> &gt; <span class="el_source">KTableImpl.java</span></div><h1>KTableImpl.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.streams.kstream.internals;
+
+import org.apache.kafka.common.serialization.Serde;
+import org.apache.kafka.common.serialization.Serdes;
+import org.apache.kafka.common.utils.Bytes;
+import org.apache.kafka.streams.KeyValue;
+import org.apache.kafka.streams.kstream.Consumed;
+import org.apache.kafka.streams.kstream.Grouped;
+import org.apache.kafka.streams.kstream.KGroupedTable;
+import org.apache.kafka.streams.kstream.KStream;
+import org.apache.kafka.streams.kstream.KTable;
+import org.apache.kafka.streams.kstream.KeyValueMapper;
+import org.apache.kafka.streams.kstream.Materialized;
+import org.apache.kafka.streams.kstream.Named;
+import org.apache.kafka.streams.kstream.Predicate;
+import org.apache.kafka.streams.kstream.Produced;
+import org.apache.kafka.streams.kstream.Suppressed;
+import org.apache.kafka.streams.kstream.ValueJoiner;
+import org.apache.kafka.streams.kstream.ValueMapper;
+import org.apache.kafka.streams.kstream.ValueMapperWithKey;
+import org.apache.kafka.streams.kstream.ValueTransformerWithKeySupplier;
+import org.apache.kafka.streams.kstream.internals.foreignkeyjoin.CombinedKey;
+import org.apache.kafka.streams.kstream.internals.foreignkeyjoin.CombinedKeySchema;
+import org.apache.kafka.streams.kstream.internals.foreignkeyjoin.ForeignJoinSubscriptionProcessorSupplier;
+import org.apache.kafka.streams.kstream.internals.foreignkeyjoin.ForeignJoinSubscriptionSendProcessorSupplier;
+import org.apache.kafka.streams.kstream.internals.foreignkeyjoin.SubscriptionJoinForeignProcessorSupplier;
+import org.apache.kafka.streams.kstream.internals.foreignkeyjoin.SubscriptionResolverJoinProcessorSupplier;
+import org.apache.kafka.streams.kstream.internals.foreignkeyjoin.SubscriptionResponseWrapper;
+import org.apache.kafka.streams.kstream.internals.foreignkeyjoin.SubscriptionResponseWrapperSerde;
+import org.apache.kafka.streams.kstream.internals.foreignkeyjoin.SubscriptionStoreReceiveProcessorSupplier;
+import org.apache.kafka.streams.kstream.internals.foreignkeyjoin.SubscriptionWrapper;
+import org.apache.kafka.streams.kstream.internals.foreignkeyjoin.SubscriptionWrapperSerde;
+import org.apache.kafka.streams.kstream.internals.graph.KTableKTableJoinNode;
+import org.apache.kafka.streams.kstream.internals.graph.ProcessorGraphNode;
+import org.apache.kafka.streams.kstream.internals.graph.ProcessorParameters;
+import org.apache.kafka.streams.kstream.internals.graph.StatefulProcessorNode;
+import org.apache.kafka.streams.kstream.internals.graph.StreamSinkNode;
+import org.apache.kafka.streams.kstream.internals.graph.StreamSourceNode;
+import org.apache.kafka.streams.kstream.internals.graph.GraphNode;
+import org.apache.kafka.streams.kstream.internals.graph.TableProcessorNode;
+import org.apache.kafka.streams.kstream.internals.suppress.FinalResultsSuppressionBuilder;
+import org.apache.kafka.streams.kstream.internals.suppress.KTableSuppressProcessorSupplier;
+import org.apache.kafka.streams.kstream.internals.suppress.NamedSuppressed;
+import org.apache.kafka.streams.kstream.internals.suppress.SuppressedInternal;
+import org.apache.kafka.streams.processor.internals.InternalTopicProperties;
+import org.apache.kafka.streams.processor.internals.StaticTopicNameExtractor;
+import org.apache.kafka.streams.state.KeyValueStore;
+import org.apache.kafka.streams.state.StoreBuilder;
+import org.apache.kafka.streams.state.Stores;
+import org.apache.kafka.streams.state.TimestampedKeyValueStore;
+import org.apache.kafka.streams.state.ValueAndTimestamp;
+import org.apache.kafka.streams.state.internals.InMemoryTimeOrderedKeyValueBuffer;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.time.Duration;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.function.Function;
+import java.util.function.Supplier;
+
+import static org.apache.kafka.streams.kstream.internals.graph.GraphGraceSearchUtil.findAndVerifyWindowGrace;
+
+/**
+ * The implementation class of {@link KTable}.
+ *
+ * @param &lt;K&gt; the key type
+ * @param &lt;S&gt; the source's (parent's) value type
+ * @param &lt;V&gt; the value type
+ */
+public class KTableImpl&lt;K, S, V&gt; extends AbstractStream&lt;K, V&gt; implements KTable&lt;K, V&gt; {
+<span class="nc" id="L91">    private static final Logger LOG = LoggerFactory.getLogger(KTableImpl.class);</span>
+
+    static final String SOURCE_NAME = &quot;KTABLE-SOURCE-&quot;;
+
+    static final String STATE_STORE_NAME = &quot;STATE-STORE-&quot;;
+
+    private static final String FILTER_NAME = &quot;KTABLE-FILTER-&quot;;
+
+    private static final String JOINTHIS_NAME = &quot;KTABLE-JOINTHIS-&quot;;
+
+    private static final String JOINOTHER_NAME = &quot;KTABLE-JOINOTHER-&quot;;
+
+    private static final String MAPVALUES_NAME = &quot;KTABLE-MAPVALUES-&quot;;
+
+    private static final String MERGE_NAME = &quot;KTABLE-MERGE-&quot;;
+
+    private static final String SELECT_NAME = &quot;KTABLE-SELECT-&quot;;
+
+    private static final String SUPPRESS_NAME = &quot;KTABLE-SUPPRESS-&quot;;
+
+    private static final String TOSTREAM_NAME = &quot;KTABLE-TOSTREAM-&quot;;
+
+    private static final String TRANSFORMVALUES_NAME = &quot;KTABLE-TRANSFORMVALUES-&quot;;
+
+    private static final String FK_JOIN = &quot;KTABLE-FK-JOIN-&quot;;
+    private static final String FK_JOIN_STATE_STORE_NAME = FK_JOIN + &quot;SUBSCRIPTION-STATE-STORE-&quot;;
+    private static final String SUBSCRIPTION_REGISTRATION = FK_JOIN + &quot;SUBSCRIPTION-REGISTRATION-&quot;;
+    private static final String SUBSCRIPTION_RESPONSE = FK_JOIN + &quot;SUBSCRIPTION-RESPONSE-&quot;;
+    private static final String SUBSCRIPTION_PROCESSOR = FK_JOIN + &quot;SUBSCRIPTION-PROCESSOR-&quot;;
+    private static final String SUBSCRIPTION_RESPONSE_RESOLVER_PROCESSOR = FK_JOIN + &quot;SUBSCRIPTION-RESPONSE-RESOLVER-PROCESSOR-&quot;;
+    private static final String FK_JOIN_OUTPUT_NAME = FK_JOIN + &quot;OUTPUT-&quot;;
+
+    private static final String TOPIC_SUFFIX = &quot;-topic&quot;;
+    private static final String SINK_NAME = &quot;KTABLE-SINK-&quot;;
+
+    // Temporarily setting the processorSupplier to type Object so that we can transition from the
+    // old ProcessorSupplier to the new api.ProcessorSupplier. This works because all accesses to
+    // this field are guarded by typechecks anyway.
+    private final Object processorSupplier;
+
+    private final String queryableStoreName;
+
+<span class="nc" id="L133">    private boolean sendOldValues = false;</span>
+
+    @SuppressWarnings(&quot;deprecation&quot;) // Old PAPI compatibility.
+    public KTableImpl(final String name,
+                      final Serde&lt;K&gt; keySerde,
+                      final Serde&lt;V&gt; valueSerde,
+                      final Set&lt;String&gt; subTopologySourceNodes,
+                      final String queryableStoreName,
+                      final org.apache.kafka.streams.processor.ProcessorSupplier&lt;?, ?&gt; processorSupplier,
+                      final GraphNode graphNode,
+                      final InternalStreamsBuilder builder) {
+<span class="nc" id="L144">        super(name, keySerde, valueSerde, subTopologySourceNodes, graphNode, builder);</span>
+<span class="nc" id="L145">        this.processorSupplier = processorSupplier;</span>
+<span class="nc" id="L146">        this.queryableStoreName = queryableStoreName;</span>
+<span class="nc" id="L147">    }</span>
+
+    public KTableImpl(final String name,
+                      final Serde&lt;K&gt; keySerde,
+                      final Serde&lt;V&gt; valueSerde,
+                      final Set&lt;String&gt; subTopologySourceNodes,
+                      final String queryableStoreName,
+                      final org.apache.kafka.streams.processor.api.ProcessorSupplier&lt;?, ?, ?, ?&gt; newProcessorSupplier,
+                      final GraphNode graphNode,
+                      final InternalStreamsBuilder builder) {
+<span class="nc" id="L157">        super(name, keySerde, valueSerde, subTopologySourceNodes, graphNode, builder);</span>
+<span class="nc" id="L158">        this.processorSupplier = newProcessorSupplier;</span>
+<span class="nc" id="L159">        this.queryableStoreName = queryableStoreName;</span>
+<span class="nc" id="L160">    }</span>
+
+    @Override
+    public String queryableStoreName() {
+<span class="nc" id="L164">        return queryableStoreName;</span>
+    }
+
+    private KTable&lt;K, V&gt; doFilter(final Predicate&lt;? super K, ? super V&gt; predicate,
+                                  final Named named,
+                                  final MaterializedInternal&lt;K, V, KeyValueStore&lt;Bytes, byte[]&gt;&gt; materializedInternal,
+                                  final boolean filterNot) {
+        final Serde&lt;K&gt; keySerde;
+        final Serde&lt;V&gt; valueSerde;
+        final String queryableStoreName;
+        final StoreBuilder&lt;TimestampedKeyValueStore&lt;K, V&gt;&gt; storeBuilder;
+
+<span class="nc bnc" id="L176" title="All 2 branches missed.">        if (materializedInternal != null) {</span>
+            // we actually do not need to generate store names at all since if it is not specified, we will not
+            // materialize the store; but we still need to burn one index BEFORE generating the processor to keep compatibility.
+<span class="nc bnc" id="L179" title="All 2 branches missed.">            if (materializedInternal.storeName() == null) {</span>
+<span class="nc" id="L180">                builder.newStoreName(FILTER_NAME);</span>
+            }
+            // we can inherit parent key and value serde if user do not provide specific overrides, more specifically:
+            // we preserve the key following the order of 1) materialized, 2) parent
+<span class="nc bnc" id="L184" title="All 2 branches missed.">            keySerde = materializedInternal.keySerde() != null ? materializedInternal.keySerde() : this.keySerde;</span>
+            // we preserve the value following the order of 1) materialized, 2) parent
+<span class="nc bnc" id="L186" title="All 2 branches missed.">            valueSerde = materializedInternal.valueSerde() != null ? materializedInternal.valueSerde() : this.valueSerde;</span>
+<span class="nc" id="L187">            queryableStoreName = materializedInternal.queryableStoreName();</span>
+            // only materialize if materialized is specified and it has queryable name
+<span class="nc bnc" id="L189" title="All 2 branches missed.">            storeBuilder = queryableStoreName != null ? (new TimestampedKeyValueStoreMaterializer&lt;&gt;(materializedInternal)).materialize() : null;</span>
+        } else {
+<span class="nc" id="L191">            keySerde = this.keySerde;</span>
+<span class="nc" id="L192">            valueSerde = this.valueSerde;</span>
+<span class="nc" id="L193">            queryableStoreName = null;</span>
+<span class="nc" id="L194">            storeBuilder = null;</span>
+        }
+<span class="nc" id="L196">        final String name = new NamedInternal(named).orElseGenerateWithPrefix(builder, FILTER_NAME);</span>
+
+<span class="nc" id="L198">        final KTableNewProcessorSupplier&lt;K, V, K, V&gt; processorSupplier =</span>
+            new KTableFilter&lt;&gt;(this, predicate, filterNot, queryableStoreName);
+
+<span class="nc" id="L201">        final ProcessorParameters&lt;K, V, ?, ?&gt; processorParameters = unsafeCastProcessorParametersToCompletelyDifferentType(</span>
+            new ProcessorParameters&lt;&gt;(processorSupplier, name)
+        );
+
+<span class="nc" id="L205">        final GraphNode tableNode = new TableProcessorNode&lt;&gt;(</span>
+            name,
+            processorParameters,
+            storeBuilder
+        );
+
+<span class="nc" id="L211">        builder.addGraphNode(this.graphNode, tableNode);</span>
+
+<span class="nc" id="L213">        return new KTableImpl&lt;K, V, V&gt;(</span>
+            name,
+            keySerde,
+            valueSerde,
+            subTopologySourceNodes,
+            queryableStoreName,
+            processorSupplier,
+            tableNode,
+            builder);
+    }
+
+    @Override
+    public KTable&lt;K, V&gt; filter(final Predicate&lt;? super K, ? super V&gt; predicate) {
+<span class="nc" id="L226">        Objects.requireNonNull(predicate, &quot;predicate can't be null&quot;);</span>
+<span class="nc" id="L227">        return doFilter(predicate, NamedInternal.empty(), null, false);</span>
+    }
+
+    @Override
+    public KTable&lt;K, V&gt; filter(final Predicate&lt;? super K, ? super V&gt; predicate, final Named named) {
+<span class="nc" id="L232">        Objects.requireNonNull(predicate, &quot;predicate can't be null&quot;);</span>
+<span class="nc" id="L233">        return doFilter(predicate, named, null, false);</span>
+    }
+
+    @Override
+    public KTable&lt;K, V&gt; filter(final Predicate&lt;? super K, ? super V&gt; predicate,
+                               final Named named,
+                               final Materialized&lt;K, V, KeyValueStore&lt;Bytes, byte[]&gt;&gt; materialized) {
+<span class="nc" id="L240">        Objects.requireNonNull(predicate, &quot;predicate can't be null&quot;);</span>
+<span class="nc" id="L241">        Objects.requireNonNull(materialized, &quot;materialized can't be null&quot;);</span>
+<span class="nc" id="L242">        final MaterializedInternal&lt;K, V, KeyValueStore&lt;Bytes, byte[]&gt;&gt; materializedInternal = new MaterializedInternal&lt;&gt;(materialized);</span>
+
+<span class="nc" id="L244">        return doFilter(predicate, named, materializedInternal, false);</span>
+    }
+
+    @Override
+    public KTable&lt;K, V&gt; filter(final Predicate&lt;? super K, ? super V&gt; predicate,
+                               final Materialized&lt;K, V, KeyValueStore&lt;Bytes, byte[]&gt;&gt; materialized) {
+<span class="nc" id="L250">        return filter(predicate, NamedInternal.empty(), materialized);</span>
+    }
+
+    @Override
+    public KTable&lt;K, V&gt; filterNot(final Predicate&lt;? super K, ? super V&gt; predicate) {
+<span class="nc" id="L255">        Objects.requireNonNull(predicate, &quot;predicate can't be null&quot;);</span>
+<span class="nc" id="L256">        return doFilter(predicate, NamedInternal.empty(), null, true);</span>
+    }
+
+    @Override
+    public KTable&lt;K, V&gt; filterNot(final Predicate&lt;? super K, ? super V&gt; predicate,
+                                  final Named named) {
+<span class="nc" id="L262">        Objects.requireNonNull(predicate, &quot;predicate can't be null&quot;);</span>
+<span class="nc" id="L263">        return doFilter(predicate, named, null, true);</span>
+    }
+
+    @Override
+    public KTable&lt;K, V&gt; filterNot(final Predicate&lt;? super K, ? super V&gt; predicate,
+                                  final Materialized&lt;K, V, KeyValueStore&lt;Bytes, byte[]&gt;&gt; materialized) {
+<span class="nc" id="L269">        return filterNot(predicate, NamedInternal.empty(), materialized);</span>
+    }
+
+    @Override
+    public KTable&lt;K, V&gt; filterNot(final Predicate&lt;? super K, ? super V&gt; predicate,
+                                  final Named named,
+                                  final Materialized&lt;K, V, KeyValueStore&lt;Bytes, byte[]&gt;&gt; materialized) {
+<span class="nc" id="L276">        Objects.requireNonNull(predicate, &quot;predicate can't be null&quot;);</span>
+<span class="nc" id="L277">        Objects.requireNonNull(materialized, &quot;materialized can't be null&quot;);</span>
+<span class="nc" id="L278">        final MaterializedInternal&lt;K, V, KeyValueStore&lt;Bytes, byte[]&gt;&gt; materializedInternal = new MaterializedInternal&lt;&gt;(materialized);</span>
+<span class="nc" id="L279">        final NamedInternal renamed = new NamedInternal(named);</span>
+<span class="nc" id="L280">        return doFilter(predicate, renamed, materializedInternal, true);</span>
+    }
+
+    private &lt;VR&gt; KTable&lt;K, VR&gt; doMapValues(final ValueMapperWithKey&lt;? super K, ? super V, ? extends VR&gt; mapper,
+                                           final Named named,
+                                           final MaterializedInternal&lt;K, VR, KeyValueStore&lt;Bytes, byte[]&gt;&gt; materializedInternal) {
+        final Serde&lt;K&gt; keySerde;
+        final Serde&lt;VR&gt; valueSerde;
+        final String queryableStoreName;
+        final StoreBuilder&lt;TimestampedKeyValueStore&lt;K, VR&gt;&gt; storeBuilder;
+
+<span class="nc bnc" id="L291" title="All 2 branches missed.">        if (materializedInternal != null) {</span>
+            // we actually do not need to generate store names at all since if it is not specified, we will not
+            // materialize the store; but we still need to burn one index BEFORE generating the processor to keep compatibility.
+<span class="nc bnc" id="L294" title="All 2 branches missed.">            if (materializedInternal.storeName() == null) {</span>
+<span class="nc" id="L295">                builder.newStoreName(MAPVALUES_NAME);</span>
+            }
+<span class="nc bnc" id="L297" title="All 2 branches missed.">            keySerde = materializedInternal.keySerde() != null ? materializedInternal.keySerde() : this.keySerde;</span>
+<span class="nc" id="L298">            valueSerde = materializedInternal.valueSerde();</span>
+<span class="nc" id="L299">            queryableStoreName = materializedInternal.queryableStoreName();</span>
+            // only materialize if materialized is specified and it has queryable name
+<span class="nc bnc" id="L301" title="All 2 branches missed.">            storeBuilder = queryableStoreName != null ? (new TimestampedKeyValueStoreMaterializer&lt;&gt;(materializedInternal)).materialize() : null;</span>
+        } else {
+<span class="nc" id="L303">            keySerde = this.keySerde;</span>
+<span class="nc" id="L304">            valueSerde = null;</span>
+<span class="nc" id="L305">            queryableStoreName = null;</span>
+<span class="nc" id="L306">            storeBuilder = null;</span>
+        }
+
+<span class="nc" id="L309">        final String name = new NamedInternal(named).orElseGenerateWithPrefix(builder, MAPVALUES_NAME);</span>
+
+<span class="nc" id="L311">        final KTableProcessorSupplier&lt;K, V, VR&gt; processorSupplier = new KTableMapValues&lt;&gt;(this, mapper, queryableStoreName);</span>
+
+        // leaving in calls to ITB until building topology with graph
+
+<span class="nc" id="L315">        final ProcessorParameters&lt;K, VR, ?, ?&gt; processorParameters = unsafeCastProcessorParametersToCompletelyDifferentType(</span>
+            new ProcessorParameters&lt;&gt;(processorSupplier, name)
+        );
+<span class="nc" id="L318">        final GraphNode tableNode = new TableProcessorNode&lt;&gt;(</span>
+            name,
+            processorParameters,
+            storeBuilder
+        );
+
+<span class="nc" id="L324">        builder.addGraphNode(this.graphNode, tableNode);</span>
+
+        // don't inherit parent value serde, since this operation may change the value type, more specifically:
+        // we preserve the key following the order of 1) materialized, 2) parent, 3) null
+        // we preserve the value following the order of 1) materialized, 2) null
+<span class="nc" id="L329">        return new KTableImpl&lt;&gt;(</span>
+            name,
+            keySerde,
+            valueSerde,
+            subTopologySourceNodes,
+            queryableStoreName,
+            processorSupplier,
+            tableNode,
+            builder
+        );
+    }
+
+    @Override
+    public &lt;VR&gt; KTable&lt;K, VR&gt; mapValues(final ValueMapper&lt;? super V, ? extends VR&gt; mapper) {
+<span class="nc" id="L343">        Objects.requireNonNull(mapper, &quot;mapper can't be null&quot;);</span>
+<span class="nc" id="L344">        return doMapValues(withKey(mapper), NamedInternal.empty(), null);</span>
+    }
+
+    @Override
+    public &lt;VR&gt; KTable&lt;K, VR&gt; mapValues(final ValueMapper&lt;? super V, ? extends VR&gt; mapper,
+                                        final Named named) {
+<span class="nc" id="L350">        Objects.requireNonNull(mapper, &quot;mapper can't be null&quot;);</span>
+<span class="nc" id="L351">        return doMapValues(withKey(mapper), named, null);</span>
+    }
+
+    @Override
+    public &lt;VR&gt; KTable&lt;K, VR&gt; mapValues(final ValueMapperWithKey&lt;? super K, ? super V, ? extends VR&gt; mapper) {
+<span class="nc" id="L356">        Objects.requireNonNull(mapper, &quot;mapper can't be null&quot;);</span>
+<span class="nc" id="L357">        return doMapValues(mapper, NamedInternal.empty(), null);</span>
+    }
+
+    @Override
+    public &lt;VR&gt; KTable&lt;K, VR&gt; mapValues(final ValueMapperWithKey&lt;? super K, ? super V, ? extends VR&gt; mapper,
+                                        final Named named) {
+<span class="nc" id="L363">        Objects.requireNonNull(mapper, &quot;mapper can't be null&quot;);</span>
+<span class="nc" id="L364">        return doMapValues(mapper, named, null);</span>
+    }
+
+    @Override
+    public &lt;VR&gt; KTable&lt;K, VR&gt; mapValues(final ValueMapper&lt;? super V, ? extends VR&gt; mapper,
+                                        final Materialized&lt;K, VR, KeyValueStore&lt;Bytes, byte[]&gt;&gt; materialized) {
+<span class="nc" id="L370">        return mapValues(mapper, NamedInternal.empty(), materialized);</span>
+    }
+
+    @Override
+    public &lt;VR&gt; KTable&lt;K, VR&gt; mapValues(final ValueMapper&lt;? super V, ? extends VR&gt; mapper,
+                                        final Named named,
+                                        final Materialized&lt;K, VR, KeyValueStore&lt;Bytes, byte[]&gt;&gt; materialized) {
+<span class="nc" id="L377">        Objects.requireNonNull(mapper, &quot;mapper can't be null&quot;);</span>
+<span class="nc" id="L378">        Objects.requireNonNull(materialized, &quot;materialized can't be null&quot;);</span>
+
+<span class="nc" id="L380">        final MaterializedInternal&lt;K, VR, KeyValueStore&lt;Bytes, byte[]&gt;&gt; materializedInternal = new MaterializedInternal&lt;&gt;(materialized);</span>
+
+<span class="nc" id="L382">        return doMapValues(withKey(mapper), named, materializedInternal);</span>
+    }
+
+    @Override
+    public &lt;VR&gt; KTable&lt;K, VR&gt; mapValues(final ValueMapperWithKey&lt;? super K, ? super V, ? extends VR&gt; mapper,
+                                        final Materialized&lt;K, VR, KeyValueStore&lt;Bytes, byte[]&gt;&gt; materialized) {
+<span class="nc" id="L388">        return mapValues(mapper, NamedInternal.empty(), materialized);</span>
+    }
+
+    @Override
+    public &lt;VR&gt; KTable&lt;K, VR&gt; mapValues(final ValueMapperWithKey&lt;? super K, ? super V, ? extends VR&gt; mapper,
+                                        final Named named,
+                                        final Materialized&lt;K, VR, KeyValueStore&lt;Bytes, byte[]&gt;&gt; materialized) {
+<span class="nc" id="L395">        Objects.requireNonNull(mapper, &quot;mapper can't be null&quot;);</span>
+<span class="nc" id="L396">        Objects.requireNonNull(materialized, &quot;materialized can't be null&quot;);</span>
+
+<span class="nc" id="L398">        final MaterializedInternal&lt;K, VR, KeyValueStore&lt;Bytes, byte[]&gt;&gt; materializedInternal = new MaterializedInternal&lt;&gt;(materialized);</span>
+
+<span class="nc" id="L400">        return doMapValues(mapper, named, materializedInternal);</span>
+    }
+
+    @Override
+    public &lt;VR&gt; KTable&lt;K, VR&gt; transformValues(final ValueTransformerWithKeySupplier&lt;? super K, ? super V, ? extends VR&gt; transformerSupplier,
+                                              final String... stateStoreNames) {
+<span class="nc" id="L406">        return doTransformValues(transformerSupplier, null, NamedInternal.empty(), stateStoreNames);</span>
+    }
+
+    @Override
+    public &lt;VR&gt; KTable&lt;K, VR&gt; transformValues(final ValueTransformerWithKeySupplier&lt;? super K, ? super V, ? extends VR&gt; transformerSupplier,
+                                              final Named named,
+                                              final String... stateStoreNames) {
+<span class="nc" id="L413">        Objects.requireNonNull(named, &quot;processorName can't be null&quot;);</span>
+<span class="nc" id="L414">        return doTransformValues(transformerSupplier, null, new NamedInternal(named), stateStoreNames);</span>
+    }
+
+    @Override
+    public &lt;VR&gt; KTable&lt;K, VR&gt; transformValues(final ValueTransformerWithKeySupplier&lt;? super K, ? super V, ? extends VR&gt; transformerSupplier,
+                                              final Materialized&lt;K, VR, KeyValueStore&lt;Bytes, byte[]&gt;&gt; materialized,
+                                              final String... stateStoreNames) {
+<span class="nc" id="L421">        return transformValues(transformerSupplier, materialized, NamedInternal.empty(), stateStoreNames);</span>
+    }
+
+    @Override
+    public &lt;VR&gt; KTable&lt;K, VR&gt; transformValues(final ValueTransformerWithKeySupplier&lt;? super K, ? super V, ? extends VR&gt; transformerSupplier,
+                                              final Materialized&lt;K, VR, KeyValueStore&lt;Bytes, byte[]&gt;&gt; materialized,
+                                              final Named named,
+                                              final String... stateStoreNames) {
+<span class="nc" id="L429">        Objects.requireNonNull(materialized, &quot;materialized can't be null&quot;);</span>
+<span class="nc" id="L430">        Objects.requireNonNull(named, &quot;named can't be null&quot;);</span>
+<span class="nc" id="L431">        final MaterializedInternal&lt;K, VR, KeyValueStore&lt;Bytes, byte[]&gt;&gt; materializedInternal = new MaterializedInternal&lt;&gt;(materialized);</span>
+
+<span class="nc" id="L433">        return doTransformValues(transformerSupplier, materializedInternal, new NamedInternal(named), stateStoreNames);</span>
+    }
+
+    private &lt;VR&gt; KTable&lt;K, VR&gt; doTransformValues(final ValueTransformerWithKeySupplier&lt;? super K, ? super V, ? extends VR&gt; transformerSupplier,
+                                                 final MaterializedInternal&lt;K, VR, KeyValueStore&lt;Bytes, byte[]&gt;&gt; materializedInternal,
+                                                 final NamedInternal namedInternal,
+                                                 final String... stateStoreNames) {
+<span class="nc" id="L440">        Objects.requireNonNull(stateStoreNames, &quot;stateStoreNames&quot;);</span>
+        final Serde&lt;K&gt; keySerde;
+        final Serde&lt;VR&gt; valueSerde;
+        final String queryableStoreName;
+        final StoreBuilder&lt;TimestampedKeyValueStore&lt;K, VR&gt;&gt; storeBuilder;
+
+<span class="nc bnc" id="L446" title="All 2 branches missed.">        if (materializedInternal != null) {</span>
+            // don't inherit parent value serde, since this operation may change the value type, more specifically:
+            // we preserve the key following the order of 1) materialized, 2) parent, 3) null
+<span class="nc bnc" id="L449" title="All 2 branches missed.">            keySerde = materializedInternal.keySerde() != null ? materializedInternal.keySerde() : this.keySerde;</span>
+            // we preserve the value following the order of 1) materialized, 2) null
+<span class="nc" id="L451">            valueSerde = materializedInternal.valueSerde();</span>
+<span class="nc" id="L452">            queryableStoreName = materializedInternal.queryableStoreName();</span>
+            // only materialize if materialized is specified and it has queryable name
+<span class="nc bnc" id="L454" title="All 2 branches missed.">            storeBuilder = queryableStoreName != null ? (new TimestampedKeyValueStoreMaterializer&lt;&gt;(materializedInternal)).materialize() : null;</span>
+        } else {
+<span class="nc" id="L456">            keySerde = this.keySerde;</span>
+<span class="nc" id="L457">            valueSerde = null;</span>
+<span class="nc" id="L458">            queryableStoreName = null;</span>
+<span class="nc" id="L459">            storeBuilder = null;</span>
+        }
+
+<span class="nc" id="L462">        final String name = namedInternal.orElseGenerateWithPrefix(builder, TRANSFORMVALUES_NAME);</span>
+
+<span class="nc" id="L464">        final KTableProcessorSupplier&lt;K, V, VR&gt; processorSupplier = new KTableTransformValues&lt;&gt;(</span>
+            this,
+            transformerSupplier,
+            queryableStoreName);
+
+<span class="nc" id="L469">        final ProcessorParameters&lt;K, VR, ?, ?&gt; processorParameters = unsafeCastProcessorParametersToCompletelyDifferentType(</span>
+            new ProcessorParameters&lt;&gt;(processorSupplier, name)
+        );
+
+<span class="nc" id="L473">        final GraphNode tableNode = new TableProcessorNode&lt;&gt;(</span>
+            name,
+            processorParameters,
+            storeBuilder,
+            stateStoreNames
+        );
+
+<span class="nc" id="L480">        builder.addGraphNode(this.graphNode, tableNode);</span>
+
+<span class="nc" id="L482">        return new KTableImpl&lt;&gt;(</span>
+            name,
+            keySerde,
+            valueSerde,
+            subTopologySourceNodes,
+            queryableStoreName,
+            processorSupplier,
+            tableNode,
+            builder);
+    }
+
+    @Override
+    public KStream&lt;K, V&gt; toStream() {
+<span class="nc" id="L495">        return toStream(NamedInternal.empty());</span>
+    }
+
+    @Override
+    public KStream&lt;K, V&gt; toStream(final Named named) {
+<span class="nc" id="L500">        Objects.requireNonNull(named, &quot;named can't be null&quot;);</span>
+
+<span class="nc" id="L502">        final String name = new NamedInternal(named).orElseGenerateWithPrefix(builder, TOSTREAM_NAME);</span>
+<span class="nc" id="L503">        final KStreamMapValues&lt;K, Change&lt;V&gt;, V&gt; kStreamMapValues = new KStreamMapValues&lt;&gt;((key, change) -&gt; change.newValue);</span>
+<span class="nc" id="L504">        final ProcessorParameters&lt;K, V, ?, ?&gt; processorParameters = unsafeCastProcessorParametersToCompletelyDifferentType(</span>
+            new ProcessorParameters&lt;&gt;(kStreamMapValues, name)
+        );
+
+<span class="nc" id="L508">        final ProcessorGraphNode&lt;K, V&gt; toStreamNode = new ProcessorGraphNode&lt;&gt;(</span>
+            name,
+            processorParameters
+        );
+
+<span class="nc" id="L513">        builder.addGraphNode(this.graphNode, toStreamNode);</span>
+
+        // we can inherit parent key and value serde
+<span class="nc" id="L516">        return new KStreamImpl&lt;&gt;(name, keySerde, valueSerde, subTopologySourceNodes, false, toStreamNode, builder);</span>
+    }
+
+    @Override
+    public &lt;K1&gt; KStream&lt;K1, V&gt; toStream(final KeyValueMapper&lt;? super K, ? super V, ? extends K1&gt; mapper) {
+<span class="nc" id="L521">        return toStream().selectKey(mapper);</span>
+    }
+
+    @Override
+    public &lt;K1&gt; KStream&lt;K1, V&gt; toStream(final KeyValueMapper&lt;? super K, ? super V, ? extends K1&gt; mapper,
+                                        final Named named) {
+<span class="nc" id="L527">        return toStream(named).selectKey(mapper);</span>
+    }
+
+    @Override
+    public KTable&lt;K, V&gt; suppress(final Suppressed&lt;? super K&gt; suppressed) {
+        final String name;
+<span class="nc bnc" id="L533" title="All 2 branches missed.">        if (suppressed instanceof NamedSuppressed) {</span>
+<span class="nc" id="L534">            final String givenName = ((NamedSuppressed&lt;?&gt;) suppressed).name();</span>
+<span class="nc bnc" id="L535" title="All 2 branches missed.">            name = givenName != null ? givenName : builder.newProcessorName(SUPPRESS_NAME);</span>
+<span class="nc" id="L536">        } else {</span>
+<span class="nc" id="L537">            throw new IllegalArgumentException(&quot;Custom subclasses of Suppressed are not supported.&quot;);</span>
+        }
+
+<span class="nc" id="L540">        final SuppressedInternal&lt;K&gt; suppressedInternal = buildSuppress(suppressed, name);</span>
+
+        final String storeName =
+<span class="nc bnc" id="L543" title="All 2 branches missed.">            suppressedInternal.name() != null ? suppressedInternal.name() + &quot;-store&quot; : builder.newStoreName(SUPPRESS_NAME);</span>
+
+        @SuppressWarnings(&quot;deprecation&quot;) // Old PAPI. Needs to be migrated.
+<span class="nc" id="L546">        final org.apache.kafka.streams.processor.ProcessorSupplier&lt;K, Change&lt;V&gt;&gt; suppressionSupplier = new KTableSuppressProcessorSupplier&lt;&gt;(</span>
+            suppressedInternal,
+            storeName,
+            this
+        );
+
+        final StoreBuilder&lt;InMemoryTimeOrderedKeyValueBuffer&lt;K, V&gt;&gt; storeBuilder;
+
+<span class="nc bnc" id="L554" title="All 2 branches missed.">        if (suppressedInternal.bufferConfig().isLoggingEnabled()) {</span>
+<span class="nc" id="L555">            final Map&lt;String, String&gt; topicConfig = suppressedInternal.bufferConfig().getLogConfig();</span>
+<span class="nc" id="L556">            storeBuilder = new InMemoryTimeOrderedKeyValueBuffer.Builder&lt;&gt;(</span>
+                storeName,
+                keySerde,
+                valueSerde)
+<span class="nc" id="L560">                .withLoggingEnabled(topicConfig);</span>
+<span class="nc" id="L561">        } else {</span>
+<span class="nc" id="L562">            storeBuilder = new InMemoryTimeOrderedKeyValueBuffer.Builder&lt;&gt;(</span>
+                storeName,
+                keySerde,
+                valueSerde)
+<span class="nc" id="L566">                .withLoggingDisabled();</span>
+        }
+
+<span class="nc" id="L569">        final ProcessorGraphNode&lt;K, Change&lt;V&gt;&gt; node = new StatefulProcessorNode&lt;&gt;(</span>
+            name,
+            new ProcessorParameters&lt;&gt;(suppressionSupplier, name),
+            storeBuilder
+        );
+
+<span class="nc" id="L575">        builder.addGraphNode(graphNode, node);</span>
+
+<span class="nc" id="L577">        return new KTableImpl&lt;K, S, V&gt;(</span>
+            name,
+            keySerde,
+            valueSerde,
+<span class="nc" id="L581">            Collections.singleton(this.name),</span>
+            null,
+            suppressionSupplier,
+            node,
+            builder
+        );
+    }
+
+    @SuppressWarnings(&quot;unchecked&quot;)
+    private SuppressedInternal&lt;K&gt; buildSuppress(final Suppressed&lt;? super K&gt; suppress, final String name) {
+<span class="nc bnc" id="L591" title="All 2 branches missed.">        if (suppress instanceof FinalResultsSuppressionBuilder) {</span>
+<span class="nc" id="L592">            final long grace = findAndVerifyWindowGrace(graphNode);</span>
+<span class="nc" id="L593">            LOG.info(&quot;Using grace period of [{}] as the suppress duration for node [{}].&quot;,</span>
+<span class="nc" id="L594">                     Duration.ofMillis(grace), name);</span>
+
+<span class="nc" id="L596">            final FinalResultsSuppressionBuilder&lt;?&gt; builder = (FinalResultsSuppressionBuilder&lt;?&gt;) suppress;</span>
+
+<span class="nc" id="L598">            final SuppressedInternal&lt;?&gt; finalResultsSuppression =</span>
+<span class="nc" id="L599">                builder.buildFinalResultsSuppression(Duration.ofMillis(grace));</span>
+
+<span class="nc" id="L601">            return (SuppressedInternal&lt;K&gt;) finalResultsSuppression;</span>
+<span class="nc bnc" id="L602" title="All 2 branches missed.">        } else if (suppress instanceof SuppressedInternal) {</span>
+<span class="nc" id="L603">            return (SuppressedInternal&lt;K&gt;) suppress;</span>
+        } else {
+<span class="nc" id="L605">            throw new IllegalArgumentException(&quot;Custom subclasses of Suppressed are not allowed.&quot;);</span>
+        }
+    }
+
+    @Override
+    public &lt;V1, R&gt; KTable&lt;K, R&gt; join(final KTable&lt;K, V1&gt; other,
+                                     final ValueJoiner&lt;? super V, ? super V1, ? extends R&gt; joiner) {
+<span class="nc" id="L612">        return doJoin(other, joiner, NamedInternal.empty(), null, false, false);</span>
+    }
+
+    @Override
+    public &lt;V1, R&gt; KTable&lt;K, R&gt; join(final KTable&lt;K, V1&gt; other,
+                                     final ValueJoiner&lt;? super V, ? super V1, ? extends R&gt; joiner,
+                                     final Named named) {
+<span class="nc" id="L619">        return doJoin(other, joiner, named, null, false, false);</span>
+    }
+
+    @Override
+    public &lt;VO, VR&gt; KTable&lt;K, VR&gt; join(final KTable&lt;K, VO&gt; other,
+                                       final ValueJoiner&lt;? super V, ? super VO, ? extends VR&gt; joiner,
+                                       final Materialized&lt;K, VR, KeyValueStore&lt;Bytes, byte[]&gt;&gt; materialized) {
+<span class="nc" id="L626">        return join(other, joiner, NamedInternal.empty(), materialized);</span>
+    }
+
+    @Override
+    public &lt;VO, VR&gt; KTable&lt;K, VR&gt; join(final KTable&lt;K, VO&gt; other,
+                                       final ValueJoiner&lt;? super V, ? super VO, ? extends VR&gt; joiner,
+                                       final Named named,
+                                       final Materialized&lt;K, VR, KeyValueStore&lt;Bytes, byte[]&gt;&gt; materialized) {
+<span class="nc" id="L634">        Objects.requireNonNull(materialized, &quot;materialized can't be null&quot;);</span>
+<span class="nc" id="L635">        final MaterializedInternal&lt;K, VR, KeyValueStore&lt;Bytes, byte[]&gt;&gt; materializedInternal =</span>
+            new MaterializedInternal&lt;&gt;(materialized, builder, MERGE_NAME);
+
+<span class="nc" id="L638">        return doJoin(other, joiner, named, materializedInternal, false, false);</span>
+    }
+
+    @Override
+    public &lt;V1, R&gt; KTable&lt;K, R&gt; outerJoin(final KTable&lt;K, V1&gt; other,
+                                          final ValueJoiner&lt;? super V, ? super V1, ? extends R&gt; joiner) {
+<span class="nc" id="L644">        return outerJoin(other, joiner, NamedInternal.empty());</span>
+    }
+
+    @Override
+    public &lt;V1, R&gt; KTable&lt;K, R&gt; outerJoin(final KTable&lt;K, V1&gt; other,
+                                          final ValueJoiner&lt;? super V, ? super V1, ? extends R&gt; joiner,
+                                          final Named named) {
+<span class="nc" id="L651">        return doJoin(other, joiner, named, null, true, true);</span>
+    }
+
+    @Override
+    public &lt;VO, VR&gt; KTable&lt;K, VR&gt; outerJoin(final KTable&lt;K, VO&gt; other,
+                                            final ValueJoiner&lt;? super V, ? super VO, ? extends VR&gt; joiner,
+                                            final Materialized&lt;K, VR, KeyValueStore&lt;Bytes, byte[]&gt;&gt; materialized) {
+<span class="nc" id="L658">        return outerJoin(other, joiner, NamedInternal.empty(), materialized);</span>
+    }
+
+    @Override
+    public &lt;VO, VR&gt; KTable&lt;K, VR&gt; outerJoin(final KTable&lt;K, VO&gt; other,
+                                            final ValueJoiner&lt;? super V, ? super VO, ? extends VR&gt; joiner,
+                                            final Named named,
+                                            final Materialized&lt;K, VR, KeyValueStore&lt;Bytes, byte[]&gt;&gt; materialized) {
+<span class="nc" id="L666">        Objects.requireNonNull(materialized, &quot;materialized can't be null&quot;);</span>
+<span class="nc" id="L667">        final MaterializedInternal&lt;K, VR, KeyValueStore&lt;Bytes, byte[]&gt;&gt; materializedInternal =</span>
+            new MaterializedInternal&lt;&gt;(materialized, builder, MERGE_NAME);
+
+<span class="nc" id="L670">        return doJoin(other, joiner, named, materializedInternal, true, true);</span>
+    }
+
+    @Override
+    public &lt;V1, R&gt; KTable&lt;K, R&gt; leftJoin(final KTable&lt;K, V1&gt; other,
+                                         final ValueJoiner&lt;? super V, ? super V1, ? extends R&gt; joiner) {
+<span class="nc" id="L676">        return leftJoin(other, joiner, NamedInternal.empty());</span>
+    }
+
+    @Override
+    public &lt;V1, R&gt; KTable&lt;K, R&gt; leftJoin(final KTable&lt;K, V1&gt; other,
+                                         final ValueJoiner&lt;? super V, ? super V1, ? extends R&gt; joiner,
+                                         final Named named) {
+<span class="nc" id="L683">        return doJoin(other, joiner, named, null, true, false);</span>
+    }
+
+    @Override
+    public &lt;VO, VR&gt; KTable&lt;K, VR&gt; leftJoin(final KTable&lt;K, VO&gt; other,
+                                           final ValueJoiner&lt;? super V, ? super VO, ? extends VR&gt; joiner,
+                                           final Materialized&lt;K, VR, KeyValueStore&lt;Bytes, byte[]&gt;&gt; materialized) {
+<span class="nc" id="L690">        return leftJoin(other, joiner, NamedInternal.empty(), materialized);</span>
+    }
+
+    @Override
+    public &lt;VO, VR&gt; KTable&lt;K, VR&gt; leftJoin(final KTable&lt;K, VO&gt; other,
+                                           final ValueJoiner&lt;? super V, ? super VO, ? extends VR&gt; joiner,
+                                           final Named named,
+                                           final Materialized&lt;K, VR, KeyValueStore&lt;Bytes, byte[]&gt;&gt; materialized) {
+<span class="nc" id="L698">        Objects.requireNonNull(materialized, &quot;materialized can't be null&quot;);</span>
+<span class="nc" id="L699">        final MaterializedInternal&lt;K, VR, KeyValueStore&lt;Bytes, byte[]&gt;&gt; materializedInternal =</span>
+            new MaterializedInternal&lt;&gt;(materialized, builder, MERGE_NAME);
+
+<span class="nc" id="L702">        return doJoin(other, joiner, named, materializedInternal, true, false);</span>
+    }
+
+    @SuppressWarnings(&quot;unchecked&quot;)
+    private &lt;VO, VR&gt; KTable&lt;K, VR&gt; doJoin(final KTable&lt;K, VO&gt; other,
+                                          final ValueJoiner&lt;? super V, ? super VO, ? extends VR&gt; joiner,
+                                          final Named joinName,
+                                          final MaterializedInternal&lt;K, VR, KeyValueStore&lt;Bytes, byte[]&gt;&gt; materializedInternal,
+                                          final boolean leftOuter,
+                                          final boolean rightOuter) {
+<span class="nc" id="L712">        Objects.requireNonNull(other, &quot;other can't be null&quot;);</span>
+<span class="nc" id="L713">        Objects.requireNonNull(joiner, &quot;joiner can't be null&quot;);</span>
+<span class="nc" id="L714">        Objects.requireNonNull(joinName, &quot;joinName can't be null&quot;);</span>
+
+<span class="nc" id="L716">        final NamedInternal renamed = new NamedInternal(joinName);</span>
+<span class="nc" id="L717">        final String joinMergeName = renamed.orElseGenerateWithPrefix(builder, MERGE_NAME);</span>
+<span class="nc" id="L718">        final Set&lt;String&gt; allSourceNodes = ensureCopartitionWith(Collections.singleton((AbstractStream&lt;K, VO&gt;) other));</span>
+
+<span class="nc bnc" id="L720" title="All 2 branches missed.">        if (leftOuter) {</span>
+<span class="nc" id="L721">            enableSendingOldValues(true);</span>
+        }
+<span class="nc bnc" id="L723" title="All 2 branches missed.">        if (rightOuter) {</span>
+<span class="nc" id="L724">            ((KTableImpl&lt;?, ?, ?&gt;) other).enableSendingOldValues(true);</span>
+        }
+
+        final KTableKTableAbstractJoin&lt;K, VR, V, VO&gt; joinThis;
+        final KTableKTableAbstractJoin&lt;K, VR, VO, V&gt; joinOther;
+
+<span class="nc bnc" id="L730" title="All 2 branches missed.">        if (!leftOuter) { // inner</span>
+<span class="nc" id="L731">            joinThis = new KTableKTableInnerJoin&lt;&gt;(this, (KTableImpl&lt;K, ?, VO&gt;) other, joiner);</span>
+<span class="nc" id="L732">            joinOther = new KTableKTableInnerJoin&lt;&gt;((KTableImpl&lt;K, ?, VO&gt;) other, this, reverseJoiner(joiner));</span>
+<span class="nc bnc" id="L733" title="All 2 branches missed.">        } else if (!rightOuter) { // left</span>
+<span class="nc" id="L734">            joinThis = new KTableKTableLeftJoin&lt;&gt;(this, (KTableImpl&lt;K, ?, VO&gt;) other, joiner);</span>
+<span class="nc" id="L735">            joinOther = new KTableKTableRightJoin&lt;&gt;((KTableImpl&lt;K, ?, VO&gt;) other, this, reverseJoiner(joiner));</span>
+        } else { // outer
+<span class="nc" id="L737">            joinThis = new KTableKTableOuterJoin&lt;&gt;(this, (KTableImpl&lt;K, ?, VO&gt;) other, joiner);</span>
+<span class="nc" id="L738">            joinOther = new KTableKTableOuterJoin&lt;&gt;((KTableImpl&lt;K, ?, VO&gt;) other, this, reverseJoiner(joiner));</span>
+        }
+
+<span class="nc" id="L741">        final String joinThisName = renamed.suffixWithOrElseGet(&quot;-join-this&quot;, builder, JOINTHIS_NAME);</span>
+<span class="nc" id="L742">        final String joinOtherName = renamed.suffixWithOrElseGet(&quot;-join-other&quot;, builder, JOINOTHER_NAME);</span>
+
+<span class="nc" id="L744">        final ProcessorParameters&lt;K, Change&lt;V&gt;, ?, ?&gt; joinThisProcessorParameters = new ProcessorParameters&lt;&gt;(joinThis, joinThisName);</span>
+<span class="nc" id="L745">        final ProcessorParameters&lt;K, Change&lt;VO&gt;, ?, ?&gt; joinOtherProcessorParameters = new ProcessorParameters&lt;&gt;(joinOther, joinOtherName);</span>
+
+        final Serde&lt;K&gt; keySerde;
+        final Serde&lt;VR&gt; valueSerde;
+        final String queryableStoreName;
+        final StoreBuilder&lt;TimestampedKeyValueStore&lt;K, VR&gt;&gt; storeBuilder;
+
+<span class="nc bnc" id="L752" title="All 2 branches missed.">        if (materializedInternal != null) {</span>
+<span class="nc bnc" id="L753" title="All 2 branches missed.">            if (materializedInternal.keySerde() == null) {</span>
+<span class="nc" id="L754">                materializedInternal.withKeySerde(this.keySerde);</span>
+            }
+<span class="nc" id="L756">            keySerde = materializedInternal.keySerde();</span>
+<span class="nc" id="L757">            valueSerde = materializedInternal.valueSerde();</span>
+<span class="nc" id="L758">            queryableStoreName = materializedInternal.storeName();</span>
+<span class="nc" id="L759">            storeBuilder = new TimestampedKeyValueStoreMaterializer&lt;&gt;(materializedInternal).materialize();</span>
+        } else {
+<span class="nc" id="L761">            keySerde = this.keySerde;</span>
+<span class="nc" id="L762">            valueSerde = null;</span>
+<span class="nc" id="L763">            queryableStoreName = null;</span>
+<span class="nc" id="L764">            storeBuilder = null;</span>
+        }
+
+        final KTableKTableJoinNode&lt;K, V, VO, VR&gt; kTableKTableJoinNode =
+<span class="nc" id="L768">            KTableKTableJoinNode.&lt;K, V, VO, VR&gt;kTableKTableJoinNodeBuilder()</span>
+<span class="nc" id="L769">                .withNodeName(joinMergeName)</span>
+<span class="nc" id="L770">                .withJoinThisProcessorParameters(joinThisProcessorParameters)</span>
+<span class="nc" id="L771">                .withJoinOtherProcessorParameters(joinOtherProcessorParameters)</span>
+<span class="nc" id="L772">                .withThisJoinSideNodeName(name)</span>
+<span class="nc" id="L773">                .withOtherJoinSideNodeName(((KTableImpl&lt;?, ?, ?&gt;) other).name)</span>
+<span class="nc" id="L774">                .withJoinThisStoreNames(valueGetterSupplier().storeNames())</span>
+<span class="nc" id="L775">                .withJoinOtherStoreNames(((KTableImpl&lt;?, ?, ?&gt;) other).valueGetterSupplier().storeNames())</span>
+<span class="nc" id="L776">                .withKeySerde(keySerde)</span>
+<span class="nc" id="L777">                .withValueSerde(valueSerde)</span>
+<span class="nc" id="L778">                .withQueryableStoreName(queryableStoreName)</span>
+<span class="nc" id="L779">                .withStoreBuilder(storeBuilder)</span>
+<span class="nc" id="L780">                .build();</span>
+<span class="nc" id="L781">        builder.addGraphNode(this.graphNode, kTableKTableJoinNode);</span>
+
+        // we can inherit parent key serde if user do not provide specific overrides
+<span class="nc" id="L784">        return new KTableImpl&lt;K, Change&lt;VR&gt;, VR&gt;(</span>
+<span class="nc" id="L785">            kTableKTableJoinNode.nodeName(),</span>
+<span class="nc" id="L786">            kTableKTableJoinNode.keySerde(),</span>
+<span class="nc" id="L787">            kTableKTableJoinNode.valueSerde(),</span>
+            allSourceNodes,
+<span class="nc" id="L789">            kTableKTableJoinNode.queryableStoreName(),</span>
+<span class="nc" id="L790">            kTableKTableJoinNode.joinMerger(),</span>
+            kTableKTableJoinNode,
+            builder
+        );
+    }
+
+    @Override
+    public &lt;K1, V1&gt; KGroupedTable&lt;K1, V1&gt; groupBy(final KeyValueMapper&lt;? super K, ? super V, KeyValue&lt;K1, V1&gt;&gt; selector) {
+<span class="nc" id="L798">        return groupBy(selector, Grouped.with(null, null));</span>
+    }
+
+    @Override
+    public &lt;K1, V1&gt; KGroupedTable&lt;K1, V1&gt; groupBy(final KeyValueMapper&lt;? super K, ? super V, KeyValue&lt;K1, V1&gt;&gt; selector,
+                                                  final Grouped&lt;K1, V1&gt; grouped) {
+<span class="nc" id="L804">        Objects.requireNonNull(selector, &quot;selector can't be null&quot;);</span>
+<span class="nc" id="L805">        Objects.requireNonNull(grouped, &quot;grouped can't be null&quot;);</span>
+<span class="nc" id="L806">        final GroupedInternal&lt;K1, V1&gt; groupedInternal = new GroupedInternal&lt;&gt;(grouped);</span>
+<span class="nc" id="L807">        final String selectName = new NamedInternal(groupedInternal.name()).orElseGenerateWithPrefix(builder, SELECT_NAME);</span>
+
+<span class="nc" id="L809">        final KTableProcessorSupplier&lt;K, V, KeyValue&lt;K1, V1&gt;&gt; selectSupplier = new KTableRepartitionMap&lt;&gt;(this, selector);</span>
+<span class="nc" id="L810">        final ProcessorParameters&lt;K, Change&lt;V&gt;, ?, ?&gt; processorParameters = new ProcessorParameters&lt;&gt;(selectSupplier, selectName);</span>
+
+        // select the aggregate key and values (old and new), it would require parent to send old values
+<span class="nc" id="L813">        final ProcessorGraphNode&lt;K, Change&lt;V&gt;&gt; groupByMapNode = new ProcessorGraphNode&lt;&gt;(selectName, processorParameters);</span>
+
+<span class="nc" id="L815">        builder.addGraphNode(this.graphNode, groupByMapNode);</span>
+
+<span class="nc" id="L817">        this.enableSendingOldValues(true);</span>
+<span class="nc" id="L818">        return new KGroupedTableImpl&lt;&gt;(</span>
+            builder,
+            selectName,
+            subTopologySourceNodes,
+            groupedInternal,
+            groupByMapNode
+        );
+    }
+
+    @SuppressWarnings(&quot;unchecked&quot;)
+    public KTableValueGetterSupplier&lt;K, V&gt; valueGetterSupplier() {
+<span class="nc bnc" id="L829" title="All 2 branches missed.">        if (processorSupplier instanceof KTableSource) {</span>
+<span class="nc" id="L830">            final KTableSource&lt;K, V&gt; source = (KTableSource&lt;K, V&gt;) processorSupplier;</span>
+            // whenever a source ktable is required for getter, it should be materialized
+<span class="nc" id="L832">            source.materialize();</span>
+<span class="nc" id="L833">            return new KTableSourceValueGetterSupplier&lt;&gt;(source.queryableName());</span>
+<span class="nc bnc" id="L834" title="All 2 branches missed.">        } else if (processorSupplier instanceof KStreamAggProcessorSupplier) {</span>
+<span class="nc" id="L835">            return ((KStreamAggProcessorSupplier&lt;?, K, S, V&gt;) processorSupplier).view();</span>
+<span class="nc bnc" id="L836" title="All 2 branches missed.">        } else if (processorSupplier instanceof KTableNewProcessorSupplier) {</span>
+<span class="nc" id="L837">            return ((KTableNewProcessorSupplier&lt;?, ?, K, V&gt;) processorSupplier).view();</span>
+        } else {
+<span class="nc" id="L839">            return ((KTableProcessorSupplier&lt;K, S, V&gt;) processorSupplier).view();</span>
+        }
+    }
+
+    @SuppressWarnings(&quot;unchecked&quot;)
+    public boolean enableSendingOldValues(final boolean forceMaterialization) {
+<span class="nc bnc" id="L845" title="All 2 branches missed.">        if (!sendOldValues) {</span>
+<span class="nc bnc" id="L846" title="All 2 branches missed.">            if (processorSupplier instanceof KTableSource) {</span>
+<span class="nc" id="L847">                final KTableSource&lt;K, ?&gt; source = (KTableSource&lt;K, V&gt;) processorSupplier;</span>
+<span class="nc bnc" id="L848" title="All 4 branches missed.">                if (!forceMaterialization &amp;&amp; !source.materialized()) {</span>
+<span class="nc" id="L849">                    return false;</span>
+                }
+<span class="nc" id="L851">                source.enableSendingOldValues();</span>
+<span class="nc bnc" id="L852" title="All 2 branches missed.">            } else if (processorSupplier instanceof KStreamAggProcessorSupplier) {</span>
+<span class="nc" id="L853">                ((KStreamAggProcessorSupplier&lt;?, K, S, V&gt;) processorSupplier).enableSendingOldValues();</span>
+<span class="nc bnc" id="L854" title="All 2 branches missed.">            } else if (processorSupplier instanceof KTableNewProcessorSupplier) {</span>
+<span class="nc" id="L855">                final KTableNewProcessorSupplier&lt;?, ?, ?, ?&gt; tableProcessorSupplier =</span>
+                    (KTableNewProcessorSupplier&lt;?, ?, ?, ?&gt;) processorSupplier;
+<span class="nc bnc" id="L857" title="All 2 branches missed.">                if (!tableProcessorSupplier.enableSendingOldValues(forceMaterialization)) {</span>
+<span class="nc" id="L858">                    return false;</span>
+                }
+<span class="nc" id="L860">            } else {</span>
+<span class="nc" id="L861">                final KTableProcessorSupplier&lt;K, S, V&gt; tableProcessorSupplier = (KTableProcessorSupplier&lt;K, S, V&gt;) processorSupplier;</span>
+<span class="nc bnc" id="L862" title="All 2 branches missed.">                if (!tableProcessorSupplier.enableSendingOldValues(forceMaterialization)) {</span>
+<span class="nc" id="L863">                    return false;</span>
+                }
+            }
+<span class="nc" id="L866">            sendOldValues = true;</span>
+        }
+<span class="nc" id="L868">        return true;</span>
+    }
+
+    boolean sendingOldValueEnabled() {
+<span class="nc" id="L872">        return sendOldValues;</span>
+    }
+
+    /**
+     * We conflate V with Change&lt;V&gt; in many places. This will get fixed in the implementation of KIP-478.
+     * For now, I'm just explicitly lying about the parameterized type.
+     */
+    @SuppressWarnings(&quot;unchecked&quot;)
+    private &lt;VR&gt; ProcessorParameters&lt;K, VR, ?, ?&gt; unsafeCastProcessorParametersToCompletelyDifferentType(final ProcessorParameters&lt;K, Change&lt;V&gt;, ?, ?&gt; kObjectProcessorParameters) {
+<span class="nc" id="L881">        return (ProcessorParameters&lt;K, VR, ?, ?&gt;) kObjectProcessorParameters;</span>
+    }
+
+    @Override
+    public &lt;VR, KO, VO&gt; KTable&lt;K, VR&gt; join(final KTable&lt;KO, VO&gt; other,
+                                           final Function&lt;V, KO&gt; foreignKeyExtractor,
+                                           final ValueJoiner&lt;V, VO, VR&gt; joiner) {
+<span class="nc" id="L888">        return doJoinOnForeignKey(</span>
+            other,
+            foreignKeyExtractor,
+            joiner,
+<span class="nc" id="L892">            NamedInternal.empty(),</span>
+<span class="nc" id="L893">            Materialized.with(null, null),</span>
+            false
+        );
+    }
+
+    @Override
+    public &lt;VR, KO, VO&gt; KTable&lt;K, VR&gt; join(final KTable&lt;KO, VO&gt; other,
+                                           final Function&lt;V, KO&gt; foreignKeyExtractor,
+                                           final ValueJoiner&lt;V, VO, VR&gt; joiner,
+                                           final Named named) {
+<span class="nc" id="L903">        return doJoinOnForeignKey(</span>
+            other,
+            foreignKeyExtractor,
+            joiner,
+            named,
+<span class="nc" id="L908">            Materialized.with(null, null),</span>
+            false
+        );
+    }
+
+    @Override
+    public &lt;VR, KO, VO&gt; KTable&lt;K, VR&gt; join(final KTable&lt;KO, VO&gt; other,
+                                           final Function&lt;V, KO&gt; foreignKeyExtractor,
+                                           final ValueJoiner&lt;V, VO, VR&gt; joiner,
+                                           final Materialized&lt;K, VR, KeyValueStore&lt;Bytes, byte[]&gt;&gt; materialized) {
+<span class="nc" id="L918">        return doJoinOnForeignKey(other, foreignKeyExtractor, joiner, NamedInternal.empty(), materialized, false);</span>
+    }
+
+    @Override
+    public &lt;VR, KO, VO&gt; KTable&lt;K, VR&gt; join(final KTable&lt;KO, VO&gt; other,
+                                           final Function&lt;V, KO&gt; foreignKeyExtractor,
+                                           final ValueJoiner&lt;V, VO, VR&gt; joiner,
+                                           final Named named,
+                                           final Materialized&lt;K, VR, KeyValueStore&lt;Bytes, byte[]&gt;&gt; materialized) {
+<span class="nc" id="L927">        return doJoinOnForeignKey(other, foreignKeyExtractor, joiner, named, materialized, false);</span>
+    }
+
+    @Override
+    public &lt;VR, KO, VO&gt; KTable&lt;K, VR&gt; leftJoin(final KTable&lt;KO, VO&gt; other,
+                                               final Function&lt;V, KO&gt; foreignKeyExtractor,
+                                               final ValueJoiner&lt;V, VO, VR&gt; joiner) {
+<span class="nc" id="L934">        return doJoinOnForeignKey(</span>
+            other,
+            foreignKeyExtractor,
+            joiner,
+<span class="nc" id="L938">            NamedInternal.empty(),</span>
+<span class="nc" id="L939">            Materialized.with(null, null),</span>
+            true
+        );
+    }
+
+    @Override
+    public &lt;VR, KO, VO&gt; KTable&lt;K, VR&gt; leftJoin(final KTable&lt;KO, VO&gt; other,
+                                               final Function&lt;V, KO&gt; foreignKeyExtractor,
+                                               final ValueJoiner&lt;V, VO, VR&gt; joiner,
+                                               final Named named) {
+<span class="nc" id="L949">        return doJoinOnForeignKey(</span>
+            other,
+            foreignKeyExtractor,
+            joiner,
+            named,
+<span class="nc" id="L954">            Materialized.with(null, null),</span>
+            true
+        );
+    }
+
+    @Override
+    public &lt;VR, KO, VO&gt; KTable&lt;K, VR&gt; leftJoin(final KTable&lt;KO, VO&gt; other,
+                                               final Function&lt;V, KO&gt; foreignKeyExtractor,
+                                               final ValueJoiner&lt;V, VO, VR&gt; joiner,
+                                               final Named named,
+                                               final Materialized&lt;K, VR, KeyValueStore&lt;Bytes, byte[]&gt;&gt; materialized) {
+<span class="nc" id="L965">        return doJoinOnForeignKey(other, foreignKeyExtractor, joiner, named, materialized, true);</span>
+    }
+
+    @Override
+    public &lt;VR, KO, VO&gt; KTable&lt;K, VR&gt; leftJoin(final KTable&lt;KO, VO&gt; other,
+                                               final Function&lt;V, KO&gt; foreignKeyExtractor,
+                                               final ValueJoiner&lt;V, VO, VR&gt; joiner,
+                                               final Materialized&lt;K, VR, KeyValueStore&lt;Bytes, byte[]&gt;&gt; materialized) {
+<span class="nc" id="L973">        return doJoinOnForeignKey(other, foreignKeyExtractor, joiner, NamedInternal.empty(), materialized, true);</span>
+    }
+
+    @SuppressWarnings(&quot;unchecked&quot;)
+    private &lt;VR, KO, VO&gt; KTable&lt;K, VR&gt; doJoinOnForeignKey(final KTable&lt;KO, VO&gt; foreignKeyTable,
+                                                          final Function&lt;V, KO&gt; foreignKeyExtractor,
+                                                          final ValueJoiner&lt;V, VO, VR&gt; joiner,
+                                                          final Named joinName,
+                                                          final Materialized&lt;K, VR, KeyValueStore&lt;Bytes, byte[]&gt;&gt; materialized,
+                                                          final boolean leftJoin) {
+<span class="nc" id="L983">        Objects.requireNonNull(foreignKeyTable, &quot;foreignKeyTable can't be null&quot;);</span>
+<span class="nc" id="L984">        Objects.requireNonNull(foreignKeyExtractor, &quot;foreignKeyExtractor can't be null&quot;);</span>
+<span class="nc" id="L985">        Objects.requireNonNull(joiner, &quot;joiner can't be null&quot;);</span>
+<span class="nc" id="L986">        Objects.requireNonNull(joinName, &quot;joinName can't be null&quot;);</span>
+<span class="nc" id="L987">        Objects.requireNonNull(materialized, &quot;materialized can't be null&quot;);</span>
+
+        //Old values are a useful optimization. The old values from the foreignKeyTable table are compared to the new values,
+        //such that identical values do not cause a prefixScan. PrefixScan and propagation can be expensive and should
+        //not be done needlessly.
+<span class="nc" id="L992">        ((KTableImpl&lt;?, ?, ?&gt;) foreignKeyTable).enableSendingOldValues(true);</span>
+
+        //Old values must be sent such that the ForeignJoinSubscriptionSendProcessorSupplier can propagate deletions to the correct node.
+        //This occurs whenever the extracted foreignKey changes values.
+<span class="nc" id="L996">        enableSendingOldValues(true);</span>
+
+<span class="nc" id="L998">        final NamedInternal renamed = new NamedInternal(joinName);</span>
+
+<span class="nc" id="L1000">        final String subscriptionTopicName = renamed.suffixWithOrElseGet(</span>
+            &quot;-subscription-registration&quot;,
+            builder,
+            SUBSCRIPTION_REGISTRATION
+        ) + TOPIC_SUFFIX;
+
+        // the decoration can't be performed until we have the configuration available when the app runs,
+        // so we pass Suppliers into the components, which they can call at run time
+
+<span class="nc" id="L1009">        final Supplier&lt;String&gt; subscriptionPrimaryKeySerdePseudoTopic =</span>
+<span class="nc" id="L1010">            () -&gt; internalTopologyBuilder().decoratePseudoTopic(subscriptionTopicName + &quot;-pk&quot;);</span>
+
+<span class="nc" id="L1012">        final Supplier&lt;String&gt; subscriptionForeignKeySerdePseudoTopic =</span>
+<span class="nc" id="L1013">            () -&gt; internalTopologyBuilder().decoratePseudoTopic(subscriptionTopicName + &quot;-fk&quot;);</span>
+
+<span class="nc" id="L1015">        final Supplier&lt;String&gt; valueHashSerdePseudoTopic =</span>
+<span class="nc" id="L1016">            () -&gt; internalTopologyBuilder().decoratePseudoTopic(subscriptionTopicName + &quot;-vh&quot;);</span>
+
+<span class="nc" id="L1018">        builder.internalTopologyBuilder.addInternalTopic(subscriptionTopicName, InternalTopicProperties.empty());</span>
+
+<span class="nc" id="L1020">        final Serde&lt;KO&gt; foreignKeySerde = ((KTableImpl&lt;KO, VO, ?&gt;) foreignKeyTable).keySerde;</span>
+<span class="nc" id="L1021">        final Serde&lt;SubscriptionWrapper&lt;K&gt;&gt; subscriptionWrapperSerde = new SubscriptionWrapperSerde&lt;&gt;(subscriptionPrimaryKeySerdePseudoTopic, keySerde);</span>
+<span class="nc" id="L1022">        final SubscriptionResponseWrapperSerde&lt;VO&gt; responseWrapperSerde =</span>
+            new SubscriptionResponseWrapperSerde&lt;&gt;(((KTableImpl&lt;KO, VO, VO&gt;) foreignKeyTable).valueSerde);
+
+<span class="nc" id="L1025">        final CombinedKeySchema&lt;KO, K&gt; combinedKeySchema = new CombinedKeySchema&lt;&gt;(</span>
+            subscriptionForeignKeySerdePseudoTopic,
+            foreignKeySerde,
+            subscriptionPrimaryKeySerdePseudoTopic,
+            keySerde
+        );
+
+<span class="nc" id="L1032">        final ProcessorGraphNode&lt;K, Change&lt;V&gt;&gt; subscriptionNode = new ProcessorGraphNode&lt;&gt;(</span>
+            new ProcessorParameters&lt;&gt;(
+                new ForeignJoinSubscriptionSendProcessorSupplier&lt;&gt;(
+                    foreignKeyExtractor,
+                    subscriptionForeignKeySerdePseudoTopic,
+                    valueHashSerdePseudoTopic,
+                    foreignKeySerde,
+<span class="nc bnc" id="L1039" title="All 2 branches missed.">                    valueSerde == null ? null : valueSerde.serializer(),</span>
+                    leftJoin
+                ),
+<span class="nc" id="L1042">                renamed.suffixWithOrElseGet(&quot;-subscription-registration-processor&quot;, builder, SUBSCRIPTION_REGISTRATION)</span>
+            )
+        );
+<span class="nc" id="L1045">        builder.addGraphNode(graphNode, subscriptionNode);</span>
+
+
+<span class="nc" id="L1048">        final StreamSinkNode&lt;KO, SubscriptionWrapper&lt;K&gt;&gt; subscriptionSink = new StreamSinkNode&lt;&gt;(</span>
+<span class="nc" id="L1049">            renamed.suffixWithOrElseGet(&quot;-subscription-registration-sink&quot;, builder, SINK_NAME),</span>
+            new StaticTopicNameExtractor&lt;&gt;(subscriptionTopicName),
+<span class="nc" id="L1051">            new ProducedInternal&lt;&gt;(Produced.with(foreignKeySerde, subscriptionWrapperSerde))</span>
+        );
+<span class="nc" id="L1053">        builder.addGraphNode(subscriptionNode, subscriptionSink);</span>
+
+<span class="nc" id="L1055">        final StreamSourceNode&lt;KO, SubscriptionWrapper&lt;K&gt;&gt; subscriptionSource = new StreamSourceNode&lt;&gt;(</span>
+<span class="nc" id="L1056">            renamed.suffixWithOrElseGet(&quot;-subscription-registration-source&quot;, builder, SOURCE_NAME),</span>
+<span class="nc" id="L1057">            Collections.singleton(subscriptionTopicName),</span>
+<span class="nc" id="L1058">            new ConsumedInternal&lt;&gt;(Consumed.with(foreignKeySerde, subscriptionWrapperSerde))</span>
+        );
+<span class="nc" id="L1060">        builder.addGraphNode(subscriptionSink, subscriptionSource);</span>
+
+        // The subscription source is the source node on the *receiving* end *after* the repartition.
+        // This topic needs to be copartitioned with the Foreign Key table.
+<span class="nc" id="L1064">        final Set&lt;String&gt; copartitionedRepartitionSources =</span>
+            new HashSet&lt;&gt;(((KTableImpl&lt;?, ?, ?&gt;) foreignKeyTable).subTopologySourceNodes);
+<span class="nc" id="L1066">        copartitionedRepartitionSources.add(subscriptionSource.nodeName());</span>
+<span class="nc" id="L1067">        builder.internalTopologyBuilder.copartitionSources(copartitionedRepartitionSources);</span>
+
+
+<span class="nc" id="L1070">        final StoreBuilder&lt;TimestampedKeyValueStore&lt;Bytes, SubscriptionWrapper&lt;K&gt;&gt;&gt; subscriptionStore =</span>
+<span class="nc" id="L1071">            Stores.timestampedKeyValueStoreBuilder(</span>
+<span class="nc" id="L1072">                Stores.persistentTimestampedKeyValueStore(</span>
+<span class="nc" id="L1073">                    renamed.suffixWithOrElseGet(&quot;-subscription-store&quot;, builder, FK_JOIN_STATE_STORE_NAME)</span>
+                ),
+                new Serdes.BytesSerde(),
+                subscriptionWrapperSerde
+            );
+<span class="nc" id="L1078">        builder.addStateStore(subscriptionStore);</span>
+
+<span class="nc" id="L1080">        final StatefulProcessorNode&lt;KO, SubscriptionWrapper&lt;K&gt;&gt; subscriptionReceiveNode =</span>
+            new StatefulProcessorNode&lt;&gt;(
+                new ProcessorParameters&lt;&gt;(
+                    new SubscriptionStoreReceiveProcessorSupplier&lt;&gt;(subscriptionStore, combinedKeySchema),
+<span class="nc" id="L1084">                    renamed.suffixWithOrElseGet(&quot;-subscription-receive&quot;, builder, SUBSCRIPTION_PROCESSOR)</span>
+                ),
+<span class="nc" id="L1086">                Collections.singleton(subscriptionStore),</span>
+<span class="nc" id="L1087">                Collections.emptySet()</span>
+            );
+<span class="nc" id="L1089">        builder.addGraphNode(subscriptionSource, subscriptionReceiveNode);</span>
+
+<span class="nc" id="L1091">        final StatefulProcessorNode&lt;CombinedKey&lt;KO, K&gt;, Change&lt;ValueAndTimestamp&lt;SubscriptionWrapper&lt;K&gt;&gt;&gt;&gt; subscriptionJoinForeignNode =</span>
+            new StatefulProcessorNode&lt;&gt;(
+                new ProcessorParameters&lt;&gt;(
+                    new SubscriptionJoinForeignProcessorSupplier&lt;&gt;(
+<span class="nc" id="L1095">                        ((KTableImpl&lt;KO, VO, VO&gt;) foreignKeyTable).valueGetterSupplier()</span>
+                    ),
+<span class="nc" id="L1097">                    renamed.suffixWithOrElseGet(&quot;-subscription-join-foreign&quot;, builder, SUBSCRIPTION_PROCESSOR)</span>
+                ),
+<span class="nc" id="L1099">                Collections.emptySet(),</span>
+<span class="nc" id="L1100">                Collections.singleton(((KTableImpl&lt;KO, VO, VO&gt;) foreignKeyTable).valueGetterSupplier())</span>
+            );
+<span class="nc" id="L1102">        builder.addGraphNode(subscriptionReceiveNode, subscriptionJoinForeignNode);</span>
+
+<span class="nc" id="L1104">        final StatefulProcessorNode&lt;KO, Change&lt;Object&gt;&gt; foreignJoinSubscriptionNode = new StatefulProcessorNode&lt;&gt;(</span>
+            new ProcessorParameters&lt;&gt;(
+                new ForeignJoinSubscriptionProcessorSupplier&lt;&gt;(subscriptionStore, combinedKeySchema),
+<span class="nc" id="L1107">                renamed.suffixWithOrElseGet(&quot;-foreign-join-subscription&quot;, builder, SUBSCRIPTION_PROCESSOR)</span>
+            ),
+<span class="nc" id="L1109">            Collections.singleton(subscriptionStore),</span>
+<span class="nc" id="L1110">            Collections.emptySet()</span>
+        );
+<span class="nc" id="L1112">        builder.addGraphNode(((KTableImpl&lt;KO, VO, ?&gt;) foreignKeyTable).graphNode, foreignJoinSubscriptionNode);</span>
+
+
+<span class="nc" id="L1115">        final String finalRepartitionTopicName = renamed.suffixWithOrElseGet(&quot;-subscription-response&quot;, builder, SUBSCRIPTION_RESPONSE) + TOPIC_SUFFIX;</span>
+<span class="nc" id="L1116">        builder.internalTopologyBuilder.addInternalTopic(finalRepartitionTopicName, InternalTopicProperties.empty());</span>
+
+<span class="nc" id="L1118">        final StreamSinkNode&lt;K, SubscriptionResponseWrapper&lt;VO&gt;&gt; foreignResponseSink =</span>
+            new StreamSinkNode&lt;&gt;(
+<span class="nc" id="L1120">                renamed.suffixWithOrElseGet(&quot;-subscription-response-sink&quot;, builder, SINK_NAME),</span>
+                new StaticTopicNameExtractor&lt;&gt;(finalRepartitionTopicName),
+<span class="nc" id="L1122">                new ProducedInternal&lt;&gt;(Produced.with(keySerde, responseWrapperSerde))</span>
+            );
+<span class="nc" id="L1124">        builder.addGraphNode(subscriptionJoinForeignNode, foreignResponseSink);</span>
+<span class="nc" id="L1125">        builder.addGraphNode(foreignJoinSubscriptionNode, foreignResponseSink);</span>
+
+<span class="nc" id="L1127">        final StreamSourceNode&lt;K, SubscriptionResponseWrapper&lt;VO&gt;&gt; foreignResponseSource = new StreamSourceNode&lt;&gt;(</span>
+<span class="nc" id="L1128">            renamed.suffixWithOrElseGet(&quot;-subscription-response-source&quot;, builder, SOURCE_NAME),</span>
+<span class="nc" id="L1129">            Collections.singleton(finalRepartitionTopicName),</span>
+<span class="nc" id="L1130">            new ConsumedInternal&lt;&gt;(Consumed.with(keySerde, responseWrapperSerde))</span>
+        );
+<span class="nc" id="L1132">        builder.addGraphNode(foreignResponseSink, foreignResponseSource);</span>
+
+        // the response topic has to be copartitioned with the left (primary) side of the join
+<span class="nc" id="L1135">        final Set&lt;String&gt; resultSourceNodes = new HashSet&lt;&gt;(this.subTopologySourceNodes);</span>
+<span class="nc" id="L1136">        resultSourceNodes.add(foreignResponseSource.nodeName());</span>
+<span class="nc" id="L1137">        builder.internalTopologyBuilder.copartitionSources(resultSourceNodes);</span>
+
+<span class="nc" id="L1139">        final KTableValueGetterSupplier&lt;K, V&gt; primaryKeyValueGetter = valueGetterSupplier();</span>
+<span class="nc" id="L1140">        final SubscriptionResolverJoinProcessorSupplier&lt;K, V, VO, VR&gt; resolverProcessorSupplier = new SubscriptionResolverJoinProcessorSupplier&lt;&gt;(</span>
+            primaryKeyValueGetter,
+<span class="nc bnc" id="L1142" title="All 2 branches missed.">            valueSerde == null ? null : valueSerde.serializer(),</span>
+            valueHashSerdePseudoTopic,
+            joiner,
+            leftJoin
+        );
+<span class="nc" id="L1147">        final StatefulProcessorNode&lt;K, SubscriptionResponseWrapper&lt;VO&gt;&gt; resolverNode = new StatefulProcessorNode&lt;&gt;(</span>
+            new ProcessorParameters&lt;&gt;(
+                resolverProcessorSupplier,
+<span class="nc" id="L1150">                renamed.suffixWithOrElseGet(&quot;-subscription-response-resolver&quot;, builder, SUBSCRIPTION_RESPONSE_RESOLVER_PROCESSOR)</span>
+            ),
+<span class="nc" id="L1152">            Collections.emptySet(),</span>
+<span class="nc" id="L1153">            Collections.singleton(primaryKeyValueGetter)</span>
+        );
+<span class="nc" id="L1155">        builder.addGraphNode(foreignResponseSource, resolverNode);</span>
+
+<span class="nc" id="L1157">        final String resultProcessorName = renamed.suffixWithOrElseGet(&quot;-result&quot;, builder, FK_JOIN_OUTPUT_NAME);</span>
+
+<span class="nc" id="L1159">        final MaterializedInternal&lt;K, VR, KeyValueStore&lt;Bytes, byte[]&gt;&gt; materializedInternal =</span>
+            new MaterializedInternal&lt;&gt;(
+                materialized,
+                builder,
+                FK_JOIN_OUTPUT_NAME
+            );
+
+        // If we have a key serde, it's still valid, but we don't know the value serde, since it's the result
+        // of the joiner (VR).
+<span class="nc bnc" id="L1168" title="All 2 branches missed.">        if (materializedInternal.keySerde() == null) {</span>
+<span class="nc" id="L1169">            materializedInternal.withKeySerde(keySerde);</span>
+        }
+
+<span class="nc" id="L1172">        final KTableSource&lt;K, VR&gt; resultProcessorSupplier = new KTableSource&lt;&gt;(</span>
+<span class="nc" id="L1173">            materializedInternal.storeName(),</span>
+<span class="nc" id="L1174">            materializedInternal.queryableStoreName()</span>
+        );
+
+<span class="nc" id="L1177">        final StoreBuilder&lt;TimestampedKeyValueStore&lt;K, VR&gt;&gt; resultStore =</span>
+<span class="nc" id="L1178">            new TimestampedKeyValueStoreMaterializer&lt;&gt;(materializedInternal).materialize();</span>
+
+<span class="nc" id="L1180">        final TableProcessorNode&lt;K, VR&gt; resultNode = new TableProcessorNode&lt;&gt;(</span>
+            resultProcessorName,
+            new ProcessorParameters&lt;&gt;(
+                resultProcessorSupplier,
+                resultProcessorName
+            ),
+            resultStore
+        );
+<span class="nc" id="L1188">        builder.addGraphNode(resolverNode, resultNode);</span>
+
+<span class="nc" id="L1190">        return new KTableImpl&lt;K, V, VR&gt;(</span>
+            resultProcessorName,
+            keySerde,
+<span class="nc" id="L1193">            materializedInternal.valueSerde(),</span>
+            resultSourceNodes,
+<span class="nc" id="L1195">            materializedInternal.storeName(),</span>
+            resultProcessorSupplier,
+            resultNode,
+            builder
+        );
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

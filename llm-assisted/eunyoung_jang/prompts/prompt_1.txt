@@ -1,0 +1,61 @@
+================================ Prompt #1
+You are an experienced Java developer working on Apache Kafka.
+
+I am integrating Apache Kafka PR #15508 into a target repository (LinkedIn/Kafka3.0-li). The following description shows purpose, changed file, and its actual changed code:
+
+Author: A. Sophie Blee-Goldman <ableegoldman@gmail.com>
+Date:   Thu Mar 14 23:08:39 2024 -0700
+
+    MINOR: Update javadocs and exception string in "deprecated" ProcessorRecordContext#hashcode (#15508)
+    
+    This PR updates the javadocs for the "deprecated" hashCode() method of ProcessorRecordContext, as well as the UnsupportedOperationException thrown in its implementation, to actually explain why the class is mutable and therefore unsafe for use in hash collections. They now point out the mutable field in the class (namely the Headers)
+    
+    Reviewers: Matthias Sax <mjsax@apache.org>, Bruno Cadonna <cadonna@apache.org>
+
+diff --git a/streams/src/main/java/org/apache/kafka/streams/processor/internals/ProcessorRecordContext.java b/streams/src/main/java/org/apache/kafka/streams/processor/internals/ProcessorRecordContext.java
+index 07e9ab3127..1b9406fb3c 100644
+--- a/streams/src/main/java/org/apache/kafka/streams/processor/internals/ProcessorRecordContext.java
++++ b/streams/src/main/java/org/apache/kafka/streams/processor/internals/ProcessorRecordContext.java
+@@ -193,12 +193,14 @@ public class ProcessorRecordContext implements RecordContext, RecordMetadata {
+     }
+ 
+     /**
+-     * Equality is implemented in support of tests, *not* for use in Hash collections, since this class is mutable.
++     * Equality is implemented in support of tests, *not* for use in Hash collections, since this class is mutable
++     * due to the {@link Headers} field it contains.
+      */
+     @Deprecated
+     @Override
+     public int hashCode() {
+-        throw new UnsupportedOperationException("ProcessorRecordContext is unsafe for use in Hash collections");
++        throw new UnsupportedOperationException("ProcessorRecordContext is unsafe for use in Hash collections "
++                                                    + "due to the mutable Headers field");
+     }
+
+after successful cherry-picking, I ran the test using Gradle. JaCoCo reports shows hashCode() instruction coverage is 0%. I want to add new test into the targeted test class: ProcessorRecordContextTest.java. What test should I write to test hashCode() instruction? 
+
+
+
+================================ Ollama #1
+To test the hashCode() method in the ProcessorRecordContext class, you need to ensure that it throws the UnsupportedOperationException as specified in the updated javadoc. Here's a test case you can add to ProcessorRecordContextTest.java:
+
+import org.apache.kafka.streams.processor.internals.ProcessorRecordContext;
+import org.junit.jupiter.api.Test;
+
+import static org.junit.jupiter.api.Assertions.assertThrows;
+
+public class ProcessorRecordContextTest {
+
+    @Test
+    public void testHashCodeThrowsUnsupportedOperationException() {
+        ProcessorRecordContext context = new ProcessorRecordContext();
+
+        // Assert that calling hashCode() throws UnsupportedOperationException
+        assertThrows(UnsupportedOperationException.class, () -> {
+            context.hashCode();
+        });
+    }
+}
+This test case creates an instance of ProcessorRecordContext and then calls the hashCode() method. It uses assertThrows to verify that the method throws the UnsupportedOperationException as expected.
+
+Make sure to run your tests again using Gradle to ensure that the new test case passes and that the coverage for the hashCode() method is now reported as 100%.

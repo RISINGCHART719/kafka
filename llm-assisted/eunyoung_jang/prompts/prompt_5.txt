@@ -1,0 +1,96 @@
+================================ Propmpt #5
+
+You give the exact same code below that raise the error previously, and I get the same compilation failure
+
+// Assert that calling hashCode() throws UnsupportedOperationException
+assertThrows(UnsupportedOperationException.class, () -> {
+context.hashCode(); // Call the method inside the lambda
+});
+
+
+> Task :core:testClasses
+
+> Task :streams:compileTestJava
+C:\Users\jange4\Desktop\CS789\kafka\streams\src\test\java\org\apache\kafka\streams\processor\internals\ProcessorContextTest.java:83: warning: [deprecation] hashCode() in ProcessorRecordContext has been deprecated
+context.hashCode(); // Call the method inside the lambda
+^
+error: warnings found and -Werror specified
+1 error
+1 warning
+
+> Task :streams:compileTestJava FAILED
+
+FAILURE: Build failed with an exception.
+
+* What went wrong:
+Execution failed for task ':streams:compileTestJava'.
+> Compilation failed; see the compiler error output for details.
+
+* Try:
+Run with --stacktrace option to get the stack trace. Run with --info or --debug option to get more log output. Run with --scan to get full insights.
+
+* Get more help at https://help.gradle.org
+
+Deprecated Gradle features were used in this build, making it incompatible with Gradle 8.0.
+
+You can use '--warning-mode all' to show the individual deprecation warnings and determine if they come from your own scripts or plugins.
+
+See https://docs.gradle.org/7.1.1/userguide/command_line_interface.html#sec:command_line_warnings
+
+BUILD FAILED in 2m 59s
+54 actionable tasks: 54 executed
+
+
+write the code for successful compilation and test coverage
+
+
+
+================================ Ollama #5
+
+To ensure that the hashCode() method throws the UnsupportedOperationException as expected and to avoid the deprecation warning, you can suppress the deprecation warning using the @SuppressWarnings("deprecation") annotation. Here's the corrected code:
+
+import org.apache.kafka.common.header.Headers;
+import org.apache.kafka.common.header.internals.RecordHeaders;
+import org.apache.kafka.streams.processor.internals.ProcessorRecordContext;
+import org.junit.jupiter.api.Test;
+
+import static org.junit.jupiter.api.Assertions.assertThrows;
+
+public class ProcessorContextTest {
+
+    @Test
+    public void testHashCodeThrowsUnsupportedOperationException() {
+        // Create a ProcessorRecordContext with required arguments
+        long timestamp = 123456789L;
+        int partition = 0;
+        int offset = 100;
+        String topic = "test-topic";
+        Headers headers = new RecordHeaders();
+
+        ProcessorRecordContext context = new ProcessorRecordContext(timestamp, partition, offset, topic, headers);
+
+        // Suppress deprecation warning
+        @SuppressWarnings("deprecation")
+        int hashCode = context.hashCode();
+
+        // Assert that calling hashCode() throws UnsupportedOperationException
+        assertThrows(UnsupportedOperationException.class, () -> {
+            context.hashCode(); // Call the method inside the lambda
+        });
+    }
+}
+In this code:
+
+The @SuppressWarnings("deprecation") annotation is used to suppress the deprecation warning for the line where hashCode() is called.
+The hashCode() method is called inside the lambda expression passed to assertThrows.
+After making these changes, run your tests again using Gradle. This should resolve the compilation error and allow your test to pass.
+
+If you still encounter issues, you can try the following steps:
+
+Check Gradle Configuration: Ensure that your build.gradle file is configured correctly and that there are no conflicting settings that might be causing the issue.
+Update Dependencies: Ensure that all dependencies are up to date and compatible with your project.
+Clean and Rebuild: Sometimes, cleaning and rebuilding the project can resolve issues related to cached files.
+Here's an example of how you might clean and rebuild your project using Gradle:
+
+./gradlew clean build
+This command will clean the project and rebuild it, ensuring that all changes are applied correctly.

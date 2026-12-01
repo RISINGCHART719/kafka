@@ -1,0 +1,431 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>ClientState.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">streams</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.streams.processor.internals.assignment</a> &gt; <span class="el_source">ClientState.java</span></div><h1>ClientState.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.streams.processor.internals.assignment;
+
+import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.streams.processor.TaskId;
+import org.apache.kafka.streams.processor.internals.Task;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.util.Collection;
+import java.util.Comparator;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
+import java.util.TreeMap;
+import java.util.TreeSet;
+import java.util.UUID;
+
+import static java.util.Collections.emptyMap;
+import static java.util.Collections.unmodifiableMap;
+import static java.util.Collections.unmodifiableSet;
+import static java.util.Comparator.comparing;
+import static org.apache.kafka.common.utils.Utils.union;
+import static org.apache.kafka.streams.processor.internals.assignment.SubscriptionInfo.UNKNOWN_OFFSET_SUM;
+
+public class ClientState {
+<span class="nc" id="L43">    private static final Logger LOG = LoggerFactory.getLogger(ClientState.class);</span>
+<span class="nc" id="L44">    public static final Comparator&lt;TopicPartition&gt; TOPIC_PARTITION_COMPARATOR = comparing(TopicPartition::topic).thenComparing(TopicPartition::partition);</span>
+
+    private final Map&lt;TaskId, Long&gt; taskOffsetSums; // contains only stateful tasks we previously owned
+    private final Map&lt;TaskId, Long&gt; taskLagTotals;  // contains lag for all stateful tasks in the app topology
+<span class="nc" id="L48">    private final Map&lt;TopicPartition, String&gt; ownedPartitions = new TreeMap&lt;&gt;(TOPIC_PARTITION_COMPARATOR);</span>
+<span class="nc" id="L49">    private final Map&lt;String, Set&lt;TaskId&gt;&gt; consumerToPreviousStatefulTaskIds = new TreeMap&lt;&gt;();</span>
+
+<span class="nc" id="L51">    private final ClientStateTask assignedActiveTasks = new ClientStateTask(new TreeSet&lt;&gt;(), new TreeMap&lt;&gt;());</span>
+<span class="nc" id="L52">    private final ClientStateTask assignedStandbyTasks = new ClientStateTask(new TreeSet&lt;&gt;(), new TreeMap&lt;&gt;());</span>
+<span class="nc" id="L53">    private final ClientStateTask previousActiveTasks = new ClientStateTask(null, new TreeMap&lt;&gt;());</span>
+<span class="nc" id="L54">    private final ClientStateTask previousStandbyTasks = new ClientStateTask(null, null);</span>
+<span class="nc" id="L55">    private final ClientStateTask revokingActiveTasks = new ClientStateTask(null, new TreeMap&lt;&gt;());</span>
+
+    private int capacity;
+
+    public ClientState() {
+<span class="nc" id="L60">        this(0);</span>
+<span class="nc" id="L61">    }</span>
+
+<span class="nc" id="L63">    ClientState(final int capacity) {</span>
+<span class="nc" id="L64">        previousStandbyTasks.taskIds(new TreeSet&lt;&gt;());</span>
+<span class="nc" id="L65">        previousActiveTasks.taskIds(new TreeSet&lt;&gt;());</span>
+
+<span class="nc" id="L67">        taskOffsetSums = new TreeMap&lt;&gt;();</span>
+<span class="nc" id="L68">        taskLagTotals = new TreeMap&lt;&gt;();</span>
+<span class="nc" id="L69">        this.capacity = capacity;</span>
+<span class="nc" id="L70">    }</span>
+
+    // For testing only
+    public ClientState(final Set&lt;TaskId&gt; previousActiveTasks,
+                       final Set&lt;TaskId&gt; previousStandbyTasks,
+                       final Map&lt;TaskId, Long&gt; taskLagTotals,
+<span class="nc" id="L76">                       final int capacity) {</span>
+<span class="nc" id="L77">        this.previousStandbyTasks.taskIds(unmodifiableSet(new TreeSet&lt;&gt;(previousStandbyTasks)));</span>
+<span class="nc" id="L78">        this.previousActiveTasks.taskIds(unmodifiableSet(new TreeSet&lt;&gt;(previousActiveTasks)));</span>
+<span class="nc" id="L79">        taskOffsetSums = emptyMap();</span>
+<span class="nc" id="L80">        this.taskLagTotals = unmodifiableMap(taskLagTotals);</span>
+<span class="nc" id="L81">        this.capacity = capacity;</span>
+<span class="nc" id="L82">    }</span>
+
+    int capacity() {
+<span class="nc" id="L85">        return capacity;</span>
+    }
+
+    public void incrementCapacity() {
+<span class="nc" id="L89">        capacity++;</span>
+<span class="nc" id="L90">    }</span>
+
+    boolean reachedCapacity() {
+<span class="nc bnc" id="L93" title="All 2 branches missed.">        return assignedTaskCount() &gt;= capacity;</span>
+    }
+
+    public Set&lt;TaskId&gt; activeTasks() {
+<span class="nc" id="L97">        return unmodifiableSet(assignedActiveTasks.taskIds());</span>
+    }
+
+    public int activeTaskCount() {
+<span class="nc" id="L101">        return assignedActiveTasks.taskIds().size();</span>
+    }
+
+    double activeTaskLoad() {
+<span class="nc" id="L105">        return ((double) activeTaskCount()) / capacity;</span>
+    }
+
+    public void assignActiveTasks(final Collection&lt;TaskId&gt; tasks) {
+<span class="nc" id="L109">        assignedActiveTasks.taskIds().addAll(tasks);</span>
+<span class="nc" id="L110">    }</span>
+
+    public void assignActiveToConsumer(final TaskId task, final String consumer) {
+<span class="nc bnc" id="L113" title="All 2 branches missed.">        if (!assignedActiveTasks.taskIds().contains(task)) {</span>
+<span class="nc" id="L114">            throw new IllegalStateException(&quot;added not assign active task &quot; + task + &quot; to this client state.&quot;);</span>
+        }
+<span class="nc" id="L116">        assignedActiveTasks.consumerToTaskIds()</span>
+<span class="nc" id="L117">                           .computeIfAbsent(consumer, k -&gt; new HashSet&lt;&gt;()).add(task);</span>
+<span class="nc" id="L118">    }</span>
+
+    public void assignStandbyToConsumer(final TaskId task, final String consumer) {
+<span class="nc" id="L121">        assignedStandbyTasks.consumerToTaskIds().computeIfAbsent(consumer, k -&gt; new HashSet&lt;&gt;()).add(task);</span>
+<span class="nc" id="L122">    }</span>
+
+    public void revokeActiveFromConsumer(final TaskId task, final String consumer) {
+<span class="nc" id="L125">        revokingActiveTasks.consumerToTaskIds().computeIfAbsent(consumer, k -&gt; new HashSet&lt;&gt;()).add(task);</span>
+<span class="nc" id="L126">    }</span>
+
+    public Map&lt;String, Set&lt;TaskId&gt;&gt; prevOwnedActiveTasksByConsumer() {
+<span class="nc" id="L129">        return previousActiveTasks.consumerToTaskIds();</span>
+    }
+
+    public Map&lt;String, Set&lt;TaskId&gt;&gt; prevOwnedStandbyByConsumer() {
+        // standbys are just those stateful tasks minus active tasks
+<span class="nc" id="L134">        final Map&lt;String, Set&lt;TaskId&gt;&gt; consumerToPreviousStandbyTaskIds = new TreeMap&lt;&gt;();</span>
+<span class="nc" id="L135">        final Map&lt;String, Set&lt;TaskId&gt;&gt; consumerToPreviousActiveTaskIds = previousActiveTasks.consumerToTaskIds();</span>
+
+<span class="nc bnc" id="L137" title="All 2 branches missed.">        for (final Map.Entry&lt;String, Set&lt;TaskId&gt;&gt; entry: consumerToPreviousStatefulTaskIds.entrySet()) {</span>
+<span class="nc" id="L138">            final Set&lt;TaskId&gt; standbyTaskIds = new HashSet&lt;&gt;(entry.getValue());</span>
+<span class="nc bnc" id="L139" title="All 2 branches missed.">            if (consumerToPreviousActiveTaskIds.containsKey(entry.getKey()))</span>
+<span class="nc" id="L140">                standbyTaskIds.removeAll(consumerToPreviousActiveTaskIds.get(entry.getKey()));</span>
+<span class="nc" id="L141">            consumerToPreviousStandbyTaskIds.put(entry.getKey(), standbyTaskIds);</span>
+<span class="nc" id="L142">        }</span>
+
+<span class="nc" id="L144">        return consumerToPreviousStandbyTaskIds;</span>
+    }
+
+    // including both active and standby tasks
+    public Set&lt;TaskId&gt; prevOwnedStatefulTasksByConsumer(final String memberId) {
+<span class="nc" id="L149">        return consumerToPreviousStatefulTaskIds.get(memberId);</span>
+    }
+
+    public Map&lt;String, Set&lt;TaskId&gt;&gt; assignedActiveTasksByConsumer() {
+<span class="nc" id="L153">        return assignedActiveTasks.consumerToTaskIds();</span>
+    }
+
+    public Map&lt;String, Set&lt;TaskId&gt;&gt; revokingActiveTasksByConsumer() {
+<span class="nc" id="L157">        return revokingActiveTasks.consumerToTaskIds();</span>
+    }
+
+    public Map&lt;String, Set&lt;TaskId&gt;&gt; assignedStandbyTasksByConsumer() {
+<span class="nc" id="L161">        return assignedStandbyTasks.consumerToTaskIds();</span>
+    }
+
+    public void assignActive(final TaskId task) {
+<span class="nc" id="L165">        assertNotAssigned(task);</span>
+<span class="nc" id="L166">        assignedActiveTasks.taskIds().add(task);</span>
+<span class="nc" id="L167">    }</span>
+
+    public void unassignActive(final TaskId task) {
+<span class="nc" id="L170">        final Set&lt;TaskId&gt; taskIds = assignedActiveTasks.taskIds();</span>
+<span class="nc bnc" id="L171" title="All 2 branches missed.">        if (!taskIds.contains(task)) {</span>
+<span class="nc" id="L172">            throw new IllegalArgumentException(&quot;Tried to unassign active task &quot; + task + &quot;, but it is not currently assigned: &quot; + this);</span>
+        }
+<span class="nc" id="L174">        taskIds.remove(task);</span>
+<span class="nc" id="L175">    }</span>
+
+    public Set&lt;TaskId&gt; standbyTasks() {
+<span class="nc" id="L178">        return unmodifiableSet(assignedStandbyTasks.taskIds());</span>
+    }
+
+    boolean hasStandbyTask(final TaskId taskId) {
+<span class="nc" id="L182">        return assignedStandbyTasks.taskIds().contains(taskId);</span>
+    }
+
+    int standbyTaskCount() {
+<span class="nc" id="L186">        return assignedStandbyTasks.taskIds().size();</span>
+    }
+
+    public void assignStandby(final TaskId task) {
+<span class="nc" id="L190">        assertNotAssigned(task);</span>
+<span class="nc" id="L191">        assignedStandbyTasks.taskIds().add(task);</span>
+<span class="nc" id="L192">    }</span>
+
+    void unassignStandby(final TaskId task) {
+<span class="nc" id="L195">        final Set&lt;TaskId&gt; taskIds = assignedStandbyTasks.taskIds();</span>
+<span class="nc bnc" id="L196" title="All 2 branches missed.">        if (!taskIds.contains(task)) {</span>
+<span class="nc" id="L197">            throw new IllegalArgumentException(&quot;Tried to unassign standby task &quot; + task + &quot;, but it is not currently assigned: &quot; + this);</span>
+        }
+<span class="nc" id="L199">        taskIds.remove(task);</span>
+<span class="nc" id="L200">    }</span>
+
+    Set&lt;TaskId&gt; assignedTasks() {
+<span class="nc" id="L203">        final Set&lt;TaskId&gt; assignedActiveTaskIds = assignedActiveTasks.taskIds();</span>
+<span class="nc" id="L204">        final Set&lt;TaskId&gt; assignedStandbyTaskIds = assignedStandbyTasks.taskIds();</span>
+        // Since we're copying it, it's not strictly necessary to make it unmodifiable also.
+        // I'm just trying to prevent subtle bugs if we write code that thinks it can update
+        // the assignment by updating the returned set.
+<span class="nc" id="L208">        return unmodifiableSet(</span>
+<span class="nc" id="L209">            union(</span>
+<span class="nc" id="L210">                () -&gt; new HashSet&lt;&gt;(assignedActiveTaskIds.size() + assignedStandbyTaskIds.size()),</span>
+                assignedActiveTaskIds,
+                assignedStandbyTaskIds
+            )
+        );
+    }
+
+    public int assignedTaskCount() {
+<span class="nc" id="L218">        return activeTaskCount() + standbyTaskCount();</span>
+    }
+
+    double assignedTaskLoad() {
+<span class="nc" id="L222">        return ((double) assignedTaskCount()) / capacity;</span>
+    }
+
+    boolean hasAssignedTask(final TaskId taskId) {
+<span class="nc bnc" id="L226" title="All 4 branches missed.">        return assignedActiveTasks.taskIds().contains(taskId) || assignedStandbyTasks.taskIds().contains(taskId);</span>
+    }
+
+    Set&lt;TaskId&gt; prevActiveTasks() {
+<span class="nc" id="L230">        return unmodifiableSet(previousActiveTasks.taskIds());</span>
+    }
+
+    private void addPreviousActiveTask(final TaskId task) {
+<span class="nc" id="L234">        previousActiveTasks.taskIds().add(task);</span>
+<span class="nc" id="L235">    }</span>
+
+    void addPreviousActiveTasks(final Set&lt;TaskId&gt; prevTasks) {
+<span class="nc" id="L238">        previousActiveTasks.taskIds().addAll(prevTasks);</span>
+<span class="nc" id="L239">    }</span>
+
+    Set&lt;TaskId&gt; prevStandbyTasks() {
+<span class="nc" id="L242">        return unmodifiableSet(previousStandbyTasks.taskIds());</span>
+    }
+
+    private void addPreviousStandbyTask(final TaskId task) {
+<span class="nc" id="L246">        previousStandbyTasks.taskIds().add(task);</span>
+<span class="nc" id="L247">    }</span>
+
+    void addPreviousStandbyTasks(final Set&lt;TaskId&gt; standbyTasks) {
+<span class="nc" id="L250">        previousStandbyTasks.taskIds().addAll(standbyTasks);</span>
+<span class="nc" id="L251">    }</span>
+
+    Set&lt;TaskId&gt; previousAssignedTasks() {
+<span class="nc" id="L254">        final Set&lt;TaskId&gt; previousActiveTaskIds = previousActiveTasks.taskIds();</span>
+<span class="nc" id="L255">        final Set&lt;TaskId&gt; previousStandbyTaskIds = previousStandbyTasks.taskIds();</span>
+<span class="nc" id="L256">        return union(() -&gt; new HashSet&lt;&gt;(previousActiveTaskIds.size() + previousStandbyTaskIds.size()),</span>
+                     previousActiveTaskIds,
+                     previousStandbyTaskIds);
+    }
+
+    // May return null
+    public String previousOwnerForPartition(final TopicPartition partition) {
+<span class="nc" id="L263">        return ownedPartitions.get(partition);</span>
+    }
+
+    public void addOwnedPartitions(final Collection&lt;TopicPartition&gt; ownedPartitions, final String consumer) {
+<span class="nc bnc" id="L267" title="All 2 branches missed.">        for (final TopicPartition tp : ownedPartitions) {</span>
+<span class="nc" id="L268">            this.ownedPartitions.put(tp, consumer);</span>
+<span class="nc" id="L269">        }</span>
+<span class="nc" id="L270">    }</span>
+
+    public void addPreviousTasksAndOffsetSums(final String consumerId, final Map&lt;TaskId, Long&gt; taskOffsetSums) {
+<span class="nc" id="L273">        this.taskOffsetSums.putAll(taskOffsetSums);</span>
+<span class="nc" id="L274">        consumerToPreviousStatefulTaskIds.put(consumerId, taskOffsetSums.keySet());</span>
+<span class="nc" id="L275">    }</span>
+
+    public void initializePrevTasks(final Map&lt;TopicPartition, TaskId&gt; taskForPartitionMap) {
+<span class="nc bnc" id="L278" title="All 4 branches missed.">        if (!previousActiveTasks.taskIds().isEmpty() || !previousStandbyTasks.taskIds().isEmpty()) {</span>
+<span class="nc" id="L279">            throw new IllegalStateException(&quot;Already added previous tasks to this client state.&quot;);</span>
+        }
+<span class="nc" id="L281">        initializePrevActiveTasksFromOwnedPartitions(taskForPartitionMap);</span>
+<span class="nc" id="L282">        initializeRemainingPrevTasksFromTaskOffsetSums();</span>
+<span class="nc" id="L283">    }</span>
+
+    /**
+     * Compute the lag for each stateful task, including tasks this client did not previously have.
+     */
+    public void computeTaskLags(final UUID uuid, final Map&lt;TaskId, Long&gt; allTaskEndOffsetSums) {
+<span class="nc bnc" id="L289" title="All 2 branches missed.">        if (!taskLagTotals.isEmpty()) {</span>
+<span class="nc" id="L290">            throw new IllegalStateException(&quot;Already computed task lags for this client.&quot;);</span>
+        }
+
+<span class="nc bnc" id="L293" title="All 2 branches missed.">        for (final Map.Entry&lt;TaskId, Long&gt; taskEntry : allTaskEndOffsetSums.entrySet()) {</span>
+<span class="nc" id="L294">            final TaskId task = taskEntry.getKey();</span>
+<span class="nc" id="L295">            final Long endOffsetSum = taskEntry.getValue();</span>
+<span class="nc" id="L296">            final Long offsetSum = taskOffsetSums.getOrDefault(task, 0L);</span>
+
+<span class="nc bnc" id="L298" title="All 2 branches missed.">            if (offsetSum == Task.LATEST_OFFSET) {</span>
+<span class="nc" id="L299">                taskLagTotals.put(task, Task.LATEST_OFFSET);</span>
+<span class="nc bnc" id="L300" title="All 2 branches missed.">            } else if (offsetSum == UNKNOWN_OFFSET_SUM) {</span>
+<span class="nc" id="L301">                taskLagTotals.put(task, UNKNOWN_OFFSET_SUM);</span>
+<span class="nc bnc" id="L302" title="All 2 branches missed.">            } else if (endOffsetSum &lt; offsetSum) {</span>
+<span class="nc" id="L303">                LOG.warn(&quot;Task &quot; + task + &quot; had endOffsetSum=&quot; + endOffsetSum + &quot; smaller than offsetSum=&quot; +</span>
+                             offsetSum + &quot; on member &quot; + uuid + &quot;. This probably means the task is corrupted,&quot; +
+                             &quot; which in turn indicates that it will need to restore from scratch if it gets assigned.&quot; +
+                             &quot; The assignor will de-prioritize returning this task to this member in the hopes that&quot; +
+                             &quot; some other member may be able to re-use its state.&quot;);
+<span class="nc" id="L308">                taskLagTotals.put(task, endOffsetSum);</span>
+            } else {
+<span class="nc" id="L310">                taskLagTotals.put(task, endOffsetSum - offsetSum);</span>
+            }
+<span class="nc" id="L312">        }</span>
+<span class="nc" id="L313">    }</span>
+
+    /**
+     * Returns the total lag across all logged stores in the task. Equal to the end offset sum if this client
+     * did not have any state for this task on disk.
+     *
+     * @return end offset sum - offset sum
+     *          Task.LATEST_OFFSET if this was previously an active running task on this client
+     */
+    public long lagFor(final TaskId task) {
+<span class="nc" id="L323">        final Long totalLag = taskLagTotals.get(task);</span>
+<span class="nc bnc" id="L324" title="All 2 branches missed.">        if (totalLag == null) {</span>
+<span class="nc" id="L325">            throw new IllegalStateException(&quot;Tried to lookup lag for unknown task &quot; + task);</span>
+        }
+<span class="nc" id="L327">        return totalLag;</span>
+    }
+
+    public Set&lt;TaskId&gt; statefulActiveTasks() {
+<span class="nc" id="L331">        return assignedActiveTasks.taskIds().stream().filter(this::isStateful).collect(Collectors.toSet());</span>
+    }
+
+    public Set&lt;TaskId&gt; statelessActiveTasks() {
+<span class="nc bnc" id="L335" title="All 2 branches missed.">        return assignedActiveTasks.taskIds().stream().filter(task -&gt; !isStateful(task)).collect(Collectors.toSet());</span>
+    }
+
+    boolean hasUnfulfilledQuota(final int tasksPerThread) {
+<span class="nc bnc" id="L339" title="All 2 branches missed.">        return assignedActiveTasks.taskIds().size() &lt; capacity * tasksPerThread;</span>
+    }
+
+    boolean hasMoreAvailableCapacityThan(final ClientState other) {
+<span class="nc bnc" id="L343" title="All 2 branches missed.">        if (capacity &lt;= 0) {</span>
+<span class="nc" id="L344">            throw new IllegalStateException(&quot;Capacity of this ClientState must be greater than 0.&quot;);</span>
+        }
+
+<span class="nc bnc" id="L347" title="All 2 branches missed.">        if (other.capacity &lt;= 0) {</span>
+<span class="nc" id="L348">            throw new IllegalStateException(&quot;Capacity of other ClientState must be greater than 0&quot;);</span>
+        }
+
+<span class="nc" id="L351">        final double otherLoad = (double) other.assignedTaskCount() / other.capacity;</span>
+<span class="nc" id="L352">        final double thisLoad = (double) assignedTaskCount() / capacity;</span>
+
+<span class="nc bnc" id="L354" title="All 2 branches missed.">        if (thisLoad &lt; otherLoad) {</span>
+<span class="nc" id="L355">            return true;</span>
+<span class="nc bnc" id="L356" title="All 2 branches missed.">        } else if (thisLoad &gt; otherLoad) {</span>
+<span class="nc" id="L357">            return false;</span>
+        } else {
+<span class="nc bnc" id="L359" title="All 2 branches missed.">            return capacity &gt; other.capacity;</span>
+        }
+    }
+
+    public String consumers() {
+<span class="nc" id="L364">        return consumerToPreviousStatefulTaskIds.keySet().toString();</span>
+    }
+
+    public String currentAssignment() {
+<span class="nc" id="L368">        return &quot;[activeTasks: (&quot; + assignedActiveTasks.taskIds() +</span>
+<span class="nc" id="L369">               &quot;) standbyTasks: (&quot; + assignedStandbyTasks.taskIds() + &quot;)]&quot;;</span>
+    }
+
+    @Override
+    public String toString() {
+<span class="nc" id="L374">        return &quot;[activeTasks: (&quot; + assignedActiveTasks.taskIds() +</span>
+<span class="nc" id="L375">               &quot;) standbyTasks: (&quot; + assignedStandbyTasks.taskIds() +</span>
+<span class="nc" id="L376">               &quot;) prevActiveTasks: (&quot; + previousActiveTasks.taskIds() +</span>
+<span class="nc" id="L377">               &quot;) prevStandbyTasks: (&quot; + previousStandbyTasks.taskIds() +</span>
+<span class="nc" id="L378">               &quot;) changelogOffsetTotalsByTask: (&quot; + taskOffsetSums.entrySet() +</span>
+<span class="nc" id="L379">               &quot;) taskLagTotals: (&quot; + taskLagTotals.entrySet() +</span>
+               &quot;) capacity: &quot; + capacity +
+<span class="nc" id="L381">               &quot; assigned: &quot; + assignedTaskCount() +</span>
+               &quot;]&quot;;
+    }
+
+    private boolean isStateful(final TaskId task) {
+<span class="nc" id="L386">        return taskLagTotals.containsKey(task);</span>
+    }
+
+    private void initializePrevActiveTasksFromOwnedPartitions(final Map&lt;TopicPartition, TaskId&gt; taskForPartitionMap) {
+        // there are three cases where we need to construct some or all of the prevTasks from the ownedPartitions:
+        // 1) COOPERATIVE clients on version 2.4-2.5 do not encode active tasks at all and rely on ownedPartitions
+        // 2) future client during version probing, when we can't decode the future subscription info's prev tasks
+        // 3) stateless tasks are not encoded in the task lags, and must be figured out from the ownedPartitions
+<span class="nc bnc" id="L394" title="All 2 branches missed.">        for (final Map.Entry&lt;TopicPartition, String&gt; partitionEntry : ownedPartitions.entrySet()) {</span>
+<span class="nc" id="L395">            final TopicPartition tp = partitionEntry.getKey();</span>
+<span class="nc" id="L396">            final TaskId task = taskForPartitionMap.get(tp);</span>
+<span class="nc bnc" id="L397" title="All 2 branches missed.">            if (task != null) {</span>
+<span class="nc" id="L398">                addPreviousActiveTask(task);</span>
+<span class="nc" id="L399">                previousActiveTasks.consumerToTaskIds().computeIfAbsent(partitionEntry.getValue(), k -&gt; new HashSet&lt;&gt;()).add(task);</span>
+            } else {
+<span class="nc" id="L401">                LOG.error(&quot;No task found for topic partition {}&quot;, tp);</span>
+            }
+<span class="nc" id="L403">        }</span>
+<span class="nc" id="L404">    }</span>
+
+    private void initializeRemainingPrevTasksFromTaskOffsetSums() {
+<span class="nc" id="L407">        final Set&lt;TaskId&gt; previousActiveTaskIds = previousActiveTasks.taskIds();</span>
+<span class="nc bnc" id="L408" title="All 4 branches missed.">        if (previousActiveTaskIds.isEmpty() &amp;&amp; !ownedPartitions.isEmpty()) {</span>
+<span class="nc" id="L409">            LOG.error(&quot;Tried to process tasks in offset sum map before processing tasks from ownedPartitions = {}&quot;, ownedPartitions);</span>
+<span class="nc" id="L410">            throw new IllegalStateException(&quot;Must initialize prevActiveTasks from ownedPartitions before initializing remaining tasks.&quot;);</span>
+        }
+<span class="nc bnc" id="L412" title="All 2 branches missed.">        for (final Map.Entry&lt;TaskId, Long&gt; taskEntry : taskOffsetSums.entrySet()) {</span>
+<span class="nc" id="L413">            final TaskId task = taskEntry.getKey();</span>
+<span class="nc bnc" id="L414" title="All 2 branches missed.">            if (!previousActiveTaskIds.contains(task)) {</span>
+<span class="nc" id="L415">                final long offsetSum = taskEntry.getValue();</span>
+<span class="nc bnc" id="L416" title="All 2 branches missed.">                if (offsetSum == Task.LATEST_OFFSET) {</span>
+<span class="nc" id="L417">                    addPreviousActiveTask(task);</span>
+                } else {
+<span class="nc" id="L419">                    addPreviousStandbyTask(task);</span>
+                }
+            }
+<span class="nc" id="L422">        }</span>
+<span class="nc" id="L423">    }</span>
+
+    private void assertNotAssigned(final TaskId task) {
+<span class="nc bnc" id="L426" title="All 4 branches missed.">        if (assignedStandbyTasks.taskIds().contains(task) || assignedActiveTasks.taskIds().contains(task)) {</span>
+<span class="nc" id="L427">            throw new IllegalArgumentException(&quot;Tried to assign task &quot; + task + &quot;, but it is already assigned: &quot; + this);</span>
+        }
+<span class="nc" id="L429">    }</span>
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>
