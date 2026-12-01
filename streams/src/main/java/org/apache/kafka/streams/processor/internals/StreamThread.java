@@ -528,14 +528,12 @@ public class StreamThread extends Thread {
         this.commitTimeMs = config.getLong(StreamsConfig.COMMIT_INTERVAL_MS_CONFIG);
 
         this.numIterations = 1;
-<<<<<<< HEAD
-=======
+
         this.eosEnabled = eosEnabled(config);
         this.processingMode = processingMode(config);
         this.stateUpdaterEnabled = InternalConfig.getStateUpdaterEnabled(config.originals());
         this.processingThreadsEnabled = InternalConfig.getProcessingThreadsEnabled(config.originals());
         this.logSummaryIntervalMs = config.getLong(StreamsConfig.LOG_SUMMARY_INTERVAL_MS_CONFIG);
->>>>>>> 7efb58f321 (KAFKA-16584 Make log processing summary configurable or debug (#16509))
     }
 
     private static final class InternalConsumerConfig extends ConsumerConfig {
@@ -841,8 +839,6 @@ public class StreamThread extends Thread {
         }
     }
 
-<<<<<<< HEAD
-=======
     /**
      * One iteration of a thread includes the following steps:
      *
@@ -912,7 +908,6 @@ public class StreamThread extends Thread {
         }
     }
 
->>>>>>> 7efb58f321 (KAFKA-16584 Make log processing summary configurable or debug (#16509))
     private void initializeAndRestorePhase() {
         // only try to initialize the assigned tasks
         // if the state is still in PARTITION_ASSIGNED after the poll call
