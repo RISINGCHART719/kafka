@@ -1,0 +1,65 @@
+diff --cc connect/runtime/src/test/java/org/apache/kafka/connect/runtime/isolation/SynchronizationTest.java
+index d23ada5531,e8ba9153bc..0000000000
+--- a/connect/runtime/src/test/java/org/apache/kafka/connect/runtime/isolation/SynchronizationTest.java
++++ b/connect/runtime/src/test/java/org/apache/kafka/connect/runtime/isolation/SynchronizationTest.java
+@@@ -167,25 -157,38 +167,60 @@@ public class SynchronizationTest 
+          }
+      }
+  
+++<<<<<<< HEAD
+ +    private class SynchronizedDelegatingClassLoader extends DelegatingClassLoader {
+ +        {
+ +            ClassLoader.registerAsParallelCapable();
+ +        }
+ +
+ +        public SynchronizedDelegatingClassLoader(List<String> pluginPaths) {
+ +            super(pluginPaths);
+ +        }
+ +
+ +        @Override
+ +        protected PluginClassLoader newPluginClassLoader(
+ +            URL pluginLocation,
+ +            URL[] urls,
+ +            ClassLoader parent
+ +        ) {
+ +            return AccessController.doPrivileged(
+ +                (PrivilegedAction<PluginClassLoader>) () ->
+ +                    new SynchronizedPluginClassLoader(pluginLocation, urls, parent)
+ +            );
+++=======
++     private class SynchronizedClassLoaderFactory extends ClassLoaderFactory {
++         @Override
++         public DelegatingClassLoader newDelegatingClassLoader(ClassLoader parent) {
++             return AccessController.doPrivileged(
++                     (PrivilegedAction<DelegatingClassLoader>) () ->
++                             new SynchronizedDelegatingClassLoader(parent, dclBreakpoint)
++             );
++         }
++ 
++         @Override
++         public PluginClassLoader newPluginClassLoader(
++                 URL pluginLocation,
++                 URL[] urls,
++                 ClassLoader parent
++         ) {
++             return AccessController.doPrivileged(
++                     (PrivilegedAction<PluginClassLoader>) () ->
++                             new SynchronizedPluginClassLoader(pluginLocation, urls, parent, pclBreakpoint)
++             );
++         }
++     }
++ 
++     private static class SynchronizedDelegatingClassLoader extends DelegatingClassLoader {
++         static {
++             ClassLoader.registerAsParallelCapable();
++         }
++ 
++         private final Breakpoint<String> dclBreakpoint;
++ 
++         public SynchronizedDelegatingClassLoader(ClassLoader parent, Breakpoint<String> dclBreakpoint) {
++             super(parent);
++             this.dclBreakpoint = dclBreakpoint;
+++>>>>>>> 28858f3a3e (MINOR: Fix SynchronizationTest classloaders sometimes not being parallel capable (#14177))
+          }
+  
+          @Override

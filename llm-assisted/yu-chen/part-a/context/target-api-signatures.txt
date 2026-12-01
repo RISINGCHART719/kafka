@@ -1,0 +1,37 @@
+=== Plugins.java: lines 56-66 ===
+    public Plugins(Map<String, String> props) {
+        List<String> pluginLocations = WorkerConfig.pluginLocations(props);
+        delegatingLoader = newDelegatingClassLoader(pluginLocations);
+        delegatingLoader.initLoaders();
+    }
+
+    protected DelegatingClassLoader newDelegatingClassLoader(final List<String> paths) {
+        return AccessController.doPrivileged(
+                (PrivilegedAction<DelegatingClassLoader>) () -> new DelegatingClassLoader(paths)
+        );
+    }
+
+=== DelegatingClassLoader.java: class declaration, static registration and constructor signatures ===
+public class DelegatingClassLoader extends URLClassLoader {
+    static {
+        ClassLoader.registerAsParallelCapable();
+    }
+    public DelegatingClassLoader(List<String> pluginPaths, ClassLoader parent) {
+    public DelegatingClassLoader(List<String> pluginPaths) {
+    public PluginClassLoader pluginClassLoader(String name) {
+    protected PluginClassLoader newPluginClassLoader(
+            final URL pluginLocation,
+            final URL[] urls,
+            final ClassLoader parent
+    ) {
+
+=== PluginClassLoader.java: class declaration, static registration and constructor signatures ===
+public class PluginClassLoader extends URLClassLoader {
+    static {
+        ClassLoader.registerAsParallelCapable();
+    }
+    public PluginClassLoader(URL pluginLocation, URL[] urls, ClassLoader parent) {
+    public PluginClassLoader(URL pluginLocation, URL[] urls) {
+
+=== ClassLoaderFactory availability in target isolation package ===
+No matching file found.

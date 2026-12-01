@@ -1,0 +1,115 @@
+To adapt the patch from the Apache Kafka source to the target `linkedin/kafka 3.0-li`, we need to make the following changes to `SynchronizationTest.java`:
+
+1. **Modify the `SynchronizedDelegatingClassLoader` and `SynchronizedPluginClassLoader` constructors to accept `Breakpoint` parameters.**
+2. **Update the `newDelegatingClassLoader` method in `Plugins` to pass the `Breakpoint` parameters to the `SynchronizedDelegatingClassLoader` constructor.**
+
+Here is the edited `SynchronizationTest.java`:
+
+```java
+// Target SynchronizationTest.java: lines 58-100
+public class SynchronizationTest {
+
+    public static final Logger log = LoggerFactory.getLogger(SynchronizationTest.class);
+
+    @Rule
+    public final TestName testName = new TestName();
+
+    private String threadPrefix;
+    private Plugins plugins;
+    private ThreadPoolExecutor exec;
+    private Breakpoint<String> dclBreakpoint;
+    private Breakpoint<String> pclBreakpoint;
+
+    @Before
+    public void setup() {
+        TestPlugins.assertAvailable();
+        Map<String, String> pluginProps = Collections.singletonMap(
+            WorkerConfig.PLUGIN_PATH_CONFIG,
+            String.join(",", TestPlugins.pluginPath())
+        );
+        threadPrefix = SynchronizationTest.class.getSimpleName()
+            + "." + testName.getMethodName() + "-";
+        dclBreakpoint = new Breakpoint<>();
+        pclBreakpoint = new Breakpoint<>();
+        plugins = new Plugins(pluginProps) {
+            @Override
+            protected DelegatingClassLoader newDelegatingClassLoader(List<String> paths) {
+                return AccessController.doPrivileged(
+                    (PrivilegedAction<DelegatingClassLoader>) () ->
+                        new SynchronizedDelegatingClassLoader(paths, dclBreakpoint)
+                );
+            }
+        };
+        exec = new ThreadPoolExecutor(
+            2,
+            2,
+            1000L,
+            TimeUnit.MILLISECONDS,
+            new LinkedBlockingDeque<>(),
+            threadFactoryWithNamedThreads(threadPrefix)
+        );
+    }
+
+    // Target synchronized class loaders: lines 170-214
+    private class SynchronizedDelegatingClassLoader extends DelegatingClassLoader {
+        {
+            ClassLoader.registerAsParallelCapable();
+        }
+
+        private final Breakpoint<String> dclBreakpoint;
+
+        public SynchronizedDelegatingClassLoader(List<String> pluginPaths, Breakpoint<String> dclBreakpoint) {
+            super(pluginPaths);
+            this.dclBreakpoint = dclBreakpoint;
+        }
+
+        @Override
+        protected PluginClassLoader newPluginClassLoader(
+            URL pluginLocation,
+            URL[] urls,
+            ClassLoader parent
+        ) {
+            return AccessController.doPrivileged(
+                (PrivilegedAction<PluginClassLoader>) () ->
+                    new SynchronizedPluginClassLoader(pluginLocation, urls, parent, pclBreakpoint)
+            );
+        }
+
+        @Override
+        public PluginClassLoader pluginClassLoader(String name) {
+            dclBreakpoint.await(name);
+            return super.pluginClassLoader(name);
+        }
+    }
+
+    private class SynchronizedPluginClassLoader extends PluginClassLoader {
+        {
+            ClassLoader.registerAsParallelCapable();
+        }
+
+        private final Breakpoint<String> pclBreakpoint;
+
+        public SynchronizedPluginClassLoader(URL pluginLocation, URL[] urls, ClassLoader parent, Breakpoint<String> pclBreakpoint) {
+            super(pluginLocation, urls, parent);
+            this.pclBreakpoint = pclBreakpoint;
+        }
+
+        @Override
+        protected Object getClassLoadingLock(String className) {
+            pclBreakpoint.await(className);
+            return super.getClassLoadingLock(className);
+        }
+    }
+}
+```
+
+### Explanation of the Adaptation
+
+1. **Constructor Changes:**
+   - The `SynchronizedDelegatingClassLoader` and `SynchronizedPluginClassLoader` constructors now accept a `Breakpoint` parameter.
+   - The `dclBreakpoint` and `pclBreakpoint` fields are initialized with the provided `Breakpoint` parameters.
+
+2. **Plugins Class Update:**
+   - The `newDelegatingClassLoader` method in the `Plugins` class now passes the `dclBreakpoint` to the `SynchronizedDelegatingClassLoader` constructor.
+
+These changes ensure that the synchronized test helpers in `SynchronizationTest.java` use the same `Breakpoint` parameters as the production class loaders, preserving the intended synchronization behavior.
