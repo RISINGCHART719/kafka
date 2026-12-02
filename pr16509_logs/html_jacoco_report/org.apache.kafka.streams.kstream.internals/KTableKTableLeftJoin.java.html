@@ -1,0 +1,177 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>KTableKTableLeftJoin.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">streams</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.streams.kstream.internals</a> &gt; <span class="el_source">KTableKTableLeftJoin.java</span></div><h1>KTableKTableLeftJoin.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.streams.kstream.internals;
+
+import org.apache.kafka.common.metrics.Sensor;
+import org.apache.kafka.streams.kstream.ValueJoiner;
+import org.apache.kafka.streams.processor.To;
+import org.apache.kafka.streams.processor.internals.metrics.StreamsMetricsImpl;
+import org.apache.kafka.streams.state.ValueAndTimestamp;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import static org.apache.kafka.streams.processor.internals.metrics.TaskMetrics.droppedRecordsSensor;
+import static org.apache.kafka.streams.processor.internals.RecordQueue.UNKNOWN;
+import static org.apache.kafka.streams.state.ValueAndTimestamp.getValueOrNull;
+
+@SuppressWarnings(&quot;deprecation&quot;) // Old PAPI. Needs to be migrated.
+class KTableKTableLeftJoin&lt;K, R, V1, V2&gt; extends KTableKTableAbstractJoin&lt;K, R, V1, V2&gt; {
+<span class="nc" id="L33">    private static final Logger LOG = LoggerFactory.getLogger(KTableKTableLeftJoin.class);</span>
+
+    KTableKTableLeftJoin(final KTableImpl&lt;K, ?, V1&gt; table1,
+                         final KTableImpl&lt;K, ?, V2&gt; table2,
+                         final ValueJoiner&lt;? super V1, ? super V2, ? extends R&gt; joiner) {
+<span class="nc" id="L38">        super(table1, table2, joiner);</span>
+<span class="nc" id="L39">    }</span>
+
+    @Override
+    public org.apache.kafka.streams.processor.Processor&lt;K, Change&lt;V1&gt;&gt; get() {
+<span class="nc" id="L43">        return new KTableKTableLeftJoinProcessor(valueGetterSupplier2.get());</span>
+    }
+
+    @Override
+    public KTableValueGetterSupplier&lt;K, R&gt; view() {
+<span class="nc" id="L48">        return new KTableKTableLeftJoinValueGetterSupplier(valueGetterSupplier1, valueGetterSupplier2);</span>
+    }
+
+    private class KTableKTableLeftJoinValueGetterSupplier extends KTableKTableAbstractJoinValueGetterSupplier&lt;K, R, V1, V2&gt; {
+
+        KTableKTableLeftJoinValueGetterSupplier(final KTableValueGetterSupplier&lt;K, V1&gt; valueGetterSupplier1,
+<span class="nc" id="L54">                                                final KTableValueGetterSupplier&lt;K, V2&gt; valueGetterSupplier2) {</span>
+<span class="nc" id="L55">            super(valueGetterSupplier1, valueGetterSupplier2);</span>
+<span class="nc" id="L56">        }</span>
+
+        public KTableValueGetter&lt;K, R&gt; get() {
+<span class="nc" id="L59">            return new KTableKTableLeftJoinValueGetter(valueGetterSupplier1.get(), valueGetterSupplier2.get());</span>
+        }
+    }
+
+
+    private class KTableKTableLeftJoinProcessor extends org.apache.kafka.streams.processor.AbstractProcessor&lt;K, Change&lt;V1&gt;&gt; {
+
+        private final KTableValueGetter&lt;K, V2&gt; valueGetter;
+        private Sensor droppedRecordsSensor;
+
+<span class="nc" id="L69">        KTableKTableLeftJoinProcessor(final KTableValueGetter&lt;K, V2&gt; valueGetter) {</span>
+<span class="nc" id="L70">            this.valueGetter = valueGetter;</span>
+<span class="nc" id="L71">        }</span>
+
+        @Override
+        public void init(final org.apache.kafka.streams.processor.ProcessorContext context) {
+<span class="nc" id="L75">            super.init(context);</span>
+<span class="nc" id="L76">            droppedRecordsSensor = droppedRecordsSensor(</span>
+<span class="nc" id="L77">                Thread.currentThread().getName(),</span>
+<span class="nc" id="L78">                context.taskId().toString(),</span>
+<span class="nc" id="L79">                (StreamsMetricsImpl) context.metrics()</span>
+            );
+<span class="nc" id="L81">            valueGetter.init(context);</span>
+<span class="nc" id="L82">        }</span>
+
+        @Override
+        public void process(final K key, final Change&lt;V1&gt; change) {
+            // we do join iff keys are equal, thus, if key is null we cannot join and just ignore the record
+<span class="nc bnc" id="L87" title="All 2 branches missed.">            if (key == null) {</span>
+<span class="nc" id="L88">                LOG.warn(</span>
+                    &quot;Skipping record due to null key. change=[{}] topic=[{}] partition=[{}] offset=[{}]&quot;,
+<span class="nc" id="L90">                    change, context().topic(), context().partition(), context().offset()</span>
+                );
+<span class="nc" id="L92">                droppedRecordsSensor.record();</span>
+<span class="nc" id="L93">                return;</span>
+            }
+
+<span class="nc" id="L96">            R newValue = null;</span>
+            final long resultTimestamp;
+<span class="nc" id="L98">            R oldValue = null;</span>
+
+<span class="nc" id="L100">            final ValueAndTimestamp&lt;V2&gt; valueAndTimestampRight = valueGetter.get(key);</span>
+<span class="nc" id="L101">            final V2 value2 = getValueOrNull(valueAndTimestampRight);</span>
+            final long timestampRight;
+
+<span class="nc bnc" id="L104" title="All 2 branches missed.">            if (value2 == null) {</span>
+<span class="nc bnc" id="L105" title="All 4 branches missed.">                if (change.newValue == null &amp;&amp; change.oldValue == null) {</span>
+<span class="nc" id="L106">                    return;</span>
+                }
+<span class="nc" id="L108">                timestampRight = UNKNOWN;</span>
+            } else {
+<span class="nc" id="L110">                timestampRight = valueAndTimestampRight.timestamp();</span>
+            }
+
+<span class="nc" id="L113">            resultTimestamp = Math.max(context().timestamp(), timestampRight);</span>
+
+<span class="nc bnc" id="L115" title="All 2 branches missed.">            if (change.newValue != null) {</span>
+<span class="nc" id="L116">                newValue = joiner.apply(change.newValue, value2);</span>
+            }
+
+<span class="nc bnc" id="L119" title="All 4 branches missed.">            if (sendOldValues &amp;&amp; change.oldValue != null) {</span>
+<span class="nc" id="L120">                oldValue = joiner.apply(change.oldValue, value2);</span>
+            }
+
+<span class="nc" id="L123">            context().forward(key, new Change&lt;&gt;(newValue, oldValue), To.all().withTimestamp(resultTimestamp));</span>
+<span class="nc" id="L124">        }</span>
+
+        @Override
+        public void close() {
+<span class="nc" id="L128">            valueGetter.close();</span>
+<span class="nc" id="L129">        }</span>
+    }
+
+    private class KTableKTableLeftJoinValueGetter implements KTableValueGetter&lt;K, R&gt; {
+
+        private final KTableValueGetter&lt;K, V1&gt; valueGetter1;
+        private final KTableValueGetter&lt;K, V2&gt; valueGetter2;
+
+        KTableKTableLeftJoinValueGetter(final KTableValueGetter&lt;K, V1&gt; valueGetter1,
+<span class="nc" id="L138">                                        final KTableValueGetter&lt;K, V2&gt; valueGetter2) {</span>
+<span class="nc" id="L139">            this.valueGetter1 = valueGetter1;</span>
+<span class="nc" id="L140">            this.valueGetter2 = valueGetter2;</span>
+<span class="nc" id="L141">        }</span>
+
+        @Override
+        public void init(final org.apache.kafka.streams.processor.ProcessorContext context) {
+<span class="nc" id="L145">            valueGetter1.init(context);</span>
+<span class="nc" id="L146">            valueGetter2.init(context);</span>
+<span class="nc" id="L147">        }</span>
+
+        @Override
+        public ValueAndTimestamp&lt;R&gt; get(final K key) {
+<span class="nc" id="L151">            final ValueAndTimestamp&lt;V1&gt; valueAndTimestamp1 = valueGetter1.get(key);</span>
+<span class="nc" id="L152">            final V1 value1 = getValueOrNull(valueAndTimestamp1);</span>
+
+<span class="nc bnc" id="L154" title="All 2 branches missed.">            if (value1 != null) {</span>
+<span class="nc" id="L155">                final ValueAndTimestamp&lt;V2&gt; valueAndTimestamp2 = valueGetter2.get(key);</span>
+<span class="nc" id="L156">                final V2 value2 = getValueOrNull(valueAndTimestamp2);</span>
+                final long resultTimestamp;
+<span class="nc bnc" id="L158" title="All 2 branches missed.">                if (valueAndTimestamp2 == null) {</span>
+<span class="nc" id="L159">                    resultTimestamp = valueAndTimestamp1.timestamp();</span>
+                } else {
+<span class="nc" id="L161">                    resultTimestamp = Math.max(valueAndTimestamp1.timestamp(), valueAndTimestamp2.timestamp());</span>
+                }
+<span class="nc" id="L163">                return ValueAndTimestamp.make(joiner.apply(value1, value2), resultTimestamp);</span>
+            } else {
+<span class="nc" id="L165">                return null;</span>
+            }
+        }
+
+        @Override
+        public void close() {
+<span class="nc" id="L171">            valueGetter1.close();</span>
+<span class="nc" id="L172">            valueGetter2.close();</span>
+<span class="nc" id="L173">        }</span>
+    }
+
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

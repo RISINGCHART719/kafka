@@ -1,0 +1,330 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>StreamsProducer.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">streams</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.streams.processor.internals</a> &gt; <span class="el_source">StreamsProducer.java</span></div><h1>StreamsProducer.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.streams.processor.internals;
+
+import org.apache.kafka.clients.consumer.CommitFailedException;
+import org.apache.kafka.clients.consumer.ConsumerGroupMetadata;
+import org.apache.kafka.clients.consumer.OffsetAndMetadata;
+import org.apache.kafka.clients.producer.Callback;
+import org.apache.kafka.clients.producer.KafkaProducer;
+import org.apache.kafka.clients.producer.Producer;
+import org.apache.kafka.clients.producer.ProducerConfig;
+import org.apache.kafka.clients.producer.ProducerRecord;
+import org.apache.kafka.clients.producer.RecordMetadata;
+import org.apache.kafka.common.KafkaException;
+import org.apache.kafka.common.Metric;
+import org.apache.kafka.common.MetricName;
+import org.apache.kafka.common.PartitionInfo;
+import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.errors.InvalidProducerEpochException;
+import org.apache.kafka.common.errors.ProducerFencedException;
+import org.apache.kafka.common.errors.TimeoutException;
+import org.apache.kafka.common.errors.UnknownProducerIdException;
+import org.apache.kafka.common.utils.LogContext;
+import org.apache.kafka.streams.KafkaClientSupplier;
+import org.apache.kafka.streams.StreamsConfig;
+import org.apache.kafka.streams.errors.StreamsException;
+import org.apache.kafka.streams.errors.TaskMigratedException;
+import org.apache.kafka.streams.processor.TaskId;
+import org.slf4j.Logger;
+
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.UUID;
+import java.util.concurrent.Future;
+
+import static org.apache.kafka.streams.processor.internals.ClientUtils.getTaskProducerClientId;
+import static org.apache.kafka.streams.processor.internals.ClientUtils.getThreadProducerClientId;
+import static org.apache.kafka.streams.processor.internals.StreamThread.ProcessingMode.EXACTLY_ONCE_V2;
+
+/**
+ * {@code StreamsProducer} manages the producers within a Kafka Streams application.
+ * &lt;p&gt;
+ * If EOS is enabled, it is responsible to init and begin transactions if necessary.
+ * It also tracks the transaction status, ie, if a transaction is in-fight.
+ * &lt;p&gt;
+ * For non-EOS, the user should not call transaction related methods.
+ */
+public class StreamsProducer {
+    private final Logger log;
+    private final String logPrefix;
+
+    private final Map&lt;String, Object&gt; eosV2ProducerConfigs;
+    private final KafkaClientSupplier clientSupplier;
+    private final StreamThread.ProcessingMode processingMode;
+
+    private Producer&lt;byte[], byte[]&gt; producer;
+<span class="fc" id="L72">    private boolean transactionInFlight = false;</span>
+<span class="fc" id="L73">    private boolean transactionInitialized = false;</span>
+
+    public StreamsProducer(final StreamsConfig config,
+                           final String threadId,
+                           final KafkaClientSupplier clientSupplier,
+                           final TaskId taskId,
+                           final UUID processId,
+<span class="fc" id="L80">                           final LogContext logContext) {</span>
+<span class="fc" id="L81">        Objects.requireNonNull(config, &quot;config cannot be null&quot;);</span>
+<span class="fc" id="L82">        Objects.requireNonNull(threadId, &quot;threadId cannot be null&quot;);</span>
+<span class="fc" id="L83">        this.clientSupplier = Objects.requireNonNull(clientSupplier, &quot;clientSupplier cannot be null&quot;);</span>
+<span class="fc" id="L84">        log = Objects.requireNonNull(logContext, &quot;logContext cannot be null&quot;).logger(getClass());</span>
+<span class="fc" id="L85">        logPrefix = logContext.logPrefix().trim();</span>
+
+<span class="fc" id="L87">        processingMode = StreamThread.processingMode(config);</span>
+
+        final Map&lt;String, Object&gt; producerConfigs;
+<span class="pc bpc" id="L90" title="1 of 4 branches missed.">        switch (processingMode) {</span>
+            case AT_LEAST_ONCE: {
+<span class="fc" id="L92">                producerConfigs = config.getProducerConfigs(getThreadProducerClientId(threadId));</span>
+<span class="fc" id="L93">                eosV2ProducerConfigs = null;</span>
+
+<span class="fc" id="L95">                break;</span>
+            }
+            case EXACTLY_ONCE_ALPHA: {
+<span class="fc" id="L98">                producerConfigs = config.getProducerConfigs(</span>
+<span class="fc" id="L99">                    getTaskProducerClientId(</span>
+                        threadId,
+<span class="fc" id="L101">                        Objects.requireNonNull(taskId, &quot;taskId cannot be null for exactly-once alpha&quot;)</span>
+                    )
+                );
+
+<span class="fc" id="L105">                final String applicationId = config.getString(StreamsConfig.APPLICATION_ID_CONFIG);</span>
+<span class="fc" id="L106">                producerConfigs.put(ProducerConfig.TRANSACTIONAL_ID_CONFIG, applicationId + &quot;-&quot; + taskId);</span>
+
+<span class="fc" id="L108">                eosV2ProducerConfigs = null;</span>
+
+<span class="fc" id="L110">                break;</span>
+            }
+            case EXACTLY_ONCE_V2: {
+<span class="fc" id="L113">                producerConfigs = config.getProducerConfigs(getThreadProducerClientId(threadId));</span>
+
+<span class="fc" id="L115">                final String applicationId = config.getString(StreamsConfig.APPLICATION_ID_CONFIG);</span>
+<span class="fc" id="L116">                producerConfigs.put(</span>
+                    ProducerConfig.TRANSACTIONAL_ID_CONFIG,
+                    applicationId + &quot;-&quot; +
+<span class="fc" id="L119">                        Objects.requireNonNull(processId, &quot;processId cannot be null for exactly-once v2&quot;) +</span>
+<span class="fc" id="L120">                        &quot;-&quot; + threadId.split(&quot;-StreamThread-&quot;)[1]);</span>
+
+<span class="fc" id="L122">                eosV2ProducerConfigs = producerConfigs;</span>
+
+<span class="fc" id="L124">                break;</span>
+            }
+            default:
+<span class="nc" id="L127">                throw new IllegalArgumentException(&quot;Unknown processing mode: &quot; + processingMode);</span>
+        }
+
+<span class="fc" id="L130">        producer = clientSupplier.getProducer(producerConfigs);</span>
+<span class="fc" id="L131">    }</span>
+
+    private String formatException(final String message) {
+<span class="fc" id="L134">        return message + &quot; [&quot; + logPrefix + &quot;]&quot;;</span>
+    }
+
+    boolean eosEnabled() {
+<span class="fc" id="L138">        return StreamThread.eosEnabled(processingMode);</span>
+    }
+
+    /**
+     * @throws IllegalStateException if EOS is disabled
+     */
+    void initTransaction() {
+<span class="pc bpc" id="L145" title="1 of 2 branches missed.">        if (!eosEnabled()) {</span>
+<span class="nc" id="L146">            throw new IllegalStateException(formatException(&quot;Exactly-once is not enabled&quot;));</span>
+        }
+<span class="fc bfc" id="L148" title="All 2 branches covered.">        if (!transactionInitialized) {</span>
+            // initialize transactions if eos is turned on, which will block if the previous transaction has not
+            // completed yet; do not start the first transaction until the topology has been initialized later
+            try {
+<span class="fc" id="L152">                producer.initTransactions();</span>
+<span class="fc" id="L153">                transactionInitialized = true;</span>
+<span class="nc" id="L154">            } catch (final TimeoutException timeoutException) {</span>
+<span class="nc" id="L155">                log.warn(</span>
+                    &quot;Timeout exception caught trying to initialize transactions. &quot; +
+                        &quot;The broker is either slow or in bad state (like not having enough replicas) in &quot; +
+                        &quot;responding to the request, or the connection to broker was interrupted sending &quot; +
+                        &quot;the request or receiving the response. &quot; +
+                        &quot;Will retry initializing the task in the next loop. &quot; +
+                        &quot;Consider overwriting {} to a larger value to avoid timeout errors&quot;,
+                    ProducerConfig.MAX_BLOCK_MS_CONFIG
+                );
+
+                // re-throw to trigger `task.timeout.ms`
+<span class="nc" id="L166">                throw timeoutException;</span>
+<span class="nc" id="L167">            } catch (final KafkaException exception) {</span>
+<span class="nc" id="L168">                throw new StreamsException(</span>
+<span class="nc" id="L169">                    formatException(&quot;Error encountered trying to initialize transactions&quot;),</span>
+                    exception
+                );
+<span class="fc" id="L172">            }</span>
+        }
+<span class="fc" id="L174">    }</span>
+
+    public void resetProducer() {
+<span class="nc bnc" id="L177" title="All 2 branches missed.">        if (processingMode != EXACTLY_ONCE_V2) {</span>
+<span class="nc" id="L178">            throw new IllegalStateException(&quot;Expected eos-v2 to be enabled, but the processing mode was &quot; + processingMode);</span>
+        }
+
+<span class="nc" id="L181">        producer.close();</span>
+
+<span class="nc" id="L183">        producer = clientSupplier.getProducer(eosV2ProducerConfigs);</span>
+<span class="nc" id="L184">        transactionInitialized = false;</span>
+<span class="nc" id="L185">    }</span>
+
+    private void maybeBeginTransaction() {
+<span class="pc bpc" id="L188" title="1 of 4 branches missed.">        if (eosEnabled() &amp;&amp; !transactionInFlight) {</span>
+            try {
+<span class="fc" id="L190">                producer.beginTransaction();</span>
+<span class="fc" id="L191">                transactionInFlight = true;</span>
+<span class="fc" id="L192">            } catch (final ProducerFencedException | InvalidProducerEpochException error) {</span>
+<span class="fc" id="L193">                throw new TaskMigratedException(</span>
+<span class="fc" id="L194">                    formatException(&quot;Producer got fenced trying to begin a new transaction&quot;),</span>
+                    error
+                );
+<span class="nc" id="L197">            } catch (final KafkaException error) {</span>
+<span class="nc" id="L198">                throw new StreamsException(</span>
+<span class="nc" id="L199">                    formatException(&quot;Error encountered trying to begin a new transaction&quot;),</span>
+                    error
+                );
+<span class="fc" id="L202">            }</span>
+        }
+<span class="fc" id="L204">    }</span>
+
+    Future&lt;RecordMetadata&gt; send(final ProducerRecord&lt;byte[], byte[]&gt; record,
+                                final Callback callback) {
+<span class="fc" id="L208">        maybeBeginTransaction();</span>
+        try {
+<span class="fc" id="L210">            return producer.send(record, callback);</span>
+<span class="nc" id="L211">        } catch (final KafkaException uncaughtException) {</span>
+<span class="nc bnc" id="L212" title="All 2 branches missed.">            if (isRecoverable(uncaughtException)) {</span>
+                // producer.send() call may throw a KafkaException which wraps a FencedException,
+                // in this case we should throw its wrapped inner cause so that it can be
+                // captured and re-wrapped as TaskMigratedException
+<span class="nc" id="L216">                throw new TaskMigratedException(</span>
+<span class="nc" id="L217">                    formatException(&quot;Producer got fenced trying to send a record&quot;),</span>
+<span class="nc" id="L218">                    uncaughtException.getCause()</span>
+                );
+            } else {
+<span class="nc" id="L221">                throw new StreamsException(</span>
+<span class="nc" id="L222">                    formatException(String.format(&quot;Error encountered trying to send record to topic %s&quot;, record.topic())),</span>
+                    uncaughtException
+                );
+            }
+        }
+    }
+
+    private static boolean isRecoverable(final KafkaException uncaughtException) {
+<span class="nc bnc" id="L230" title="All 2 branches missed.">        return uncaughtException.getCause() instanceof ProducerFencedException ||</span>
+<span class="nc bnc" id="L231" title="All 2 branches missed.">            uncaughtException.getCause() instanceof InvalidProducerEpochException ||</span>
+<span class="nc bnc" id="L232" title="All 2 branches missed.">            uncaughtException.getCause() instanceof UnknownProducerIdException;</span>
+    }
+
+    /**
+     * @throws IllegalStateException if EOS is disabled
+     * @throws TaskMigratedException
+     */
+    protected void commitTransaction(final Map&lt;TopicPartition, OffsetAndMetadata&gt; offsets,
+                                     final ConsumerGroupMetadata consumerGroupMetadata) {
+<span class="pc bpc" id="L241" title="1 of 2 branches missed.">        if (!eosEnabled()) {</span>
+<span class="nc" id="L242">            throw new IllegalStateException(formatException(&quot;Exactly-once is not enabled&quot;));</span>
+        }
+<span class="fc" id="L244">        maybeBeginTransaction();</span>
+        try {
+            // EOS-v2 assumes brokers are on version 2.5+ and thus can understand the full set of consumer group metadata
+            // Thus if we are using EOS-v1 and can't make this assumption, we must downgrade the request to include only the group id metadata
+<span class="pc bpc" id="L248" title="1 of 2 branches missed.">            final ConsumerGroupMetadata maybeDowngradedGroupMetadata = processingMode == EXACTLY_ONCE_V2 ? consumerGroupMetadata : new ConsumerGroupMetadata(consumerGroupMetadata.groupId());</span>
+<span class="fc" id="L249">            producer.sendOffsetsToTransaction(offsets, maybeDowngradedGroupMetadata);</span>
+<span class="fc" id="L250">            producer.commitTransaction();</span>
+<span class="fc" id="L251">            transactionInFlight = false;</span>
+<span class="fc" id="L252">        } catch (final ProducerFencedException | InvalidProducerEpochException | CommitFailedException error) {</span>
+<span class="fc" id="L253">            throw new TaskMigratedException(</span>
+<span class="fc" id="L254">                formatException(&quot;Producer got fenced trying to commit a transaction&quot;),</span>
+                error
+            );
+<span class="nc" id="L257">        } catch (final TimeoutException timeoutException) {</span>
+            // re-throw to trigger `task.timeout.ms`
+<span class="nc" id="L259">            throw timeoutException;</span>
+<span class="nc" id="L260">        } catch (final KafkaException error) {</span>
+<span class="nc" id="L261">            throw new StreamsException(</span>
+<span class="nc" id="L262">                formatException(&quot;Error encountered trying to commit a transaction&quot;),</span>
+                error
+            );
+<span class="fc" id="L265">        }</span>
+<span class="fc" id="L266">    }</span>
+
+    /**
+     * @throws IllegalStateException if EOS is disabled
+     */
+    void abortTransaction() {
+<span class="nc bnc" id="L272" title="All 2 branches missed.">        if (!eosEnabled()) {</span>
+<span class="nc" id="L273">            throw new IllegalStateException(formatException(&quot;Exactly-once is not enabled&quot;));</span>
+        }
+<span class="nc bnc" id="L275" title="All 2 branches missed.">        if (transactionInFlight) {</span>
+            try {
+<span class="nc" id="L277">                producer.abortTransaction();</span>
+<span class="nc" id="L278">            } catch (final TimeoutException logAndSwallow) {</span>
+                // no need to re-throw because we abort a TX only if we close a task dirty,
+                // and thus `task.timeout.ms` does not apply
+<span class="nc" id="L281">                log.warn(</span>
+                    &quot;Aborting transaction failed due to timeout.&quot; +
+                        &quot; Will rely on broker to eventually abort the transaction after the transaction timeout passed.&quot;,
+                    logAndSwallow
+                );
+<span class="nc" id="L286">            } catch (final ProducerFencedException | InvalidProducerEpochException error) {</span>
+                // The producer is aborting the txn when there's still an ongoing one,
+                // which means that we did not commit the task while closing it, which
+                // means that it is a dirty close. Therefore it is possible that the dirty
+                // close is due to an fenced exception already thrown previously, and hence
+                // when calling abortTxn here the same exception would be thrown again.
+                // Even if the dirty close was not due to an observed fencing exception but
+                // something else (e.g. task corrupted) we can still ignore the exception here
+                // since transaction already got aborted by brokers/transactional-coordinator if this happens
+<span class="nc" id="L295">                log.debug(&quot;Encountered {} while aborting the transaction; this is expected and hence swallowed&quot;, error.getMessage());</span>
+<span class="nc" id="L296">            } catch (final KafkaException error) {</span>
+<span class="nc" id="L297">                throw new StreamsException(</span>
+<span class="nc" id="L298">                    formatException(&quot;Error encounter trying to abort a transaction&quot;),</span>
+                    error
+                );
+<span class="nc" id="L301">            }</span>
+<span class="nc" id="L302">            transactionInFlight = false;</span>
+        }
+<span class="nc" id="L304">    }</span>
+
+    /**
+     * Cf {@link KafkaProducer#partitionsFor(String)}
+     */
+    List&lt;PartitionInfo&gt; partitionsFor(final String topic) {
+<span class="nc" id="L310">        return producer.partitionsFor(topic);</span>
+    }
+
+    Map&lt;MetricName, ? extends Metric&gt; metrics() {
+<span class="nc" id="L314">        return producer.metrics();</span>
+    }
+
+    void flush() {
+<span class="fc" id="L318">        producer.flush();</span>
+<span class="fc" id="L319">    }</span>
+
+    void close() {
+<span class="fc" id="L322">        producer.close();</span>
+<span class="fc" id="L323">    }</span>
+
+    // for testing only
+    Producer&lt;byte[], byte[]&gt; kafkaProducer() {
+<span class="fc" id="L327">        return producer;</span>
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

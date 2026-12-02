@@ -1,0 +1,682 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>ProcessorStateManager.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">streams</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.streams.processor.internals</a> &gt; <span class="el_source">ProcessorStateManager.java</span></div><h1>ProcessorStateManager.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.streams.processor.internals;
+
+import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.utils.FixedOrderMap;
+import org.apache.kafka.common.utils.LogContext;
+import org.apache.kafka.streams.errors.ProcessorStateException;
+import org.apache.kafka.streams.errors.StreamsException;
+import org.apache.kafka.streams.errors.TaskCorruptedException;
+import org.apache.kafka.streams.errors.TaskMigratedException;
+import org.apache.kafka.streams.processor.StateRestoreCallback;
+import org.apache.kafka.streams.processor.StateRestoreListener;
+import org.apache.kafka.streams.processor.StateStore;
+import org.apache.kafka.streams.processor.StateStoreContext;
+import org.apache.kafka.streams.processor.TaskId;
+import org.apache.kafka.streams.processor.internals.Task.TaskType;
+import org.apache.kafka.streams.state.internals.CachedStateStore;
+import org.apache.kafka.streams.state.internals.OffsetCheckpoint;
+import org.apache.kafka.streams.state.internals.RecordConverter;
+import org.apache.kafka.streams.state.internals.TimeOrderedKeyValueBuffer;
+import org.slf4j.Logger;
+
+import java.io.File;
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
+
+import static java.lang.String.format;
+import static org.apache.kafka.streams.processor.internals.StateManagerUtil.CHECKPOINT_FILE_NAME;
+import static org.apache.kafka.streams.processor.internals.StateManagerUtil.converterForStore;
+import static org.apache.kafka.streams.processor.internals.StateRestoreCallbackAdapter.adapt;
+import static org.apache.kafka.streams.state.internals.OffsetCheckpoint.OFFSET_UNKNOWN;
+
+/**
+ * ProcessorStateManager is the source of truth for the current offset for each state store,
+ * which is either the read offset during restoring, or the written offset during normal processing.
+ *
+ * The offset is initialized as null when the state store is registered, and then it can be updated by
+ * loading checkpoint file, restore state stores, or passing from the record collector's written offsets.
+ *
+ * When checkpointing, if the offset is not null it would be written to the file.
+ *
+ * The manager is also responsible for restoring state stores via their registered restore callback,
+ * which is used for both updating standby tasks as well as restoring active tasks.
+ */
+public class ProcessorStateManager implements StateManager {
+
+    public static class StateStoreMetadata {
+        private final StateStore stateStore;
+
+        // corresponding changelog partition of the store, this and the following two fields
+        // will only be not-null if the state store is logged (i.e. changelog partition and restorer provided)
+        private final TopicPartition changelogPartition;
+
+        // could be used for both active restoration and standby
+        private final StateRestoreCallback restoreCallback;
+
+        // record converters used for restoration and standby
+        private final RecordConverter recordConverter;
+
+        // indicating the current snapshot of the store as the offset of last changelog record that has been
+        // applied to the store used for both restoration (active and standby tasks restored offset) and
+        // normal processing that update stores (written offset); could be null (when initialized)
+        //
+        // the offset is updated in three ways:
+        //   1. when loading from the checkpoint file, when the corresponding task has acquired the state
+        //      directory lock and have registered all the state store; it is only one-time
+        //   2. when updating with restore records (by both restoring active and standby),
+        //      update to the last restore record's offset
+        //   3. when checkpointing with the given written offsets from record collector,
+        //      update blindly with the given offset
+        private Long offset;
+
+        // corrupted state store should not be included in checkpointing
+        private boolean corrupted;
+
+<span class="nc" id="L98">        private StateStoreMetadata(final StateStore stateStore) {</span>
+<span class="nc" id="L99">            this.stateStore = stateStore;</span>
+<span class="nc" id="L100">            this.restoreCallback = null;</span>
+<span class="nc" id="L101">            this.recordConverter = null;</span>
+<span class="nc" id="L102">            this.changelogPartition = null;</span>
+<span class="nc" id="L103">            this.corrupted = false;</span>
+<span class="nc" id="L104">            this.offset = null;</span>
+<span class="nc" id="L105">        }</span>
+
+        private StateStoreMetadata(final StateStore stateStore,
+                                   final TopicPartition changelogPartition,
+                                   final StateRestoreCallback restoreCallback,
+<span class="fc" id="L110">                                   final RecordConverter recordConverter) {</span>
+<span class="pc bpc" id="L111" title="1 of 2 branches missed.">            if (restoreCallback == null) {</span>
+<span class="nc" id="L112">                throw new IllegalStateException(&quot;Log enabled store should always provide a restore callback upon registration&quot;);</span>
+            }
+
+<span class="fc" id="L115">            this.stateStore = stateStore;</span>
+<span class="fc" id="L116">            this.changelogPartition = changelogPartition;</span>
+<span class="fc" id="L117">            this.restoreCallback = restoreCallback;</span>
+<span class="fc" id="L118">            this.recordConverter = recordConverter;</span>
+<span class="fc" id="L119">            this.offset = null;</span>
+<span class="fc" id="L120">        }</span>
+
+        private void setOffset(final Long offset) {
+<span class="fc" id="L123">            this.offset = offset;</span>
+<span class="fc" id="L124">        }</span>
+
+        // the offset is exposed to the changelog reader to determine if restoration is completed
+        Long offset() {
+<span class="fc" id="L128">            return this.offset;</span>
+        }
+
+        TopicPartition changelogPartition() {
+<span class="fc" id="L132">            return this.changelogPartition;</span>
+        }
+
+        StateStore store() {
+<span class="fc" id="L136">            return this.stateStore;</span>
+        }
+
+        @Override
+        public String toString() {
+<span class="nc" id="L141">            return &quot;StateStoreMetadata (&quot; + stateStore.name() + &quot; : &quot; + changelogPartition + &quot; @ &quot; + offset;</span>
+        }
+    }
+
+    private static final String STATE_CHANGELOG_TOPIC_SUFFIX = &quot;-changelog&quot;;
+
+    private Logger log;
+    private String logPrefix;
+
+    private final TaskId taskId;
+    private final boolean eosEnabled;
+    private final ChangelogRegister changelogReader;
+    private final Collection&lt;TopicPartition&gt; sourcePartitions;
+    private final Map&lt;String, String&gt; storeToChangelogTopic;
+
+    // must be maintained in topological order
+<span class="fc" id="L157">    private final FixedOrderMap&lt;String, StateStoreMetadata&gt; stores = new FixedOrderMap&lt;&gt;();</span>
+<span class="fc" id="L158">    private final FixedOrderMap&lt;String, StateStore&gt; globalStores = new FixedOrderMap&lt;&gt;();</span>
+
+    private final File baseDir;
+    private final OffsetCheckpoint checkpointFile;
+
+    private TaskType taskType;
+
+    public static String storeChangelogTopic(final String applicationId, final String storeName) {
+<span class="fc" id="L166">        return applicationId + &quot;-&quot; + storeName + STATE_CHANGELOG_TOPIC_SUFFIX;</span>
+    }
+
+    /**
+     * @throws ProcessorStateException if the task directory does not exist and could not be created
+     */
+    public ProcessorStateManager(final TaskId taskId,
+                                 final TaskType taskType,
+                                 final boolean eosEnabled,
+                                 final LogContext logContext,
+                                 final StateDirectory stateDirectory,
+                                 final ChangelogRegister changelogReader,
+                                 final Map&lt;String, String&gt; storeToChangelogTopic,
+<span class="fc" id="L179">                                 final Collection&lt;TopicPartition&gt; sourcePartitions) throws ProcessorStateException {</span>
+<span class="fc" id="L180">        this.storeToChangelogTopic = storeToChangelogTopic;</span>
+<span class="fc" id="L181">        this.log = logContext.logger(ProcessorStateManager.class);</span>
+<span class="fc" id="L182">        this.logPrefix = logContext.logPrefix();</span>
+<span class="fc" id="L183">        this.taskId = taskId;</span>
+<span class="fc" id="L184">        this.taskType = taskType;</span>
+<span class="fc" id="L185">        this.eosEnabled = eosEnabled;</span>
+<span class="fc" id="L186">        this.changelogReader = changelogReader;</span>
+<span class="fc" id="L187">        this.sourcePartitions = sourcePartitions;</span>
+
+<span class="fc" id="L189">        this.baseDir = stateDirectory.getOrCreateDirectoryForTask(taskId);</span>
+<span class="fc" id="L190">        this.checkpointFile = new OffsetCheckpoint(stateDirectory.checkpointFileFor(taskId));</span>
+
+<span class="fc" id="L192">        log.debug(&quot;Created state store manager for task {}&quot;, taskId);</span>
+<span class="fc" id="L193">    }</span>
+
+    void registerStateStores(final List&lt;StateStore&gt; allStores, final InternalProcessorContext processorContext) {
+<span class="fc" id="L196">        processorContext.uninitialize();</span>
+<span class="fc bfc" id="L197" title="All 2 branches covered.">        for (final StateStore store : allStores) {</span>
+<span class="pc bpc" id="L198" title="1 of 2 branches missed.">            if (stores.containsKey(store.name())) {</span>
+<span class="nc" id="L199">                maybeRegisterStoreWithChangelogReader(store.name());</span>
+            } else {
+<span class="fc" id="L201">                store.init((StateStoreContext) processorContext, store);</span>
+            }
+<span class="fc" id="L203">            log.trace(&quot;Registered state store {}&quot;, store.name());</span>
+<span class="fc" id="L204">        }</span>
+<span class="fc" id="L205">    }</span>
+
+    void registerGlobalStateStores(final List&lt;StateStore&gt; stateStores) {
+<span class="fc" id="L208">        log.debug(&quot;Register global stores {}&quot;, stateStores);</span>
+<span class="pc bpc" id="L209" title="1 of 2 branches missed.">        for (final StateStore stateStore : stateStores) {</span>
+<span class="nc" id="L210">            globalStores.put(stateStore.name(), stateStore);</span>
+<span class="nc" id="L211">        }</span>
+<span class="fc" id="L212">    }</span>
+
+    @Override
+    public StateStore getGlobalStore(final String name) {
+<span class="nc" id="L216">        return globalStores.get(name);</span>
+    }
+
+    // package-private for test only
+    void initializeStoreOffsetsFromCheckpoint(final boolean storeDirIsEmpty) {
+        try {
+<span class="fc" id="L222">            final Map&lt;TopicPartition, Long&gt; loadedCheckpoints = checkpointFile.read();</span>
+
+<span class="fc" id="L224">            log.trace(&quot;Loaded offsets from the checkpoint file: {}&quot;, loadedCheckpoints);</span>
+
+<span class="fc bfc" id="L226" title="All 2 branches covered.">            for (final StateStoreMetadata store : stores.values()) {</span>
+<span class="pc bpc" id="L227" title="1 of 2 branches missed.">                if (store.corrupted) {</span>
+<span class="nc" id="L228">                    log.error(&quot;Tried to initialize store offsets for corrupted store {}&quot;, store);</span>
+<span class="nc" id="L229">                    throw new IllegalStateException(&quot;Should not initialize offsets for a corrupted task&quot;);</span>
+                }
+
+<span class="pc bpc" id="L232" title="1 of 2 branches missed.">                if (store.changelogPartition == null) {</span>
+<span class="nc" id="L233">                    log.info(&quot;State store {} is not logged and hence would not be restored&quot;, store.stateStore.name());</span>
+<span class="pc bpc" id="L234" title="1 of 2 branches missed.">                } else if (!store.stateStore.persistent()) {</span>
+<span class="nc" id="L235">                    log.info(&quot;Initializing to the starting offset for changelog {} of in-memory state store {}&quot;,</span>
+<span class="nc" id="L236">                             store.changelogPartition, store.stateStore.name());</span>
+<span class="pc bpc" id="L237" title="1 of 2 branches missed.">                } else if (store.offset() == null) {</span>
+<span class="fc bfc" id="L238" title="All 2 branches covered.">                    if (loadedCheckpoints.containsKey(store.changelogPartition)) {</span>
+<span class="fc" id="L239">                        final Long offset = changelogOffsetFromCheckpointedOffset(loadedCheckpoints.remove(store.changelogPartition));</span>
+<span class="fc" id="L240">                        store.setOffset(offset);</span>
+
+<span class="fc" id="L242">                        log.debug(&quot;State store {} initialized from checkpoint with offset {} at changelog {}&quot;,</span>
+<span class="fc" id="L243">                                  store.stateStore.name(), store.offset, store.changelogPartition);</span>
+<span class="fc" id="L244">                    } else {</span>
+                        // with EOS, if the previous run did not shutdown gracefully, we may lost the checkpoint file
+                        // and hence we are uncertain that the current local state only contains committed data;
+                        // in that case we need to treat it as a task-corrupted exception
+<span class="pc bpc" id="L248" title="3 of 4 branches missed.">                        if (eosEnabled &amp;&amp; !storeDirIsEmpty) {</span>
+<span class="nc" id="L249">                            log.warn(&quot;State store {} did not find checkpoint offsets while stores are not empty, &quot; +</span>
+                                &quot;since under EOS it has the risk of getting uncommitted data in stores we have to &quot; +
+                                &quot;treat it as a task corruption error and wipe out the local state of task {} &quot; +
+<span class="nc" id="L252">                                &quot;before re-bootstrapping&quot;, store.stateStore.name(), taskId);</span>
+
+<span class="nc" id="L254">                            throw new TaskCorruptedException(Collections.singleton(taskId));</span>
+                        } else {
+<span class="fc" id="L256">                            log.info(&quot;State store {} did not find checkpoint offset, hence would &quot; +</span>
+                                &quot;default to the starting offset at changelog {}&quot;,
+<span class="fc" id="L258">                                store.stateStore.name(), store.changelogPartition);</span>
+                        }
+                    }
+                }  else {
+<span class="nc" id="L262">                    loadedCheckpoints.remove(store.changelogPartition);</span>
+<span class="nc" id="L263">                    log.debug(&quot;Skipping re-initialization of offset from checkpoint for recycled store {}&quot;,</span>
+<span class="nc" id="L264">                              store.stateStore.name());</span>
+                }
+<span class="fc" id="L266">            }</span>
+
+<span class="pc bpc" id="L268" title="1 of 2 branches missed.">            if (!loadedCheckpoints.isEmpty()) {</span>
+<span class="nc" id="L269">                log.warn(&quot;Some loaded checkpoint offsets cannot find their corresponding state stores: {}&quot;, loadedCheckpoints);</span>
+            }
+
+<span class="pc bpc" id="L272" title="1 of 2 branches missed.">            if (eosEnabled) {</span>
+<span class="nc" id="L273">                checkpointFile.delete();</span>
+            }
+<span class="nc" id="L275">        } catch (final TaskCorruptedException e) {</span>
+<span class="nc" id="L276">            throw e;</span>
+<span class="nc" id="L277">        } catch (final IOException | RuntimeException e) {</span>
+            // both IOException or runtime exception like number parsing can throw
+<span class="nc" id="L279">            throw new ProcessorStateException(format(&quot;%sError loading and deleting checkpoint file when creating the state manager&quot;,</span>
+                logPrefix), e);
+<span class="fc" id="L281">        }</span>
+<span class="fc" id="L282">    }</span>
+
+    private void maybeRegisterStoreWithChangelogReader(final String storeName) {
+<span class="pc bpc" id="L285" title="1 of 2 branches missed.">        if (isLoggingEnabled(storeName)) {</span>
+<span class="fc" id="L286">            changelogReader.register(getStorePartition(storeName), this);</span>
+        }
+<span class="fc" id="L288">    }</span>
+
+    private List&lt;TopicPartition&gt; getAllChangelogTopicPartitions() {
+<span class="fc" id="L291">        final List&lt;TopicPartition&gt; allChangelogPartitions = new ArrayList&lt;&gt;();</span>
+<span class="fc bfc" id="L292" title="All 2 branches covered.">        for (final StateStoreMetadata storeMetadata : stores.values()) {</span>
+<span class="pc bpc" id="L293" title="1 of 2 branches missed.">            if (storeMetadata.changelogPartition != null) {</span>
+<span class="fc" id="L294">                allChangelogPartitions.add(storeMetadata.changelogPartition);</span>
+            }
+<span class="fc" id="L296">        }</span>
+<span class="fc" id="L297">        return allChangelogPartitions;</span>
+    }
+
+    @Override
+    public File baseDir() {
+<span class="fc" id="L302">        return baseDir;</span>
+    }
+
+    @Override
+    public void registerStore(final StateStore store, final StateRestoreCallback stateRestoreCallback) {
+<span class="fc" id="L307">        final String storeName = store.name();</span>
+
+        // TODO (KAFKA-12887): we should not trigger user's exception handler for illegal-argument but always
+        // fail-crash; in this case we would not need to immediately close the state store before throwing
+<span class="pc bpc" id="L311" title="1 of 2 branches missed.">        if (CHECKPOINT_FILE_NAME.equals(storeName)) {</span>
+<span class="nc" id="L312">            store.close();</span>
+<span class="nc" id="L313">            throw new IllegalArgumentException(format(&quot;%sIllegal store name: %s, which collides with the pre-defined &quot; +</span>
+                &quot;checkpoint file name&quot;, logPrefix, storeName));
+        }
+
+<span class="pc bpc" id="L317" title="1 of 2 branches missed.">        if (stores.containsKey(storeName)) {</span>
+<span class="nc" id="L318">            store.close();</span>
+<span class="nc" id="L319">            throw new IllegalArgumentException(format(&quot;%sStore %s has already been registered.&quot;, logPrefix, storeName));</span>
+        }
+
+<span class="pc bpc" id="L322" title="1 of 2 branches missed.">        if (stateRestoreCallback instanceof StateRestoreListener) {</span>
+<span class="nc" id="L323">            log.warn(&quot;The registered state restore callback is also implementing the state restore listener interface, &quot; +</span>
+                    &quot;which is not expected and would be ignored&quot;);
+        }
+
+<span class="pc bpc" id="L327" title="1 of 2 branches missed.">        final StateStoreMetadata storeMetadata = isLoggingEnabled(storeName) ?</span>
+<span class="fc" id="L328">            new StateStoreMetadata(</span>
+                store,
+<span class="fc" id="L330">                getStorePartition(storeName),</span>
+                stateRestoreCallback,
+<span class="fc" id="L332">                converterForStore(store)) :</span>
+<span class="pc" id="L333">            new StateStoreMetadata(store);</span>
+
+        // register the store first, so that if later an exception is thrown then eventually while we call `close`
+        // on the state manager this state store would be closed as well
+<span class="fc" id="L337">        stores.put(storeName, storeMetadata);</span>
+
+<span class="fc" id="L339">        maybeRegisterStoreWithChangelogReader(storeName);</span>
+
+<span class="fc" id="L341">        log.debug(&quot;Registered state store {} to its state manager&quot;, storeName);</span>
+<span class="fc" id="L342">    }</span>
+
+    @Override
+    public StateStore getStore(final String name) {
+<span class="pc bpc" id="L346" title="1 of 2 branches missed.">        if (stores.containsKey(name)) {</span>
+<span class="fc" id="L347">            return stores.get(name).stateStore;</span>
+        } else {
+<span class="nc" id="L349">            return null;</span>
+        }
+    }
+
+    Collection&lt;TopicPartition&gt; changelogPartitions() {
+<span class="fc" id="L354">        return changelogOffsets().keySet();</span>
+    }
+
+    void markChangelogAsCorrupted(final Collection&lt;TopicPartition&gt; partitions) {
+<span class="fc bfc" id="L358" title="All 2 branches covered.">        for (final StateStoreMetadata storeMetadata : stores.values()) {</span>
+<span class="pc bpc" id="L359" title="1 of 2 branches missed.">            if (partitions.contains(storeMetadata.changelogPartition)) {</span>
+<span class="fc" id="L360">                storeMetadata.corrupted = true;</span>
+<span class="fc" id="L361">                partitions.remove(storeMetadata.changelogPartition);</span>
+            }
+<span class="fc" id="L363">        }</span>
+
+<span class="pc bpc" id="L365" title="1 of 2 branches missed.">        if (!partitions.isEmpty()) {</span>
+<span class="nc" id="L366">            throw new IllegalStateException(&quot;Some partitions &quot; + partitions + &quot; are not contained in the store list of task &quot; +</span>
+                taskId + &quot; marking as corrupted, this is not expected&quot;);
+        }
+<span class="fc" id="L369">    }</span>
+
+    @Override
+    public Map&lt;TopicPartition, Long&gt; changelogOffsets() {
+        // return the current offsets for those logged stores
+<span class="fc" id="L374">        final Map&lt;TopicPartition, Long&gt; changelogOffsets = new HashMap&lt;&gt;();</span>
+<span class="fc bfc" id="L375" title="All 2 branches covered.">        for (final StateStoreMetadata storeMetadata : stores.values()) {</span>
+<span class="pc bpc" id="L376" title="1 of 2 branches missed.">            if (storeMetadata.changelogPartition != null) {</span>
+                // for changelog whose offset is unknown, use 0L indicating earliest offset
+                // otherwise return the current offset + 1 as the next offset to fetch
+<span class="fc" id="L379">                changelogOffsets.put(</span>
+<span class="fc" id="L380">                    storeMetadata.changelogPartition,</span>
+<span class="fc bfc" id="L381" title="All 2 branches covered.">                    storeMetadata.offset == null ? 0L : storeMetadata.offset + 1L);</span>
+            }
+<span class="fc" id="L383">        }</span>
+<span class="fc" id="L384">        return changelogOffsets;</span>
+    }
+
+    TaskId taskId() {
+<span class="fc" id="L388">        return taskId;</span>
+    }
+
+    // used by the changelog reader only
+    boolean changelogAsSource(final TopicPartition partition) {
+<span class="fc" id="L393">        return sourcePartitions.contains(partition);</span>
+    }
+
+    @Override
+    public TaskType taskType() {
+<span class="fc" id="L398">        return taskType;</span>
+    }
+
+    // used by the changelog reader only
+    StateStoreMetadata storeMetadata(final TopicPartition partition) {
+<span class="pc bpc" id="L403" title="1 of 2 branches missed.">        for (final StateStoreMetadata storeMetadata : stores.values()) {</span>
+<span class="pc bpc" id="L404" title="1 of 2 branches missed.">            if (partition.equals(storeMetadata.changelogPartition)) {</span>
+<span class="fc" id="L405">                return storeMetadata;</span>
+            }
+<span class="nc" id="L407">        }</span>
+<span class="nc" id="L408">        return null;</span>
+    }
+
+    // used by the changelog reader only
+    void restore(final StateStoreMetadata storeMetadata, final List&lt;ConsumerRecord&lt;byte[], byte[]&gt;&gt; restoreRecords) {
+<span class="pc bpc" id="L413" title="1 of 2 branches missed.">        if (!stores.containsValue(storeMetadata)) {</span>
+<span class="nc" id="L414">            throw new IllegalStateException(&quot;Restoring &quot; + storeMetadata + &quot; which is not registered in this state manager, &quot; +</span>
+                &quot;this should not happen.&quot;);
+        }
+
+<span class="pc bpc" id="L418" title="1 of 2 branches missed.">        if (!restoreRecords.isEmpty()) {</span>
+            // restore states from changelog records and update the snapshot offset as the batch end record's offset
+<span class="fc" id="L420">            final Long batchEndOffset = restoreRecords.get(restoreRecords.size() - 1).offset();</span>
+<span class="fc" id="L421">            final RecordBatchingStateRestoreCallback restoreCallback = adapt(storeMetadata.restoreCallback);</span>
+<span class="fc" id="L422">            final List&lt;ConsumerRecord&lt;byte[], byte[]&gt;&gt; convertedRecords = restoreRecords.stream()</span>
+<span class="fc" id="L423">                .map(storeMetadata.recordConverter::convert)</span>
+<span class="fc" id="L424">                .collect(Collectors.toList());</span>
+
+            try {
+<span class="fc" id="L427">                restoreCallback.restoreBatch(convertedRecords);</span>
+<span class="nc" id="L428">            } catch (final RuntimeException e) {</span>
+<span class="nc" id="L429">                throw new ProcessorStateException(</span>
+<span class="nc" id="L430">                    format(&quot;%sException caught while trying to restore state from %s&quot;, logPrefix, storeMetadata.changelogPartition),</span>
+                    e
+                );
+<span class="fc" id="L433">            }</span>
+
+<span class="fc" id="L435">            storeMetadata.setOffset(batchEndOffset);</span>
+        }
+<span class="fc" id="L437">    }</span>
+
+    /**
+     * @throws TaskMigratedException recoverable error sending changelog records that would cause the task to be removed
+     * @throws StreamsException fatal error when flushing the state store, for example sending changelog records failed
+     *                          or flushing state store get IO errors; such error should cause the thread to die
+     */
+    @Override
+    public void flush() {
+<span class="fc" id="L446">        RuntimeException firstException = null;</span>
+        // attempting to flush the stores
+<span class="fc bfc" id="L448" title="All 2 branches covered.">        if (!stores.isEmpty()) {</span>
+<span class="fc" id="L449">            log.debug(&quot;Flushing all stores registered in the state manager: {}&quot;, stores);</span>
+<span class="fc bfc" id="L450" title="All 2 branches covered.">            for (final StateStoreMetadata metadata : stores.values()) {</span>
+<span class="fc" id="L451">                final StateStore store = metadata.stateStore;</span>
+<span class="fc" id="L452">                log.trace(&quot;Flushing store {}&quot;, store.name());</span>
+                try {
+<span class="fc" id="L454">                    store.flush();</span>
+<span class="nc" id="L455">                } catch (final RuntimeException exception) {</span>
+<span class="nc bnc" id="L456" title="All 2 branches missed.">                    if (firstException == null) {</span>
+                        // do NOT wrap the error if it is actually caused by Streams itself
+<span class="nc bnc" id="L458" title="All 2 branches missed.">                        if (exception instanceof StreamsException)</span>
+<span class="nc" id="L459">                            firstException = exception;</span>
+                        else
+<span class="nc" id="L461">                            firstException = new ProcessorStateException(</span>
+<span class="nc" id="L462">                                format(&quot;%sFailed to flush state store %s&quot;, logPrefix, store.name()), exception);</span>
+                    }
+<span class="nc" id="L464">                    log.error(&quot;Failed to flush state store {}: &quot;, store.name(), exception);</span>
+<span class="fc" id="L465">                }</span>
+<span class="fc" id="L466">            }</span>
+        }
+
+<span class="pc bpc" id="L469" title="1 of 2 branches missed.">        if (firstException != null) {</span>
+<span class="nc" id="L470">            throw firstException;</span>
+        }
+<span class="fc" id="L472">    }</span>
+
+    public void flushCache() {
+<span class="fc" id="L475">        RuntimeException firstException = null;</span>
+        // attempting to flush the stores
+<span class="fc bfc" id="L477" title="All 2 branches covered.">        if (!stores.isEmpty()) {</span>
+<span class="fc" id="L478">            log.debug(&quot;Flushing all store caches registered in the state manager: {}&quot;, stores);</span>
+<span class="fc bfc" id="L479" title="All 2 branches covered.">            for (final StateStoreMetadata metadata : stores.values()) {</span>
+<span class="fc" id="L480">                final StateStore store = metadata.stateStore;</span>
+
+                try {
+                    // buffer should be flushed to send all records to changelog
+<span class="pc bpc" id="L484" title="1 of 2 branches missed.">                    if (store instanceof TimeOrderedKeyValueBuffer) {</span>
+<span class="nc" id="L485">                        store.flush();</span>
+<span class="pc bpc" id="L486" title="1 of 2 branches missed.">                    } else if (store instanceof CachedStateStore) {</span>
+<span class="fc" id="L487">                        ((CachedStateStore) store).flushCache();</span>
+                    }
+<span class="fc" id="L489">                    log.trace(&quot;Flushed cache or buffer {}&quot;, store.name());</span>
+<span class="nc" id="L490">                } catch (final RuntimeException exception) {</span>
+<span class="nc bnc" id="L491" title="All 2 branches missed.">                    if (firstException == null) {</span>
+                        // do NOT wrap the error if it is actually caused by Streams itself
+<span class="nc bnc" id="L493" title="All 2 branches missed.">                        if (exception instanceof StreamsException) {</span>
+<span class="nc" id="L494">                            firstException = exception;</span>
+                        } else {
+<span class="nc" id="L496">                            firstException = new ProcessorStateException(</span>
+<span class="nc" id="L497">                                format(&quot;%sFailed to flush cache of store %s&quot;, logPrefix, store.name()),</span>
+                                exception
+                            );
+                        }
+                    }
+<span class="nc" id="L502">                    log.error(&quot;Failed to flush cache of store {}: &quot;, store.name(), exception);</span>
+<span class="fc" id="L503">                }</span>
+<span class="fc" id="L504">            }</span>
+        }
+
+<span class="pc bpc" id="L507" title="1 of 2 branches missed.">        if (firstException != null) {</span>
+<span class="nc" id="L508">            throw firstException;</span>
+        }
+<span class="fc" id="L510">    }</span>
+
+    /**
+     * {@link StateStore#close() Close} all stores (even in case of failure).
+     * Log all exceptions and re-throw the first exception that occurred at the end.
+     *
+     * @throws ProcessorStateException if any error happens when closing the state stores
+     */
+    @Override
+    public void close() throws ProcessorStateException {
+<span class="fc" id="L520">        log.debug(&quot;Closing its state manager and all the registered state stores: {}&quot;, stores);</span>
+
+<span class="fc" id="L522">        changelogReader.unregister(getAllChangelogTopicPartitions());</span>
+
+<span class="fc" id="L524">        RuntimeException firstException = null;</span>
+        // attempting to close the stores, just in case they
+        // are not closed by a ProcessorNode yet
+<span class="fc bfc" id="L527" title="All 2 branches covered.">        if (!stores.isEmpty()) {</span>
+<span class="fc bfc" id="L528" title="All 2 branches covered.">            for (final Map.Entry&lt;String, StateStoreMetadata&gt; entry : stores.entrySet()) {</span>
+<span class="fc" id="L529">                final StateStore store = entry.getValue().stateStore;</span>
+<span class="fc" id="L530">                log.trace(&quot;Closing store {}&quot;, store.name());</span>
+                try {
+<span class="fc" id="L532">                    store.close();</span>
+<span class="nc" id="L533">                } catch (final RuntimeException exception) {</span>
+<span class="nc bnc" id="L534" title="All 2 branches missed.">                    if (firstException == null) {</span>
+                        // do NOT wrap the error if it is actually caused by Streams itself
+<span class="nc bnc" id="L536" title="All 2 branches missed.">                        if (exception instanceof StreamsException)</span>
+<span class="nc" id="L537">                            firstException = exception;</span>
+                        else
+<span class="nc" id="L539">                            firstException = new ProcessorStateException(</span>
+<span class="nc" id="L540">                                format(&quot;%sFailed to close state store %s&quot;, logPrefix, store.name()), exception);</span>
+                    }
+<span class="nc" id="L542">                    log.error(&quot;Failed to close state store {}: &quot;, store.name(), exception);</span>
+<span class="fc" id="L543">                }</span>
+<span class="fc" id="L544">            }</span>
+
+<span class="fc" id="L546">            stores.clear();</span>
+        }
+
+<span class="pc bpc" id="L549" title="1 of 2 branches missed.">        if (firstException != null) {</span>
+<span class="nc" id="L550">            throw firstException;</span>
+        }
+<span class="fc" id="L552">    }</span>
+
+    /**
+     * Alternative to {@link #close()} that just resets the changelogs without closing any of the underlying state
+     * or unregistering the stores themselves
+     */
+    void recycle() {
+<span class="nc" id="L559">        log.debug(&quot;Recycling state for {} task {}.&quot;, taskType, taskId);</span>
+
+<span class="nc" id="L561">        final List&lt;TopicPartition&gt; allChangelogs = getAllChangelogTopicPartitions();</span>
+<span class="nc" id="L562">        changelogReader.unregister(allChangelogs);</span>
+<span class="nc" id="L563">    }</span>
+
+    void transitionTaskType(final TaskType newType, final LogContext logContext) {
+<span class="nc bnc" id="L566" title="All 2 branches missed.">        if (taskType.equals(newType)) {</span>
+<span class="nc" id="L567">            throw new IllegalStateException(&quot;Tried to recycle state for task type conversion but new type was the same.&quot;);</span>
+        }
+
+<span class="nc" id="L570">        final TaskType oldType = taskType;</span>
+<span class="nc" id="L571">        taskType = newType;</span>
+<span class="nc" id="L572">        log = logContext.logger(ProcessorStateManager.class);</span>
+<span class="nc" id="L573">        logPrefix = logContext.logPrefix();</span>
+
+<span class="nc" id="L575">        log.debug(&quot;Transitioning state manager for {} task {} to {}&quot;, oldType, taskId, newType);</span>
+<span class="nc" id="L576">    }</span>
+
+    @Override
+    public void updateChangelogOffsets(final Map&lt;TopicPartition, Long&gt; writtenOffsets) {
+<span class="fc bfc" id="L580" title="All 2 branches covered.">        for (final Map.Entry&lt;TopicPartition, Long&gt; entry : writtenOffsets.entrySet()) {</span>
+<span class="fc" id="L581">            final StateStoreMetadata store = findStore(entry.getKey());</span>
+
+<span class="pc bpc" id="L583" title="1 of 2 branches missed.">            if (store != null) {</span>
+<span class="nc" id="L584">                store.setOffset(entry.getValue());</span>
+
+<span class="nc" id="L586">                log.debug(&quot;State store {} updated to written offset {} at changelog {}&quot;,</span>
+<span class="nc" id="L587">                        store.stateStore.name(), store.offset, store.changelogPartition);</span>
+            }
+<span class="fc" id="L589">        }</span>
+<span class="fc" id="L590">    }</span>
+
+    @Override
+    public void checkpoint() {
+        // checkpoint those stores that are only logged and persistent to the checkpoint file
+<span class="fc" id="L595">        final Map&lt;TopicPartition, Long&gt; checkpointingOffsets = new HashMap&lt;&gt;();</span>
+<span class="fc bfc" id="L596" title="All 2 branches covered.">        for (final StateStoreMetadata storeMetadata : stores.values()) {</span>
+            // store is logged, persistent, not corrupted, and has a valid current offset
+<span class="pc bpc" id="L598" title="1 of 2 branches missed.">            if (storeMetadata.changelogPartition != null &amp;&amp;</span>
+<span class="pc bpc" id="L599" title="1 of 2 branches missed.">                storeMetadata.stateStore.persistent() &amp;&amp;</span>
+<span class="fc bfc" id="L600" title="All 2 branches covered.">                !storeMetadata.corrupted) {</span>
+
+<span class="fc" id="L602">                final long checkpointableOffset = checkpointableOffsetFromChangelogOffset(storeMetadata.offset);</span>
+<span class="fc" id="L603">                checkpointingOffsets.put(storeMetadata.changelogPartition, checkpointableOffset);</span>
+            }
+<span class="fc" id="L605">        }</span>
+
+<span class="fc" id="L607">        log.debug(&quot;Writing checkpoint: {}&quot;, checkpointingOffsets);</span>
+        try {
+<span class="fc" id="L609">            checkpointFile.write(checkpointingOffsets);</span>
+<span class="nc" id="L610">        } catch (final IOException e) {</span>
+<span class="nc" id="L611">            log.warn(&quot;Failed to write offset checkpoint file to [{}].&quot; +</span>
+                &quot; This may occur if OS cleaned the state.dir in case when it located in ${java.io.tmpdir} directory.&quot; +
+                &quot; This may also occur due to running multiple instances on the same machine using the same state dir.&quot; +
+                &quot; Changing the location of state.dir may resolve the problem.&quot;,
+                checkpointFile, e);
+<span class="fc" id="L616">        }</span>
+<span class="fc" id="L617">    }</span>
+
+    private  TopicPartition getStorePartition(final String storeName) {
+        // NOTE we assume the partition of the topic can always be inferred from the task id;
+        // if user ever use a custom partition grouper (deprecated in KIP-528) this would break and
+        // it is not a regression (it would always break anyways)
+<span class="fc" id="L623">        return new TopicPartition(changelogFor(storeName), taskId.partition());</span>
+    }
+
+    private boolean isLoggingEnabled(final String storeName) {
+        // if the store name does not exist in the changelog map, it means the underlying store
+        // is not log enabled (including global stores)
+<span class="pc bpc" id="L629" title="1 of 2 branches missed.">        return changelogFor(storeName) != null;</span>
+    }
+
+    private StateStoreMetadata findStore(final TopicPartition changelogPartition) {
+<span class="fc" id="L633">        final List&lt;StateStoreMetadata&gt; found = stores.values().stream()</span>
+<span class="fc" id="L634">            .filter(metadata -&gt; changelogPartition.equals(metadata.changelogPartition))</span>
+<span class="fc" id="L635">            .collect(Collectors.toList());</span>
+
+<span class="pc bpc" id="L637" title="1 of 2 branches missed.">        if (found.size() &gt; 1) {</span>
+<span class="nc" id="L638">            throw new IllegalStateException(&quot;Multiple state stores are found for changelog partition &quot; + changelogPartition +</span>
+                &quot;, this should never happen: &quot; + found);
+        }
+
+<span class="pc bpc" id="L642" title="1 of 2 branches missed.">        return found.isEmpty() ? null : found.get(0);</span>
+    }
+
+    // Pass in a sentinel value to checkpoint when the changelog offset is not yet initialized/known
+    private long checkpointableOffsetFromChangelogOffset(final Long offset) {
+<span class="fc bfc" id="L647" title="All 2 branches covered.">        return offset != null ? offset : OFFSET_UNKNOWN;</span>
+    }
+
+    // Convert the written offsets in the checkpoint file back to the changelog offset
+    private Long changelogOffsetFromCheckpointedOffset(final long offset) {
+<span class="pc bpc" id="L652" title="1 of 2 branches missed.">        return offset != OFFSET_UNKNOWN ? offset : null;</span>
+    }
+
+    public TopicPartition registeredChangelogPartitionFor(final String storeName) {
+<span class="nc" id="L656">        final StateStoreMetadata storeMetadata = stores.get(storeName);</span>
+<span class="nc bnc" id="L657" title="All 2 branches missed.">        if (storeMetadata == null) {</span>
+<span class="nc" id="L658">            throw new IllegalStateException(&quot;State store &quot; + storeName</span>
+                + &quot; for which the registered changelog partition should be&quot;
+                + &quot; retrieved has not been registered&quot;
+            );
+        }
+<span class="nc bnc" id="L663" title="All 2 branches missed.">        if (storeMetadata.changelogPartition == null) {</span>
+<span class="nc" id="L664">            throw new IllegalStateException(&quot;Registered state store &quot; + storeName</span>
+                + &quot; does not have a registered changelog partition.&quot;
+                + &quot; This may happen if logging is disabled for the state store.&quot;
+            );
+        }
+<span class="nc" id="L669">        return storeMetadata.changelogPartition;</span>
+    }
+
+    public String changelogFor(final String storeName) {
+<span class="fc" id="L673">        return storeToChangelogTopic.get(storeName);</span>
+    }
+
+    public void deleteCheckPointFileIfEOSEnabled() throws IOException {
+<span class="nc bnc" id="L677" title="All 2 branches missed.">        if (eosEnabled) {</span>
+<span class="nc" id="L678">            checkpointFile.delete();</span>
+        }
+<span class="nc" id="L680">    }</span>
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

@@ -1,0 +1,106 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>RecordDeserializer.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">streams</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.streams.processor.internals</a> &gt; <span class="el_source">RecordDeserializer.java</span></div><h1>RecordDeserializer.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.streams.processor.internals;
+
+import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.kafka.common.metrics.Sensor;
+import org.apache.kafka.common.record.TimestampType;
+import org.apache.kafka.common.utils.LogContext;
+import org.apache.kafka.streams.errors.DeserializationExceptionHandler;
+import org.apache.kafka.streams.errors.StreamsException;
+import org.apache.kafka.streams.processor.ProcessorContext;
+import org.slf4j.Logger;
+
+import java.util.Optional;
+
+import static org.apache.kafka.streams.StreamsConfig.DEFAULT_DESERIALIZATION_EXCEPTION_HANDLER_CLASS_CONFIG;
+
+class RecordDeserializer {
+    private final Logger log;
+    private final SourceNode&lt;?, ?&gt; sourceNode;
+    private final Sensor droppedRecordsSensor;
+    private final DeserializationExceptionHandler deserializationExceptionHandler;
+
+    RecordDeserializer(final SourceNode&lt;?, ?&gt; sourceNode,
+                       final DeserializationExceptionHandler deserializationExceptionHandler,
+                       final LogContext logContext,
+<span class="fc" id="L41">                       final Sensor droppedRecordsSensor) {</span>
+<span class="fc" id="L42">        this.sourceNode = sourceNode;</span>
+<span class="fc" id="L43">        this.deserializationExceptionHandler = deserializationExceptionHandler;</span>
+<span class="fc" id="L44">        this.log = logContext.logger(RecordDeserializer.class);</span>
+<span class="fc" id="L45">        this.droppedRecordsSensor = droppedRecordsSensor;</span>
+<span class="fc" id="L46">    }</span>
+
+    /**
+     * @throws StreamsException if a deserialization error occurs and the deserialization callback returns
+     *                          {@link DeserializationExceptionHandler.DeserializationHandlerResponse#FAIL FAIL}
+     *                          or throws an exception itself
+     */
+    ConsumerRecord&lt;Object, Object&gt; deserialize(final ProcessorContext processorContext,
+                                               final ConsumerRecord&lt;byte[], byte[]&gt; rawRecord) {
+
+        try {
+<span class="fc" id="L57">            return new ConsumerRecord&lt;&gt;(</span>
+<span class="fc" id="L58">                rawRecord.topic(),</span>
+<span class="fc" id="L59">                rawRecord.partition(),</span>
+<span class="fc" id="L60">                rawRecord.offset(),</span>
+<span class="fc" id="L61">                rawRecord.timestamp(),</span>
+                TimestampType.CREATE_TIME,
+<span class="fc" id="L63">                rawRecord.serializedKeySize(),</span>
+<span class="fc" id="L64">                rawRecord.serializedValueSize(),</span>
+<span class="fc" id="L65">                sourceNode.deserializeKey(rawRecord.topic(), rawRecord.headers(), rawRecord.key()),</span>
+<span class="fc" id="L66">                sourceNode.deserializeValue(rawRecord.topic(), rawRecord.headers(), rawRecord.value()),</span>
+<span class="fc" id="L67">                rawRecord.headers(),</span>
+<span class="fc" id="L68">                Optional.empty()</span>
+            );
+<span class="fc" id="L70">        } catch (final Exception deserializationException) {</span>
+            final DeserializationExceptionHandler.DeserializationHandlerResponse response;
+            try {
+<span class="fc" id="L73">                response = deserializationExceptionHandler.handle(processorContext, rawRecord, deserializationException);</span>
+<span class="nc" id="L74">            } catch (final Exception fatalUserException) {</span>
+<span class="nc" id="L75">                log.error(</span>
+                    &quot;Deserialization error callback failed after deserialization error for record {}&quot;,
+                    rawRecord,
+                    deserializationException);
+<span class="nc" id="L79">                throw new StreamsException(&quot;Fatal user code error in deserialization error callback&quot;, fatalUserException);</span>
+<span class="fc" id="L80">            }</span>
+
+<span class="pc bpc" id="L82" title="1 of 2 branches missed.">            if (response == DeserializationExceptionHandler.DeserializationHandlerResponse.FAIL) {</span>
+<span class="nc" id="L83">                throw new StreamsException(&quot;Deserialization exception handler is set to fail upon&quot; +</span>
+                    &quot; a deserialization error. If you would rather have the streaming pipeline&quot; +
+                    &quot; continue after a deserialization error, please set the &quot; +
+                    DEFAULT_DESERIALIZATION_EXCEPTION_HANDLER_CLASS_CONFIG + &quot; appropriately.&quot;,
+                    deserializationException);
+            } else {
+<span class="fc" id="L89">                log.warn(</span>
+                    &quot;Skipping record due to deserialization error. topic=[{}] partition=[{}] offset=[{}]&quot;,
+<span class="fc" id="L91">                    rawRecord.topic(),</span>
+<span class="fc" id="L92">                    rawRecord.partition(),</span>
+<span class="fc" id="L93">                    rawRecord.offset(),</span>
+                    deserializationException
+                );
+<span class="fc" id="L96">                droppedRecordsSensor.record();</span>
+<span class="fc" id="L97">                return null;</span>
+            }
+        }
+    }
+
+    SourceNode&lt;?, ?&gt; sourceNode() {
+<span class="nc" id="L103">        return sourceNode;</span>
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

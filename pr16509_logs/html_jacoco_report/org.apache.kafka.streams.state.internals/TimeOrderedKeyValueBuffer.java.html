@@ -1,0 +1,89 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>TimeOrderedKeyValueBuffer.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">streams</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.streams.state.internals</a> &gt; <span class="el_source">TimeOrderedKeyValueBuffer.java</span></div><h1>TimeOrderedKeyValueBuffer.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.streams.state.internals;
+
+import org.apache.kafka.streams.kstream.internals.Change;
+import org.apache.kafka.streams.processor.StateStore;
+import org.apache.kafka.streams.processor.internals.ProcessorRecordContext;
+import org.apache.kafka.streams.processor.internals.SerdeGetter;
+import org.apache.kafka.streams.state.ValueAndTimestamp;
+
+import java.util.Objects;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
+
+public interface TimeOrderedKeyValueBuffer&lt;K, V&gt; extends StateStore {
+
+    final class Eviction&lt;K, V&gt; {
+        private final K key;
+        private final Change&lt;V&gt; value;
+        private final ProcessorRecordContext recordContext;
+
+<span class="nc" id="L36">        Eviction(final K key, final Change&lt;V&gt; value, final ProcessorRecordContext recordContext) {</span>
+<span class="nc" id="L37">            this.key = key;</span>
+<span class="nc" id="L38">            this.value = value;</span>
+<span class="nc" id="L39">            this.recordContext = recordContext;</span>
+<span class="nc" id="L40">        }</span>
+
+        public K key() {
+<span class="nc" id="L43">            return key;</span>
+        }
+
+        public Change&lt;V&gt; value() {
+<span class="nc" id="L47">            return value;</span>
+        }
+
+        public ProcessorRecordContext recordContext() {
+<span class="nc" id="L51">            return recordContext;</span>
+        }
+
+        @Override
+        public String toString() {
+<span class="nc" id="L56">            return &quot;Eviction{key=&quot; + key + &quot;, value=&quot; + value + &quot;, recordContext=&quot; + recordContext + '}';</span>
+        }
+
+        @Override
+        public boolean equals(final Object o) {
+<span class="nc bnc" id="L61" title="All 2 branches missed.">            if (this == o) return true;</span>
+<span class="nc bnc" id="L62" title="All 4 branches missed.">            if (o == null || getClass() != o.getClass()) return false;</span>
+<span class="nc" id="L63">            final Eviction&lt;?, ?&gt; eviction = (Eviction&lt;?, ?&gt;) o;</span>
+<span class="nc bnc" id="L64" title="All 2 branches missed.">            return Objects.equals(key, eviction.key) &amp;&amp;</span>
+<span class="nc bnc" id="L65" title="All 2 branches missed.">                Objects.equals(value, eviction.value) &amp;&amp;</span>
+<span class="nc bnc" id="L66" title="All 2 branches missed.">                Objects.equals(recordContext, eviction.recordContext);</span>
+        }
+
+        @Override
+        public int hashCode() {
+<span class="nc" id="L71">            return Objects.hash(key, value, recordContext);</span>
+        }
+    }
+
+    void setSerdesIfNull(final SerdeGetter getter);
+
+    void evictWhile(final Supplier&lt;Boolean&gt; predicate, final Consumer&lt;Eviction&lt;K, V&gt;&gt; callback);
+
+    Maybe&lt;ValueAndTimestamp&lt;V&gt;&gt; priorValueForBuffered(K key);
+
+    void put(long time, K key, Change&lt;V&gt; value, ProcessorRecordContext recordContext);
+
+    int numRecords();
+
+    long bufferSize();
+
+    long minTimestamp();
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

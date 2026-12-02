@@ -1,0 +1,711 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>RocksDBStore.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">streams</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.streams.state.internals</a> &gt; <span class="el_source">RocksDBStore.java</span></div><h1>RocksDBStore.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.streams.state.internals;
+
+import org.apache.kafka.common.metrics.Sensor.RecordingLevel;
+import org.apache.kafka.common.serialization.Serializer;
+import org.apache.kafka.common.utils.Bytes;
+import org.apache.kafka.common.utils.Utils;
+import org.apache.kafka.streams.KeyValue;
+import org.apache.kafka.streams.StreamsConfig;
+import org.apache.kafka.streams.errors.InvalidStateStoreException;
+import org.apache.kafka.streams.errors.ProcessorStateException;
+import org.apache.kafka.streams.processor.BatchingStateRestoreCallback;
+import org.apache.kafka.streams.processor.ProcessorContext;
+import org.apache.kafka.streams.processor.StateStore;
+import org.apache.kafka.streams.processor.StateStoreContext;
+import org.apache.kafka.streams.state.KeyValueIterator;
+import org.apache.kafka.streams.state.KeyValueStore;
+import org.apache.kafka.streams.state.RocksDBConfigSetter;
+import org.apache.kafka.streams.state.internals.metrics.RocksDBMetricsRecorder;
+import org.rocksdb.BlockBasedTableConfig;
+import org.rocksdb.BloomFilter;
+import org.rocksdb.Cache;
+import org.rocksdb.ColumnFamilyDescriptor;
+import org.rocksdb.ColumnFamilyHandle;
+import org.rocksdb.ColumnFamilyOptions;
+import org.rocksdb.CompactionStyle;
+import org.rocksdb.CompressionType;
+import org.rocksdb.DBOptions;
+import org.rocksdb.FlushOptions;
+import org.rocksdb.InfoLogLevel;
+import org.rocksdb.LRUCache;
+import org.rocksdb.Options;
+import org.rocksdb.RocksDB;
+import org.rocksdb.RocksDBException;
+import org.rocksdb.RocksIterator;
+import org.rocksdb.Statistics;
+import org.rocksdb.TableFormatConfig;
+import org.rocksdb.WriteBatch;
+import org.rocksdb.WriteOptions;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+
+import static org.apache.kafka.streams.StreamsConfig.METRICS_RECORDING_LEVEL_CONFIG;
+import static org.apache.kafka.streams.processor.internals.ProcessorContextUtils.getMetricsImpl;
+
+/**
+ * A persistent key-value store based on RocksDB.
+ */
+public class RocksDBStore implements KeyValueStore&lt;Bytes, byte[]&gt;, BatchWritingStore {
+<span class="fc" id="L77">    private static final Logger log = LoggerFactory.getLogger(RocksDBStore.class);</span>
+
+<span class="fc" id="L79">    private static final CompressionType COMPRESSION_TYPE = CompressionType.NO_COMPRESSION;</span>
+<span class="fc" id="L80">    private static final CompactionStyle COMPACTION_STYLE = CompactionStyle.UNIVERSAL;</span>
+    private static final long WRITE_BUFFER_SIZE = 16 * 1024 * 1024L;
+    private static final long BLOCK_CACHE_SIZE = 50 * 1024 * 1024L;
+    private static final long BLOCK_SIZE = 4096L;
+    private static final int MAX_WRITE_BUFFERS = 3;
+    private static final String DB_FILE_DIR = &quot;rocksdb&quot;;
+
+    final String name;
+    private final String parentDir;
+<span class="fc" id="L89">    final Set&lt;KeyValueIterator&lt;Bytes, byte[]&gt;&gt; openIterators = Collections.synchronizedSet(new HashSet&lt;&gt;());</span>
+
+    File dbDir;
+    RocksDB db;
+    RocksDBAccessor dbAccessor;
+
+    // the following option objects will be created in openDB and closed in the close() method
+    private RocksDBGenericOptionsToDbOptionsColumnFamilyOptionsAdapter userSpecifiedOptions;
+    WriteOptions wOptions;
+    FlushOptions fOptions;
+    private Cache cache;
+    private BloomFilter filter;
+
+    private RocksDBConfigSetter configSetter;
+<span class="fc" id="L103">    private boolean userSpecifiedStatistics = false;</span>
+
+    private final RocksDBMetricsRecorder metricsRecorder;
+
+<span class="fc" id="L107">    protected volatile boolean open = false;</span>
+
+    RocksDBStore(final String name,
+                 final String metricsScope) {
+<span class="fc" id="L111">        this(name, DB_FILE_DIR, new RocksDBMetricsRecorder(metricsScope, name));</span>
+<span class="fc" id="L112">    }</span>
+
+    RocksDBStore(final String name,
+                 final String parentDir,
+<span class="fc" id="L116">                 final RocksDBMetricsRecorder metricsRecorder) {</span>
+<span class="fc" id="L117">        this.name = name;</span>
+<span class="fc" id="L118">        this.parentDir = parentDir;</span>
+<span class="fc" id="L119">        this.metricsRecorder = metricsRecorder;</span>
+<span class="fc" id="L120">    }</span>
+
+    @SuppressWarnings(&quot;unchecked&quot;)
+    void openDB(final Map&lt;String, Object&gt; configs, final File stateDir) {
+        // initialize the default rocksdb options
+
+<span class="fc" id="L126">        final DBOptions dbOptions = new DBOptions();</span>
+<span class="fc" id="L127">        final ColumnFamilyOptions columnFamilyOptions = new ColumnFamilyOptions();</span>
+<span class="fc" id="L128">        userSpecifiedOptions = new RocksDBGenericOptionsToDbOptionsColumnFamilyOptionsAdapter(dbOptions, columnFamilyOptions);</span>
+
+<span class="fc" id="L130">        final BlockBasedTableConfigWithAccessibleCache tableConfig = new BlockBasedTableConfigWithAccessibleCache();</span>
+<span class="fc" id="L131">        cache = new LRUCache(BLOCK_CACHE_SIZE);</span>
+<span class="fc" id="L132">        tableConfig.setBlockCache(cache);</span>
+<span class="fc" id="L133">        tableConfig.setBlockSize(BLOCK_SIZE);</span>
+
+<span class="fc" id="L135">        filter = new BloomFilter();</span>
+<span class="fc" id="L136">        tableConfig.setFilterPolicy(filter);</span>
+
+<span class="fc" id="L138">        userSpecifiedOptions.optimizeFiltersForHits();</span>
+<span class="fc" id="L139">        userSpecifiedOptions.setTableFormatConfig(tableConfig);</span>
+<span class="fc" id="L140">        userSpecifiedOptions.setWriteBufferSize(WRITE_BUFFER_SIZE);</span>
+<span class="fc" id="L141">        userSpecifiedOptions.setCompressionType(COMPRESSION_TYPE);</span>
+<span class="fc" id="L142">        userSpecifiedOptions.setCompactionStyle(COMPACTION_STYLE);</span>
+<span class="fc" id="L143">        userSpecifiedOptions.setMaxWriteBufferNumber(MAX_WRITE_BUFFERS);</span>
+<span class="fc" id="L144">        userSpecifiedOptions.setCreateIfMissing(true);</span>
+<span class="fc" id="L145">        userSpecifiedOptions.setErrorIfExists(false);</span>
+<span class="fc" id="L146">        userSpecifiedOptions.setInfoLogLevel(InfoLogLevel.ERROR_LEVEL);</span>
+        // this is the recommended way to increase parallelism in RocksDb
+        // note that the current implementation of setIncreaseParallelism affects the number
+        // of compaction threads but not flush threads (the latter remains one). Also
+        // the parallelism value needs to be at least two because of the code in
+        // https://github.com/facebook/rocksdb/blob/62ad0a9b19f0be4cefa70b6b32876e764b7f3c11/util/options.cc#L580
+        // subtracts one from the value passed to determine the number of compaction threads
+        // (this could be a bug in the RocksDB code and their devs have been contacted).
+<span class="fc" id="L154">        userSpecifiedOptions.setIncreaseParallelism(Math.max(Runtime.getRuntime().availableProcessors(), 2));</span>
+
+<span class="fc" id="L156">        wOptions = new WriteOptions();</span>
+<span class="fc" id="L157">        wOptions.setDisableWAL(true);</span>
+
+<span class="fc" id="L159">        fOptions = new FlushOptions();</span>
+<span class="fc" id="L160">        fOptions.setWaitForFlush(true);</span>
+
+<span class="fc" id="L162">        final Class&lt;RocksDBConfigSetter&gt; configSetterClass =</span>
+<span class="fc" id="L163">            (Class&lt;RocksDBConfigSetter&gt;) configs.get(StreamsConfig.ROCKSDB_CONFIG_SETTER_CLASS_CONFIG);</span>
+
+<span class="pc bpc" id="L165" title="1 of 2 branches missed.">        if (configSetterClass != null) {</span>
+<span class="nc" id="L166">            configSetter = Utils.newInstance(configSetterClass);</span>
+<span class="nc" id="L167">            configSetter.setConfig(name, userSpecifiedOptions, configs);</span>
+        }
+
+<span class="fc" id="L170">        dbDir = new File(new File(stateDir, parentDir), name);</span>
+
+        try {
+<span class="fc" id="L173">            Files.createDirectories(dbDir.getParentFile().toPath());</span>
+<span class="fc" id="L174">            Files.createDirectories(dbDir.getAbsoluteFile().toPath());</span>
+<span class="nc" id="L175">        } catch (final IOException fatal) {</span>
+<span class="nc" id="L176">            throw new ProcessorStateException(fatal);</span>
+<span class="fc" id="L177">        }</span>
+
+        // Setup statistics before the database is opened, otherwise the statistics are not updated
+        // with the measurements from Rocks DB
+<span class="fc" id="L181">        maybeSetUpStatistics(configs);</span>
+
+<span class="fc" id="L183">        openRocksDB(dbOptions, columnFamilyOptions);</span>
+<span class="fc" id="L184">        open = true;</span>
+
+<span class="fc" id="L186">        addValueProvidersToMetricsRecorder();</span>
+<span class="fc" id="L187">    }</span>
+
+    private void maybeSetUpStatistics(final Map&lt;String, Object&gt; configs) {
+<span class="pc bpc" id="L190" title="1 of 2 branches missed.">        if (userSpecifiedOptions.statistics() != null) {</span>
+<span class="nc" id="L191">            userSpecifiedStatistics = true;</span>
+        }
+<span class="pc bpc" id="L193" title="1 of 2 branches missed.">        if (!userSpecifiedStatistics &amp;&amp;</span>
+<span class="pc bpc" id="L194" title="1 of 2 branches missed.">            RecordingLevel.forName((String) configs.get(METRICS_RECORDING_LEVEL_CONFIG)) == RecordingLevel.DEBUG) {</span>
+
+            // metrics recorder will clean up statistics object
+<span class="nc" id="L197">            final Statistics statistics = new Statistics();</span>
+<span class="nc" id="L198">            userSpecifiedOptions.setStatistics(statistics);</span>
+        }
+<span class="fc" id="L200">    }</span>
+
+    private void addValueProvidersToMetricsRecorder() {
+<span class="fc" id="L203">        final TableFormatConfig tableFormatConfig = userSpecifiedOptions.tableFormatConfig();</span>
+<span class="pc bpc" id="L204" title="1 of 2 branches missed.">        final Statistics statistics = userSpecifiedStatistics ? null : userSpecifiedOptions.statistics();</span>
+<span class="pc bpc" id="L205" title="1 of 2 branches missed.">        if (tableFormatConfig instanceof BlockBasedTableConfigWithAccessibleCache) {</span>
+<span class="fc" id="L206">            final Cache cache = ((BlockBasedTableConfigWithAccessibleCache) tableFormatConfig).blockCache();</span>
+<span class="fc" id="L207">            metricsRecorder.addValueProviders(name, db, cache, statistics);</span>
+<span class="pc bnc" id="L208" title="All 2 branches missed.">        } else if (tableFormatConfig instanceof BlockBasedTableConfig) {</span>
+<span class="nc" id="L209">            throw new ProcessorStateException(&quot;The used block-based table format configuration does not expose the &quot; +</span>
+                &quot;block cache. Use the BlockBasedTableConfig instance provided by Options#tableFormatConfig() to configure &quot; +
+                &quot;the block-based table format of RocksDB. Do not provide a new instance of BlockBasedTableConfig to &quot; +
+                &quot;the RocksDB options.&quot;);
+        } else {
+<span class="nc" id="L214">            metricsRecorder.addValueProviders(name, db, null, statistics);</span>
+        }
+<span class="fc" id="L216">    }</span>
+
+    void openRocksDB(final DBOptions dbOptions,
+                     final ColumnFamilyOptions columnFamilyOptions) {
+<span class="fc" id="L220">        final List&lt;ColumnFamilyDescriptor&gt; columnFamilyDescriptors</span>
+<span class="fc" id="L221">            = Collections.singletonList(new ColumnFamilyDescriptor(RocksDB.DEFAULT_COLUMN_FAMILY, columnFamilyOptions));</span>
+<span class="fc" id="L222">        final List&lt;ColumnFamilyHandle&gt; columnFamilies = new ArrayList&lt;&gt;(columnFamilyDescriptors.size());</span>
+
+        try {
+<span class="fc" id="L225">            db = RocksDB.open(dbOptions, dbDir.getAbsolutePath(), columnFamilyDescriptors, columnFamilies);</span>
+<span class="fc" id="L226">            dbAccessor = new SingleColumnFamilyAccessor(columnFamilies.get(0));</span>
+<span class="nc" id="L227">        } catch (final RocksDBException e) {</span>
+<span class="nc" id="L228">            throw new ProcessorStateException(&quot;Error opening store &quot; + name + &quot; at location &quot; + dbDir.toString(), e);</span>
+<span class="fc" id="L229">        }</span>
+<span class="fc" id="L230">    }</span>
+
+    @Deprecated
+    @Override
+    public void init(final ProcessorContext context,
+                     final StateStore root) {
+        // open the DB dir
+<span class="nc" id="L237">        metricsRecorder.init(getMetricsImpl(context), context.taskId());</span>
+<span class="nc" id="L238">        openDB(context.appConfigs(), context.stateDir());</span>
+
+        // value getter should always read directly from rocksDB
+        // since it is only for values that are already flushed
+<span class="nc" id="L242">        context.register(root, new RocksDBBatchingRestoreCallback(this));</span>
+<span class="nc" id="L243">    }</span>
+
+    @Override
+    public void init(final StateStoreContext context,
+                     final StateStore root) {
+        // open the DB dir
+<span class="fc" id="L249">        metricsRecorder.init(getMetricsImpl(context), context.taskId());</span>
+<span class="fc" id="L250">        openDB(context.appConfigs(), context.stateDir());</span>
+
+        // value getter should always read directly from rocksDB
+        // since it is only for values that are already flushed
+<span class="fc" id="L254">        context.register(root, new RocksDBBatchingRestoreCallback(this));</span>
+<span class="fc" id="L255">    }</span>
+
+    @Override
+    public String name() {
+<span class="fc" id="L259">        return name;</span>
+    }
+
+    @Override
+    public boolean persistent() {
+<span class="fc" id="L264">        return true;</span>
+    }
+
+    @Override
+    public boolean isOpen() {
+<span class="fc" id="L269">        return open;</span>
+    }
+
+    private void validateStoreOpen() {
+<span class="pc bpc" id="L273" title="1 of 2 branches missed.">        if (!open) {</span>
+<span class="nc" id="L274">            throw new InvalidStateStoreException(&quot;Store &quot; + name + &quot; is currently closed&quot;);</span>
+        }
+<span class="fc" id="L276">    }</span>
+
+    @Override
+    public synchronized void put(final Bytes key,
+                                 final byte[] value) {
+<span class="nc" id="L281">        Objects.requireNonNull(key, &quot;key cannot be null&quot;);</span>
+<span class="nc" id="L282">        validateStoreOpen();</span>
+<span class="nc" id="L283">        dbAccessor.put(key.get(), value);</span>
+<span class="nc" id="L284">    }</span>
+
+    @Override
+    public synchronized byte[] putIfAbsent(final Bytes key,
+                                           final byte[] value) {
+<span class="nc" id="L289">        Objects.requireNonNull(key, &quot;key cannot be null&quot;);</span>
+<span class="nc" id="L290">        final byte[] originalValue = get(key);</span>
+<span class="nc bnc" id="L291" title="All 2 branches missed.">        if (originalValue == null) {</span>
+<span class="nc" id="L292">            put(key, value);</span>
+        }
+<span class="nc" id="L294">        return originalValue;</span>
+    }
+
+    @Override
+    public void putAll(final List&lt;KeyValue&lt;Bytes, byte[]&gt;&gt; entries) {
+<span class="nc" id="L299">        try (final WriteBatch batch = new WriteBatch()) {</span>
+<span class="nc" id="L300">            dbAccessor.prepareBatch(entries, batch);</span>
+<span class="nc" id="L301">            write(batch);</span>
+<span class="nc" id="L302">        } catch (final RocksDBException e) {</span>
+<span class="nc" id="L303">            throw new ProcessorStateException(&quot;Error while batch writing to store &quot; + name, e);</span>
+<span class="nc" id="L304">        }</span>
+<span class="nc" id="L305">    }</span>
+
+    @Override
+    public &lt;PS extends Serializer&lt;P&gt;, P&gt; KeyValueIterator&lt;Bytes, byte[]&gt; prefixScan(final P prefix,
+                                                                                    final PS prefixKeySerializer) {
+<span class="nc" id="L310">        validateStoreOpen();</span>
+<span class="nc" id="L311">        Objects.requireNonNull(prefix, &quot;prefix cannot be null&quot;);</span>
+<span class="nc" id="L312">        Objects.requireNonNull(prefixKeySerializer, &quot;prefixKeySerializer cannot be null&quot;);</span>
+<span class="nc" id="L313">        final Bytes prefixBytes = Bytes.wrap(prefixKeySerializer.serialize(null, prefix));</span>
+
+<span class="nc" id="L315">        final KeyValueIterator&lt;Bytes, byte[]&gt; rocksDbPrefixSeekIterator = dbAccessor.prefixScan(prefixBytes);</span>
+<span class="nc" id="L316">        openIterators.add(rocksDbPrefixSeekIterator);</span>
+
+<span class="nc" id="L318">        return rocksDbPrefixSeekIterator;</span>
+    }
+
+    @Override
+    public synchronized byte[] get(final Bytes key) {
+<span class="nc" id="L323">        validateStoreOpen();</span>
+        try {
+<span class="nc" id="L325">            return dbAccessor.get(key.get());</span>
+<span class="nc" id="L326">        } catch (final RocksDBException e) {</span>
+            // String format is happening in wrapping stores. So formatted message is thrown from wrapping stores.
+<span class="nc" id="L328">            throw new ProcessorStateException(&quot;Error while getting value for key from store &quot; + name, e);</span>
+        }
+    }
+
+    @Override
+    public synchronized byte[] delete(final Bytes key) {
+<span class="nc" id="L334">        Objects.requireNonNull(key, &quot;key cannot be null&quot;);</span>
+        final byte[] oldValue;
+        try {
+<span class="nc" id="L337">            oldValue = dbAccessor.getOnly(key.get());</span>
+<span class="nc" id="L338">        } catch (final RocksDBException e) {</span>
+            // String format is happening in wrapping stores. So formatted message is thrown from wrapping stores.
+<span class="nc" id="L340">            throw new ProcessorStateException(&quot;Error while getting value for key from store &quot; + name, e);</span>
+<span class="nc" id="L341">        }</span>
+<span class="nc" id="L342">        put(key, null);</span>
+<span class="nc" id="L343">        return oldValue;</span>
+    }
+
+    void deleteRange(final Bytes keyFrom, final Bytes keyTo) {
+<span class="nc" id="L347">        Objects.requireNonNull(keyFrom, &quot;keyFrom cannot be null&quot;);</span>
+<span class="nc" id="L348">        Objects.requireNonNull(keyTo, &quot;keyTo cannot be null&quot;);</span>
+
+<span class="nc" id="L350">        validateStoreOpen();</span>
+
+        // End of key is exclusive, so we increment it by 1 byte to make keyTo inclusive
+<span class="nc" id="L353">        dbAccessor.deleteRange(keyFrom.get(), Bytes.increment(keyTo).get());</span>
+<span class="nc" id="L354">    }</span>
+
+    @Override
+    public synchronized KeyValueIterator&lt;Bytes, byte[]&gt; range(final Bytes from,
+                                                              final Bytes to) {
+<span class="nc" id="L359">        return range(from, to, true);</span>
+    }
+
+    @Override
+    public synchronized KeyValueIterator&lt;Bytes, byte[]&gt; reverseRange(final Bytes from,
+                                                                     final Bytes to) {
+<span class="nc" id="L365">        return range(from, to, false);</span>
+    }
+
+    KeyValueIterator&lt;Bytes, byte[]&gt; range(final Bytes from,
+                                          final Bytes to,
+                                          final boolean forward) {
+<span class="nc" id="L371">        Objects.requireNonNull(from, &quot;from cannot be null&quot;);</span>
+<span class="nc" id="L372">        Objects.requireNonNull(to, &quot;to cannot be null&quot;);</span>
+
+<span class="nc bnc" id="L374" title="All 2 branches missed.">        if (from.compareTo(to) &gt; 0) {</span>
+<span class="nc" id="L375">            log.warn(&quot;Returning empty iterator for fetch with invalid key range: from &gt; to. &quot;</span>
+                + &quot;This may be due to range arguments set in the wrong order, &quot; +
+                &quot;or serdes that don't preserve ordering when lexicographically comparing the serialized bytes. &quot; +
+                &quot;Note that the built-in numerical serdes do not follow this for negative numbers&quot;);
+<span class="nc" id="L379">            return KeyValueIterators.emptyIterator();</span>
+        }
+
+<span class="nc" id="L382">        validateStoreOpen();</span>
+
+<span class="nc" id="L384">        final KeyValueIterator&lt;Bytes, byte[]&gt; rocksDBRangeIterator = dbAccessor.range(from, to, forward);</span>
+<span class="nc" id="L385">        openIterators.add(rocksDBRangeIterator);</span>
+
+<span class="nc" id="L387">        return rocksDBRangeIterator;</span>
+    }
+
+    @Override
+    public synchronized KeyValueIterator&lt;Bytes, byte[]&gt; all() {
+<span class="nc" id="L392">        return all(true);</span>
+    }
+
+    @Override
+    public KeyValueIterator&lt;Bytes, byte[]&gt; reverseAll() {
+<span class="nc" id="L397">        return all(false);</span>
+    }
+
+    KeyValueIterator&lt;Bytes, byte[]&gt; all(final boolean forward) {
+<span class="nc" id="L401">        validateStoreOpen();</span>
+<span class="nc" id="L402">        final KeyValueIterator&lt;Bytes, byte[]&gt; rocksDbIterator = dbAccessor.all(forward);</span>
+<span class="nc" id="L403">        openIterators.add(rocksDbIterator);</span>
+<span class="nc" id="L404">        return rocksDbIterator;</span>
+    }
+
+    /**
+     * Return an approximate count of key-value mappings in this store.
+     *
+     * &lt;code&gt;RocksDB&lt;/code&gt; cannot return an exact entry count without doing a
+     * full scan, so this method relies on the &lt;code&gt;rocksdb.estimate-num-keys&lt;/code&gt;
+     * property to get an approximate count. The returned size also includes
+     * a count of dirty keys in the store's in-memory cache, which may lead to some
+     * double-counting of entries and inflate the estimate.
+     *
+     * @return an approximate count of key-value mappings in the store.
+     */
+    @Override
+    public long approximateNumEntries() {
+<span class="fc" id="L420">        validateStoreOpen();</span>
+        final long numEntries;
+        try {
+<span class="fc" id="L423">            numEntries = dbAccessor.approximateNumEntries();</span>
+<span class="nc" id="L424">        } catch (final RocksDBException e) {</span>
+<span class="nc" id="L425">            throw new ProcessorStateException(&quot;Error fetching property from store &quot; + name, e);</span>
+<span class="fc" id="L426">        }</span>
+<span class="pc bpc" id="L427" title="1 of 2 branches missed.">        if (isOverflowing(numEntries)) {</span>
+<span class="nc" id="L428">            return Long.MAX_VALUE;</span>
+        }
+<span class="fc" id="L430">        return numEntries;</span>
+    }
+
+    private boolean isOverflowing(final long value) {
+        // RocksDB returns an unsigned 8-byte integer, which could overflow long
+        // and manifest as a negative value.
+<span class="pc bpc" id="L436" title="1 of 2 branches missed.">        return value &lt; 0;</span>
+    }
+
+    @Override
+    public synchronized void flush() {
+<span class="pc bpc" id="L441" title="1 of 2 branches missed.">        if (db == null) {</span>
+<span class="nc" id="L442">            return;</span>
+        }
+        try {
+<span class="fc" id="L445">            dbAccessor.flush();</span>
+<span class="nc" id="L446">        } catch (final RocksDBException e) {</span>
+<span class="nc" id="L447">            throw new ProcessorStateException(&quot;Error while executing flush from store &quot; + name, e);</span>
+<span class="fc" id="L448">        }</span>
+<span class="fc" id="L449">    }</span>
+
+    @Override
+    public void addToBatch(final KeyValue&lt;byte[], byte[]&gt; record,
+                           final WriteBatch batch) throws RocksDBException {
+<span class="nc" id="L454">        dbAccessor.addToBatch(record.key, record.value, batch);</span>
+<span class="nc" id="L455">    }</span>
+
+    @Override
+    public void write(final WriteBatch batch) throws RocksDBException {
+<span class="fc" id="L459">        db.write(wOptions, batch);</span>
+<span class="fc" id="L460">    }</span>
+
+    @Override
+    public synchronized void close() {
+<span class="pc bpc" id="L464" title="1 of 2 branches missed.">        if (!open) {</span>
+<span class="nc" id="L465">            return;</span>
+        }
+
+<span class="fc" id="L468">        open = false;</span>
+<span class="fc" id="L469">        closeOpenIterators();</span>
+
+<span class="pc bpc" id="L471" title="1 of 2 branches missed.">        if (configSetter != null) {</span>
+<span class="nc" id="L472">            configSetter.close(name, userSpecifiedOptions);</span>
+<span class="nc" id="L473">            configSetter = null;</span>
+        }
+
+<span class="fc" id="L476">        metricsRecorder.removeValueProviders(name);</span>
+
+        // Important: do not rearrange the order in which the below objects are closed!
+        // Order of closing must follow: ColumnFamilyHandle &gt; RocksDB &gt; DBOptions &gt; ColumnFamilyOptions
+<span class="fc" id="L480">        dbAccessor.close();</span>
+<span class="fc" id="L481">        db.close();</span>
+<span class="fc" id="L482">        userSpecifiedOptions.close();</span>
+<span class="fc" id="L483">        wOptions.close();</span>
+<span class="fc" id="L484">        fOptions.close();</span>
+<span class="fc" id="L485">        filter.close();</span>
+<span class="fc" id="L486">        cache.close();</span>
+
+<span class="fc" id="L488">        dbAccessor = null;</span>
+<span class="fc" id="L489">        userSpecifiedOptions = null;</span>
+<span class="fc" id="L490">        wOptions = null;</span>
+<span class="fc" id="L491">        fOptions = null;</span>
+<span class="fc" id="L492">        db = null;</span>
+<span class="fc" id="L493">        filter = null;</span>
+<span class="fc" id="L494">        cache = null;</span>
+<span class="fc" id="L495">    }</span>
+
+    private void closeOpenIterators() {
+        final HashSet&lt;KeyValueIterator&lt;Bytes, byte[]&gt;&gt; iterators;
+<span class="fc" id="L499">        synchronized (openIterators) {</span>
+<span class="fc" id="L500">            iterators = new HashSet&lt;&gt;(openIterators);</span>
+<span class="fc" id="L501">        }</span>
+<span class="pc bpc" id="L502" title="1 of 2 branches missed.">        if (iterators.size() != 0) {</span>
+<span class="nc" id="L503">            log.warn(&quot;Closing {} open iterators for store {}&quot;, iterators.size(), name);</span>
+<span class="nc bnc" id="L504" title="All 2 branches missed.">            for (final KeyValueIterator&lt;Bytes, byte[]&gt; iterator : iterators) {</span>
+<span class="nc" id="L505">                iterator.close();</span>
+<span class="nc" id="L506">            }</span>
+        }
+<span class="fc" id="L508">    }</span>
+
+    interface RocksDBAccessor {
+
+        void put(final byte[] key,
+                 final byte[] value);
+
+        void prepareBatch(final List&lt;KeyValue&lt;Bytes, byte[]&gt;&gt; entries,
+                          final WriteBatch batch) throws RocksDBException;
+
+        byte[] get(final byte[] key) throws RocksDBException;
+
+        /**
+         * In contrast to get(), we don't migrate the key to new CF.
+         * &lt;p&gt;
+         * Use for get() within delete() -- no need to migrate, as it's deleted anyway
+         */
+        byte[] getOnly(final byte[] key) throws RocksDBException;
+
+        KeyValueIterator&lt;Bytes, byte[]&gt; range(final Bytes from,
+                                              final Bytes to,
+                                              final boolean forward);
+
+        /**
+         * Deletes keys entries in the range ['from', 'to'], including 'from' and excluding 'to'.
+         */
+        void deleteRange(final byte[] from,
+                         final byte[] to);
+
+        KeyValueIterator&lt;Bytes, byte[]&gt; all(final boolean forward);
+
+        KeyValueIterator&lt;Bytes, byte[]&gt; prefixScan(final Bytes prefix);
+
+        long approximateNumEntries() throws RocksDBException;
+
+        void flush() throws RocksDBException;
+
+        void prepareBatchForRestore(final Collection&lt;KeyValue&lt;byte[], byte[]&gt;&gt; records,
+                                    final WriteBatch batch) throws RocksDBException;
+
+        void addToBatch(final byte[] key,
+                        final byte[] value,
+                        final WriteBatch batch) throws RocksDBException;
+
+        void close();
+    }
+
+    class SingleColumnFamilyAccessor implements RocksDBAccessor {
+        private final ColumnFamilyHandle columnFamily;
+
+<span class="fc" id="L558">        SingleColumnFamilyAccessor(final ColumnFamilyHandle columnFamily) {</span>
+<span class="fc" id="L559">            this.columnFamily = columnFamily;</span>
+<span class="fc" id="L560">        }</span>
+
+        @Override
+        public void put(final byte[] key,
+                        final byte[] value) {
+<span class="nc bnc" id="L565" title="All 2 branches missed.">            if (value == null) {</span>
+                try {
+<span class="nc" id="L567">                    db.delete(columnFamily, wOptions, key);</span>
+<span class="nc" id="L568">                } catch (final RocksDBException e) {</span>
+                    // String format is happening in wrapping stores. So formatted message is thrown from wrapping stores.
+<span class="nc" id="L570">                    throw new ProcessorStateException(&quot;Error while removing key from store &quot; + name, e);</span>
+<span class="nc" id="L571">                }</span>
+            } else {
+                try {
+<span class="nc" id="L574">                    db.put(columnFamily, wOptions, key, value);</span>
+<span class="nc" id="L575">                } catch (final RocksDBException e) {</span>
+                    // String format is happening in wrapping stores. So formatted message is thrown from wrapping stores.
+<span class="nc" id="L577">                    throw new ProcessorStateException(&quot;Error while putting key/value into store &quot; + name, e);</span>
+<span class="nc" id="L578">                }</span>
+            }
+<span class="nc" id="L580">        }</span>
+
+        @Override
+        public void prepareBatch(final List&lt;KeyValue&lt;Bytes, byte[]&gt;&gt; entries,
+                                 final WriteBatch batch) throws RocksDBException {
+<span class="nc bnc" id="L585" title="All 2 branches missed.">            for (final KeyValue&lt;Bytes, byte[]&gt; entry : entries) {</span>
+<span class="nc" id="L586">                Objects.requireNonNull(entry.key, &quot;key cannot be null&quot;);</span>
+<span class="nc" id="L587">                addToBatch(entry.key.get(), entry.value, batch);</span>
+<span class="nc" id="L588">            }</span>
+<span class="nc" id="L589">        }</span>
+
+        @Override
+        public byte[] get(final byte[] key) throws RocksDBException {
+<span class="nc" id="L593">            return db.get(columnFamily, key);</span>
+        }
+
+        @Override
+        public byte[] getOnly(final byte[] key) throws RocksDBException {
+<span class="nc" id="L598">            return db.get(columnFamily, key);</span>
+        }
+
+        @Override
+        public KeyValueIterator&lt;Bytes, byte[]&gt; range(final Bytes from,
+                                                     final Bytes to,
+                                                     final boolean forward) {
+<span class="nc" id="L605">            return new RocksDBRangeIterator(</span>
+                name,
+<span class="nc" id="L607">                db.newIterator(columnFamily),</span>
+                openIterators,
+                from,
+                to,
+                forward,
+                true
+            );
+        }
+
+        @Override
+        public void deleteRange(final byte[] from, final byte[] to) {
+            try {
+<span class="nc" id="L619">                db.deleteRange(columnFamily, wOptions, from, to);</span>
+<span class="nc" id="L620">            } catch (final RocksDBException e) {</span>
+                // String format is happening in wrapping stores. So formatted message is thrown from wrapping stores.
+<span class="nc" id="L622">                throw new ProcessorStateException(&quot;Error while removing key from store &quot; + name, e);</span>
+<span class="nc" id="L623">            }</span>
+<span class="nc" id="L624">        }</span>
+
+        @Override
+        public KeyValueIterator&lt;Bytes, byte[]&gt; all(final boolean forward) {
+<span class="nc" id="L628">            final RocksIterator innerIterWithTimestamp = db.newIterator(columnFamily);</span>
+<span class="nc bnc" id="L629" title="All 2 branches missed.">            if (forward) {</span>
+<span class="nc" id="L630">                innerIterWithTimestamp.seekToFirst();</span>
+            } else {
+<span class="nc" id="L632">                innerIterWithTimestamp.seekToLast();</span>
+            }
+<span class="nc" id="L634">            return new RocksDbIterator(name, innerIterWithTimestamp, openIterators, forward);</span>
+        }
+
+        @Override
+        public KeyValueIterator&lt;Bytes, byte[]&gt; prefixScan(final Bytes prefix) {
+<span class="nc" id="L639">            final Bytes to = Bytes.increment(prefix);</span>
+<span class="nc" id="L640">            return new RocksDBRangeIterator(</span>
+                name,
+<span class="nc" id="L642">                db.newIterator(columnFamily),</span>
+                openIterators,
+                prefix,
+                to,
+                true,
+                false
+            );
+        }
+
+        @Override
+        public long approximateNumEntries() throws RocksDBException {
+<span class="fc" id="L653">            return db.getLongProperty(columnFamily, &quot;rocksdb.estimate-num-keys&quot;);</span>
+        }
+
+        @Override
+        public void flush() throws RocksDBException {
+<span class="fc" id="L658">            db.flush(fOptions, columnFamily);</span>
+<span class="fc" id="L659">        }</span>
+
+        @Override
+        public void prepareBatchForRestore(final Collection&lt;KeyValue&lt;byte[], byte[]&gt;&gt; records,
+                                           final WriteBatch batch) throws RocksDBException {
+<span class="fc bfc" id="L664" title="All 2 branches covered.">            for (final KeyValue&lt;byte[], byte[]&gt; record : records) {</span>
+<span class="fc" id="L665">                addToBatch(record.key, record.value, batch);</span>
+<span class="fc" id="L666">            }</span>
+<span class="fc" id="L667">        }</span>
+
+        @Override
+        public void addToBatch(final byte[] key,
+                               final byte[] value,
+                               final WriteBatch batch) throws RocksDBException {
+<span class="pc bpc" id="L673" title="1 of 2 branches missed.">            if (value == null) {</span>
+<span class="nc" id="L674">                batch.delete(columnFamily, key);</span>
+            } else {
+<span class="fc" id="L676">                batch.put(columnFamily, key, value);</span>
+            }
+<span class="fc" id="L678">        }</span>
+
+        @Override
+        public void close() {
+<span class="fc" id="L682">            columnFamily.close();</span>
+<span class="fc" id="L683">        }</span>
+    }
+
+    // not private for testing
+    static class RocksDBBatchingRestoreCallback implements BatchingStateRestoreCallback {
+
+        private final RocksDBStore rocksDBStore;
+
+<span class="fc" id="L691">        RocksDBBatchingRestoreCallback(final RocksDBStore rocksDBStore) {</span>
+<span class="fc" id="L692">            this.rocksDBStore = rocksDBStore;</span>
+<span class="fc" id="L693">        }</span>
+
+        @Override
+        public void restoreAll(final Collection&lt;KeyValue&lt;byte[], byte[]&gt;&gt; records) {
+<span class="fc" id="L697">            try (final WriteBatch batch = new WriteBatch()) {</span>
+<span class="fc" id="L698">                rocksDBStore.dbAccessor.prepareBatchForRestore(records, batch);</span>
+<span class="fc" id="L699">                rocksDBStore.write(batch);</span>
+<span class="nc" id="L700">            } catch (final RocksDBException e) {</span>
+<span class="nc" id="L701">                throw new ProcessorStateException(&quot;Error restoring batch to store &quot; + rocksDBStore.name, e);</span>
+<span class="fc" id="L702">            }</span>
+<span class="fc" id="L703">        }</span>
+    }
+
+    // for testing
+    public Options getOptions() {
+<span class="nc" id="L708">        return userSpecifiedOptions;</span>
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

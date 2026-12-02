@@ -1,0 +1,333 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>ProcessorContextImpl.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">streams</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.streams.processor.internals</a> &gt; <span class="el_source">ProcessorContextImpl.java</span></div><h1>ProcessorContextImpl.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.streams.processor.internals;
+
+import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.utils.Bytes;
+import org.apache.kafka.streams.StreamsConfig;
+import org.apache.kafka.streams.errors.StreamsException;
+import org.apache.kafka.streams.processor.Cancellable;
+import org.apache.kafka.streams.processor.PunctuationType;
+import org.apache.kafka.streams.processor.Punctuator;
+import org.apache.kafka.streams.processor.StateStore;
+import org.apache.kafka.streams.processor.TaskId;
+import org.apache.kafka.streams.processor.To;
+import org.apache.kafka.streams.processor.api.Record;
+import org.apache.kafka.streams.processor.internals.Task.TaskType;
+import org.apache.kafka.streams.processor.internals.metrics.StreamsMetricsImpl;
+import org.apache.kafka.streams.state.internals.ThreadCache;
+import org.apache.kafka.streams.state.internals.ThreadCache.DirtyEntryFlushListener;
+
+import java.time.Duration;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+import static org.apache.kafka.streams.internals.ApiUtils.prepareMillisCheckFailMsgPrefix;
+import static org.apache.kafka.streams.internals.ApiUtils.validateMillisecondDuration;
+import static org.apache.kafka.streams.processor.internals.AbstractReadOnlyDecorator.getReadOnlyStore;
+import static org.apache.kafka.streams.processor.internals.AbstractReadWriteDecorator.getReadWriteStore;
+
+public class ProcessorContextImpl extends AbstractProcessorContext&lt;Object, Object&gt; implements RecordCollector.Supplier {
+    // the below are null for standby tasks
+    private StreamTask streamTask;
+    private RecordCollector collector;
+
+    private final ProcessorStateManager stateManager;
+
+<span class="fc" id="L52">    final Map&lt;String, DirtyEntryFlushListener&gt; cacheNameToFlushListener = new HashMap&lt;&gt;();</span>
+
+    public ProcessorContextImpl(final TaskId id,
+                                final StreamsConfig config,
+                                final ProcessorStateManager stateMgr,
+                                final StreamsMetricsImpl metrics,
+                                final ThreadCache cache) {
+<span class="fc" id="L59">        super(id, config, metrics, cache);</span>
+<span class="fc" id="L60">        stateManager = stateMgr;</span>
+<span class="fc" id="L61">    }</span>
+
+    @Override
+    public void transitionToActive(final StreamTask streamTask, final RecordCollector recordCollector, final ThreadCache newCache) {
+<span class="pc bpc" id="L65" title="1 of 2 branches missed.">        if (stateManager.taskType() != TaskType.ACTIVE) {</span>
+<span class="nc" id="L66">            throw new IllegalStateException(&quot;Tried to transition processor context to active but the state manager's &quot; +</span>
+<span class="nc" id="L67">                                                &quot;type was &quot; + stateManager.taskType());</span>
+        }
+<span class="fc" id="L69">        this.streamTask = streamTask;</span>
+<span class="fc" id="L70">        this.collector = recordCollector;</span>
+<span class="fc" id="L71">        this.cache = newCache;</span>
+<span class="fc" id="L72">        addAllFlushListenersToNewCache();</span>
+<span class="fc" id="L73">    }</span>
+
+    @Override
+    public void transitionToStandby(final ThreadCache newCache) {
+<span class="pc bpc" id="L77" title="1 of 2 branches missed.">        if (stateManager.taskType() != TaskType.STANDBY) {</span>
+<span class="nc" id="L78">            throw new IllegalStateException(&quot;Tried to transition processor context to standby but the state manager's &quot; +</span>
+<span class="nc" id="L79">                                                &quot;type was &quot; + stateManager.taskType());</span>
+        }
+<span class="fc" id="L81">        this.streamTask = null;</span>
+<span class="fc" id="L82">        this.collector = null;</span>
+<span class="fc" id="L83">        this.cache = newCache;</span>
+<span class="fc" id="L84">        addAllFlushListenersToNewCache();</span>
+<span class="fc" id="L85">    }</span>
+
+    @Override
+    public void registerCacheFlushListener(final String namespace, final DirtyEntryFlushListener listener) {
+<span class="fc" id="L89">        cacheNameToFlushListener.put(namespace, listener);</span>
+<span class="fc" id="L90">        cache.addDirtyEntryFlushListener(namespace, listener);</span>
+<span class="fc" id="L91">    }</span>
+
+    private void addAllFlushListenersToNewCache() {
+<span class="pc bpc" id="L94" title="1 of 2 branches missed.">        for (final Map.Entry&lt;String, DirtyEntryFlushListener&gt; cacheEntry : cacheNameToFlushListener.entrySet()) {</span>
+<span class="nc" id="L95">            cache.addDirtyEntryFlushListener(cacheEntry.getKey(), cacheEntry.getValue());</span>
+<span class="nc" id="L96">        }</span>
+<span class="fc" id="L97">    }</span>
+
+    @Override
+    public ProcessorStateManager stateManager() {
+<span class="fc" id="L101">        return stateManager;</span>
+    }
+
+    @Override
+    public RecordCollector recordCollector() {
+<span class="fc" id="L106">        return collector;</span>
+    }
+
+    @Override
+    public void logChange(final String storeName,
+                          final Bytes key,
+                          final byte[] value,
+                          final long timestamp) {
+<span class="nc" id="L114">        throwUnsupportedOperationExceptionIfStandby(&quot;logChange&quot;);</span>
+
+<span class="nc" id="L116">        final TopicPartition changelogPartition = stateManager().registeredChangelogPartitionFor(storeName);</span>
+
+        // Sending null headers to changelog topics (KIP-244)
+<span class="nc" id="L119">        collector.send(</span>
+<span class="nc" id="L120">            changelogPartition.topic(),</span>
+            key,
+            value,
+            null,
+<span class="nc" id="L124">            changelogPartition.partition(),</span>
+<span class="nc" id="L125">            timestamp,</span>
+            BYTES_KEY_SERIALIZER,
+            BYTEARRAY_VALUE_SERIALIZER
+        );
+<span class="nc" id="L129">    }</span>
+
+    /**
+     * @throws StreamsException if an attempt is made to access this state store from an unknown node
+     * @throws UnsupportedOperationException if the current streamTask type is standby
+     */
+    @SuppressWarnings(&quot;unchecked&quot;)
+    @Override
+    public &lt;S extends StateStore&gt; S  getStateStore(final String name) {
+<span class="nc" id="L138">        throwUnsupportedOperationExceptionIfStandby(&quot;getStateStore&quot;);</span>
+<span class="nc bnc" id="L139" title="All 2 branches missed.">        if (currentNode() == null) {</span>
+<span class="nc" id="L140">            throw new StreamsException(&quot;Accessing from an unknown node&quot;);</span>
+        }
+
+<span class="nc" id="L143">        final StateStore globalStore = stateManager.getGlobalStore(name);</span>
+<span class="nc bnc" id="L144" title="All 2 branches missed.">        if (globalStore != null) {</span>
+<span class="nc" id="L145">            return (S) getReadOnlyStore(globalStore);</span>
+        }
+
+<span class="nc bnc" id="L148" title="All 2 branches missed.">        if (!currentNode().stateStores.contains(name)) {</span>
+<span class="nc" id="L149">            throw new StreamsException(&quot;Processor &quot; + currentNode().name() + &quot; has no access to StateStore &quot; + name +</span>
+                &quot; as the store is not connected to the processor. If you add stores manually via '.addStateStore()' &quot; +
+                &quot;make sure to connect the added store to the processor by providing the processor name to &quot; +
+                &quot;'.addStateStore()' or connect them via '.connectProcessorAndStateStores()'. &quot; +
+                &quot;DSL users need to provide the store name to '.process()', '.transform()', or '.transformValues()' &quot; +
+                &quot;to connect the store to the corresponding operator, or they can provide a StoreBuilder by implementing &quot; +
+                &quot;the stores() method on the Supplier itself. If you do not add stores manually, &quot; +
+                &quot;please file a bug report at https://issues.apache.org/jira/projects/KAFKA.&quot;);
+        }
+
+<span class="nc" id="L159">        final StateStore store = stateManager.getStore(name);</span>
+<span class="nc" id="L160">        return (S) getReadWriteStore(store);</span>
+    }
+
+    @Override
+    public &lt;K, V&gt; void forward(final K key,
+                               final V value) {
+<span class="fc" id="L166">        final Record&lt;K, V&gt; toForward = new Record&lt;&gt;(</span>
+            key,
+            value,
+<span class="fc" id="L169">            timestamp(),</span>
+<span class="fc" id="L170">            headers()</span>
+        );
+<span class="fc" id="L172">        forward(toForward);</span>
+<span class="fc" id="L173">    }</span>
+
+    @Override
+    public &lt;K, V&gt; void forward(final K key,
+                               final V value,
+                               final To to) {
+<span class="nc" id="L179">        final ToInternal toInternal = new ToInternal(to);</span>
+<span class="nc" id="L180">        final Record&lt;K, V&gt; toForward = new Record&lt;&gt;(</span>
+            key,
+            value,
+<span class="nc bnc" id="L183" title="All 2 branches missed.">            toInternal.hasTimestamp() ? toInternal.timestamp() : timestamp(),</span>
+<span class="nc" id="L184">            headers()</span>
+        );
+<span class="nc" id="L186">        forward(toForward, toInternal.child());</span>
+<span class="nc" id="L187">    }</span>
+
+    @Override
+    public &lt;K, V&gt; void forward(final Record&lt;K, V&gt; record) {
+<span class="fc" id="L191">        forward(record, null);</span>
+<span class="fc" id="L192">    }</span>
+
+    @SuppressWarnings(&quot;unchecked&quot;)
+    @Override
+    public &lt;K, V&gt; void forward(final Record&lt;K, V&gt; record, final String childName) {
+<span class="fc" id="L197">        throwUnsupportedOperationExceptionIfStandby(&quot;forward&quot;);</span>
+
+<span class="fc" id="L199">        final ProcessorNode&lt;?, ?, ?, ?&gt; previousNode = currentNode();</span>
+<span class="pc bpc" id="L200" title="1 of 2 branches missed.">        if (previousNode == null) {</span>
+<span class="nc" id="L201">            throw new StreamsException(&quot;Current node is unknown. This can happen if 'forward()' is called &quot; +</span>
+                    &quot;in an illegal scope. The root cause could be that a 'Processor' or 'Transformer' instance&quot; +
+                    &quot; is shared. To avoid this error, make sure that your suppliers return new instances &quot; +
+                    &quot;each time 'get()' of Supplier is called and do not return the same object reference &quot; +
+                    &quot;multiple times.&quot;);
+        }
+
+<span class="fc" id="L208">        final ProcessorRecordContext previousContext = recordContext;</span>
+
+        try {
+            // we don't want to set the recordContext if it's null, since that means that
+            // the context itself is undefined. this isn't perfect, since downstream
+            // old API processors wouldn't see the timestamps or headers of upstream
+            // new API processors. But then again, from the perspective of those old-API
+            // processors, even consulting the timestamp or headers when the record context
+            // is undefined is itself not well defined. Plus, I don't think we need to worry
+            // too much about heterogeneous applications, in which the upstream processor is
+            // implementing the new API and the downstream one is implementing the old API.
+            // So, this seems like a fine compromise for now.
+<span class="pc bpc" id="L220" title="3 of 6 branches missed.">            if (recordContext != null &amp;&amp; (record.timestamp() != timestamp() || record.headers() != headers())) {</span>
+<span class="fc" id="L221">                recordContext = new ProcessorRecordContext(</span>
+<span class="fc" id="L222">                    record.timestamp(),</span>
+<span class="fc" id="L223">                    recordContext.offset(),</span>
+<span class="fc" id="L224">                    recordContext.partition(),</span>
+<span class="fc" id="L225">                    recordContext.topic(),</span>
+<span class="fc" id="L226">                    record.headers());</span>
+            }
+
+<span class="pc bpc" id="L229" title="1 of 2 branches missed.">            if (childName == null) {</span>
+<span class="fc" id="L230">                final List&lt;? extends ProcessorNode&lt;?, ?, ?, ?&gt;&gt; children = currentNode().children();</span>
+<span class="fc bfc" id="L231" title="All 2 branches covered.">                for (final ProcessorNode&lt;?, ?, ?, ?&gt; child : children) {</span>
+<span class="fc" id="L232">                    forwardInternal((ProcessorNode&lt;K, V, ?, ?&gt;) child, record);</span>
+<span class="fc" id="L233">                }</span>
+<span class="fc" id="L234">            } else {</span>
+<span class="nc" id="L235">                final ProcessorNode&lt;?, ?, ?, ?&gt; child = currentNode().getChild(childName);</span>
+<span class="nc bnc" id="L236" title="All 2 branches missed.">                if (child == null) {</span>
+<span class="nc" id="L237">                    throw new StreamsException(&quot;Unknown downstream node: &quot; + childName</span>
+                                                   + &quot; either does not exist or is not connected to this processor.&quot;);
+                }
+<span class="nc" id="L240">                forwardInternal((ProcessorNode&lt;K, V, ?, ?&gt;) child, record);</span>
+            }
+
+        } finally {
+<span class="fc" id="L244">            recordContext = previousContext;</span>
+<span class="fc" id="L245">            setCurrentNode(previousNode);</span>
+        }
+<span class="fc" id="L247">    }</span>
+
+    private &lt;K, V&gt; void forwardInternal(final ProcessorNode&lt;K, V, ?, ?&gt; child,
+                                        final Record&lt;K, V&gt; record) {
+<span class="fc" id="L251">        setCurrentNode(child);</span>
+
+<span class="fc" id="L253">        child.process(record);</span>
+
+<span class="fc bfc" id="L255" title="All 2 branches covered.">        if (child.isTerminalNode()) {</span>
+<span class="fc" id="L256">            streamTask.maybeRecordE2ELatency(record.timestamp(), currentSystemTimeMs(), child.name());</span>
+        }
+<span class="fc" id="L258">    }</span>
+
+    @Override
+    public void commit() {
+<span class="fc" id="L262">        throwUnsupportedOperationExceptionIfStandby(&quot;commit&quot;);</span>
+<span class="fc" id="L263">        streamTask.requestCommit();</span>
+<span class="fc" id="L264">    }</span>
+
+    @Override
+    public Cancellable schedule(final Duration interval,
+                                final PunctuationType type,
+                                final Punctuator callback) throws IllegalArgumentException {
+<span class="fc" id="L270">        throwUnsupportedOperationExceptionIfStandby(&quot;schedule&quot;);</span>
+<span class="fc" id="L271">        final String msgPrefix = prepareMillisCheckFailMsgPrefix(interval, &quot;interval&quot;);</span>
+<span class="fc" id="L272">        final long intervalMs = validateMillisecondDuration(interval, msgPrefix);</span>
+<span class="pc bpc" id="L273" title="1 of 2 branches missed.">        if (intervalMs &lt; 1) {</span>
+<span class="nc" id="L274">            throw new IllegalArgumentException(&quot;The minimum supported scheduling interval is 1 millisecond.&quot;);</span>
+        }
+<span class="fc" id="L276">        return streamTask.schedule(intervalMs, type, callback);</span>
+    }
+
+    @Override
+    public String topic() {
+<span class="fc" id="L281">        throwUnsupportedOperationExceptionIfStandby(&quot;topic&quot;);</span>
+<span class="fc" id="L282">        return super.topic();</span>
+    }
+
+    @Override
+    public int partition() {
+<span class="fc" id="L287">        throwUnsupportedOperationExceptionIfStandby(&quot;partition&quot;);</span>
+<span class="fc" id="L288">        return super.partition();</span>
+    }
+
+    @Override
+    public long offset() {
+<span class="fc" id="L293">        throwUnsupportedOperationExceptionIfStandby(&quot;offset&quot;);</span>
+<span class="fc" id="L294">        return super.offset();</span>
+    }
+
+    @Override
+    public long timestamp() {
+<span class="fc" id="L299">        throwUnsupportedOperationExceptionIfStandby(&quot;timestamp&quot;);</span>
+<span class="fc" id="L300">        return super.timestamp();</span>
+    }
+
+    @Override
+    public long currentStreamTimeMs() {
+<span class="nc" id="L305">        return streamTask.streamTime();</span>
+    }
+
+    @Override
+    public ProcessorNode&lt;?, ?, ?, ?&gt; currentNode() {
+<span class="fc" id="L310">        throwUnsupportedOperationExceptionIfStandby(&quot;currentNode&quot;);</span>
+<span class="fc" id="L311">        return super.currentNode();</span>
+    }
+
+    @Override
+    public void setRecordContext(final ProcessorRecordContext recordContext) {
+<span class="fc" id="L316">        throwUnsupportedOperationExceptionIfStandby(&quot;setRecordContext&quot;);</span>
+<span class="fc" id="L317">        super.setRecordContext(recordContext);</span>
+<span class="fc" id="L318">    }</span>
+
+    @Override
+    public ProcessorRecordContext recordContext() {
+<span class="fc" id="L322">        throwUnsupportedOperationExceptionIfStandby(&quot;recordContext&quot;);</span>
+<span class="fc" id="L323">        return super.recordContext();</span>
+    }
+
+    private void throwUnsupportedOperationExceptionIfStandby(final String operationName) {
+<span class="pc bpc" id="L327" title="1 of 2 branches missed.">        if (taskType() == TaskType.STANDBY) {</span>
+<span class="nc" id="L328">            throw new UnsupportedOperationException(</span>
+                &quot;this should not happen: &quot; + operationName + &quot;() is not supported in standby tasks.&quot;);
+        }
+<span class="fc" id="L331">    }</span>
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

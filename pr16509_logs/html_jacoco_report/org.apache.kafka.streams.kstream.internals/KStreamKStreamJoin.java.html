@@ -1,0 +1,248 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>KStreamKStreamJoin.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">streams</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.streams.kstream.internals</a> &gt; <span class="el_source">KStreamKStreamJoin.java</span></div><h1>KStreamKStreamJoin.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.streams.kstream.internals;
+
+import org.apache.kafka.common.metrics.Sensor;
+import org.apache.kafka.streams.KeyValue;
+import org.apache.kafka.streams.kstream.ValueJoinerWithKey;
+import org.apache.kafka.streams.kstream.Windowed;
+import org.apache.kafka.streams.kstream.internals.KStreamImplJoin.TimeTracker;
+import org.apache.kafka.streams.processor.To;
+import org.apache.kafka.streams.processor.internals.metrics.StreamsMetricsImpl;
+import org.apache.kafka.streams.state.KeyValueIterator;
+import org.apache.kafka.streams.state.WindowStore;
+import org.apache.kafka.streams.state.WindowStoreIterator;
+import org.apache.kafka.streams.state.internals.KeyAndJoinSide;
+import org.apache.kafka.streams.state.internals.LeftOrRightValue;
+import org.apache.kafka.streams.StreamsConfig;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.util.Optional;
+
+import static org.apache.kafka.streams.StreamsConfig.InternalConfig.EMIT_INTERVAL_MS_KSTREAMS_OUTER_JOIN_SPURIOUS_RESULTS_FIX;
+import static org.apache.kafka.streams.processor.internals.metrics.TaskMetrics.droppedRecordsSensor;
+
+@SuppressWarnings(&quot;deprecation&quot;) // Old PAPI. Needs to be migrated.
+class KStreamKStreamJoin&lt;K, R, V1, V2&gt; implements org.apache.kafka.streams.processor.ProcessorSupplier&lt;K, V1&gt; {
+<span class="nc" id="L42">    private static final Logger LOG = LoggerFactory.getLogger(KStreamKStreamJoin.class);</span>
+
+    private final String otherWindowName;
+    private final long joinBeforeMs;
+    private final long joinAfterMs;
+    private final long joinGraceMs;
+    private final boolean enableSpuriousResultFix;
+
+    private final ValueJoinerWithKey&lt;? super K, ? super V1, ? super V2, ? extends R&gt; joiner;
+    private final boolean outer;
+    private final Optional&lt;String&gt; outerJoinWindowName;
+    private final boolean isLeftSide;
+
+    private final TimeTracker sharedTimeTracker;
+
+    KStreamKStreamJoin(final boolean isLeftSide,
+                       final String otherWindowName,
+                       final JoinWindowsInternal windows,
+                       final ValueJoinerWithKey&lt;? super K, ? super V1, ? super V2, ? extends R&gt; joiner,
+                       final boolean outer,
+                       final Optional&lt;String&gt; outerJoinWindowName,
+<span class="nc" id="L63">                       final TimeTracker sharedTimeTracker) {</span>
+<span class="nc" id="L64">        this.isLeftSide = isLeftSide;</span>
+<span class="nc" id="L65">        this.otherWindowName = otherWindowName;</span>
+<span class="nc bnc" id="L66" title="All 2 branches missed.">        if (isLeftSide) {</span>
+<span class="nc" id="L67">            this.joinBeforeMs = windows.beforeMs;</span>
+<span class="nc" id="L68">            this.joinAfterMs = windows.afterMs;</span>
+        } else {
+<span class="nc" id="L70">            this.joinBeforeMs = windows.afterMs;</span>
+<span class="nc" id="L71">            this.joinAfterMs = windows.beforeMs;</span>
+        }
+<span class="nc" id="L73">        this.joinGraceMs = windows.gracePeriodMs();</span>
+<span class="nc" id="L74">        this.enableSpuriousResultFix = windows.spuriousResultFixEnabled();</span>
+<span class="nc" id="L75">        this.joiner = joiner;</span>
+<span class="nc" id="L76">        this.outer = outer;</span>
+<span class="nc" id="L77">        this.outerJoinWindowName = outerJoinWindowName;</span>
+<span class="nc" id="L78">        this.sharedTimeTracker = sharedTimeTracker;</span>
+<span class="nc" id="L79">    }</span>
+
+    @Override
+    public org.apache.kafka.streams.processor.Processor&lt;K, V1&gt; get() {
+<span class="nc" id="L83">        return new KStreamKStreamJoinProcessor();</span>
+    }
+
+<span class="nc" id="L86">    private class KStreamKStreamJoinProcessor extends org.apache.kafka.streams.processor.AbstractProcessor&lt;K, V1&gt; {</span>
+        private WindowStore&lt;K, V2&gt; otherWindowStore;
+        private Sensor droppedRecordsSensor;
+<span class="nc" id="L89">        private Optional&lt;WindowStore&lt;KeyAndJoinSide&lt;K&gt;, LeftOrRightValue&gt;&gt; outerJoinWindowStore = Optional.empty();</span>
+
+        @Override
+        public void init(final org.apache.kafka.streams.processor.ProcessorContext context) {
+<span class="nc" id="L93">            super.init(context);</span>
+<span class="nc" id="L94">            final StreamsMetricsImpl metrics = (StreamsMetricsImpl) context.metrics();</span>
+<span class="nc" id="L95">            droppedRecordsSensor = droppedRecordsSensor(Thread.currentThread().getName(), context.taskId().toString(), metrics);</span>
+<span class="nc" id="L96">            otherWindowStore = context.getStateStore(otherWindowName);</span>
+
+<span class="nc bnc" id="L98" title="All 2 branches missed.">            if (enableSpuriousResultFix) {</span>
+<span class="nc" id="L99">                outerJoinWindowStore = outerJoinWindowName.map(context::getStateStore);</span>
+
+<span class="nc" id="L101">                sharedTimeTracker.setEmitInterval(</span>
+<span class="nc" id="L102">                    StreamsConfig.InternalConfig.getLong(</span>
+<span class="nc" id="L103">                        context.appConfigs(),</span>
+                        EMIT_INTERVAL_MS_KSTREAMS_OUTER_JOIN_SPURIOUS_RESULTS_FIX,
+                        1000L
+                    )
+                );
+            }
+<span class="nc" id="L109">        }</span>
+
+        @Override
+        public void process(final K key, final V1 value) {
+            // we do join iff keys are equal, thus, if key is null we cannot join and just ignore the record
+            //
+            // we also ignore the record if value is null, because in a key-value data model a null-value indicates
+            // an empty message (ie, there is nothing to be joined) -- this contrast SQL NULL semantics
+            // furthermore, on left/outer joins 'null' in ValueJoiner#apply() indicates a missing record --
+            // thus, to be consistent and to avoid ambiguous null semantics, null values are ignored
+<span class="nc bnc" id="L119" title="All 4 branches missed.">            if (key == null || value == null) {</span>
+<span class="nc" id="L120">                LOG.warn(</span>
+                    &quot;Skipping record due to null key or value. key=[{}] value=[{}] topic=[{}] partition=[{}] offset=[{}]&quot;,
+<span class="nc" id="L122">                    key, value, context().topic(), context().partition(), context().offset()</span>
+                );
+<span class="nc" id="L124">                droppedRecordsSensor.record();</span>
+<span class="nc" id="L125">                return;</span>
+            }
+
+<span class="nc" id="L128">            boolean needOuterJoin = outer;</span>
+
+<span class="nc" id="L130">            final long inputRecordTimestamp = context().timestamp();</span>
+<span class="nc" id="L131">            final long timeFrom = Math.max(0L, inputRecordTimestamp - joinBeforeMs);</span>
+<span class="nc" id="L132">            final long timeTo = Math.max(0L, inputRecordTimestamp + joinAfterMs);</span>
+
+<span class="nc" id="L134">            sharedTimeTracker.advanceStreamTime(inputRecordTimestamp);</span>
+
+            // Emit all non-joined records which window has closed
+<span class="nc bnc" id="L137" title="All 2 branches missed.">            if (inputRecordTimestamp == sharedTimeTracker.streamTime) {</span>
+<span class="nc" id="L138">                outerJoinWindowStore.ifPresent(this::emitNonJoinedOuterRecords);</span>
+            }
+
+<span class="nc" id="L141">            try (final WindowStoreIterator&lt;V2&gt; iter = otherWindowStore.fetch(key, timeFrom, timeTo)) {</span>
+<span class="nc bnc" id="L142" title="All 2 branches missed.">                while (iter.hasNext()) {</span>
+<span class="nc" id="L143">                    needOuterJoin = false;</span>
+<span class="nc" id="L144">                    final KeyValue&lt;Long, V2&gt; otherRecord = iter.next();</span>
+<span class="nc" id="L145">                    final long otherRecordTimestamp = otherRecord.key;</span>
+
+<span class="nc" id="L147">                    outerJoinWindowStore.ifPresent(store -&gt; {</span>
+                        // Delete the joined record from the non-joined outer window store
+<span class="nc bnc" id="L149" title="All 2 branches missed.">                        store.put(KeyAndJoinSide.make(!isLeftSide, key), null, otherRecordTimestamp);</span>
+<span class="nc" id="L150">                    });</span>
+
+<span class="nc" id="L152">                    context().forward(</span>
+                        key,
+<span class="nc" id="L154">                        joiner.apply(key, value, otherRecord.value),</span>
+<span class="nc" id="L155">                        To.all().withTimestamp(Math.max(inputRecordTimestamp, otherRecordTimestamp)));</span>
+<span class="nc" id="L156">                }</span>
+
+<span class="nc bnc" id="L158" title="All 2 branches missed.">                if (needOuterJoin) {</span>
+                    // The maxStreamTime contains the max time observed in both sides of the join.
+                    // Having access to the time observed in the other join side fixes the following
+                    // problem:
+                    //
+                    // Say we have a window size of 5 seconds
+                    //  1. A non-joined record wth time T10 is seen in the left-topic (maxLeftStreamTime: 10)
+                    //     The record is not processed yet, and is added to the outer-join store
+                    //  2. A non-joined record with time T2 is seen in the right-topic (maxRightStreamTime: 2)
+                    //     The record is not processed yet, and is added to the outer-join store
+                    //  3. A joined record with time T11 is seen in the left-topic (maxLeftStreamTime: 11)
+                    //     It is time to look at the expired records. T10 and T2 should be emitted, but
+                    //     because T2 was late, then it is not fetched by the window store, so it is not processed
+                    //
+                    // See KStreamKStreamLeftJoinTest.testLowerWindowBound() tests
+                    //
+                    // This condition below allows us to process the out-of-order records without the need
+                    // to hold it in the temporary outer store
+<span class="nc bnc" id="L176" title="All 4 branches missed.">                    if (!outerJoinWindowStore.isPresent() || timeTo &lt; sharedTimeTracker.streamTime) {</span>
+<span class="nc" id="L177">                        context().forward(key, joiner.apply(key, value, null));</span>
+                    } else {
+<span class="nc" id="L179">                        sharedTimeTracker.updatedMinTime(inputRecordTimestamp);</span>
+<span class="nc" id="L180">                        outerJoinWindowStore.ifPresent(store -&gt; store.put(</span>
+<span class="nc" id="L181">                            KeyAndJoinSide.make(isLeftSide, key),</span>
+<span class="nc" id="L182">                            LeftOrRightValue.make(isLeftSide, value),</span>
+                            inputRecordTimestamp));
+                    }
+                }
+            }
+<span class="nc" id="L187">        }</span>
+
+        @SuppressWarnings(&quot;unchecked&quot;)
+        private void emitNonJoinedOuterRecords(final WindowStore&lt;KeyAndJoinSide&lt;K&gt;, LeftOrRightValue&gt; store) {
+            // calling `store.all()` creates an iterator what is an expensive operation on RocksDB;
+            // to reduce runtime cost, we try to avoid paying those cost
+
+            // only try to emit left/outer join results if there _might_ be any result records
+<span class="nc bnc" id="L195" title="All 2 branches missed.">            if (sharedTimeTracker.minTime &gt;= sharedTimeTracker.streamTime - joinAfterMs - joinGraceMs) {</span>
+<span class="nc" id="L196">                return;</span>
+            }
+            // throttle the emit frequency to a (configurable) interval;
+            // we use processing time to decouple from data properties,
+            // as throttling is a non-functional performance optimization
+<span class="nc bnc" id="L201" title="All 2 branches missed.">            if (context.currentSystemTimeMs() &lt; sharedTimeTracker.nextTimeToEmit) {</span>
+<span class="nc" id="L202">                return;</span>
+            }
+<span class="nc bnc" id="L204" title="All 2 branches missed.">            if (sharedTimeTracker.nextTimeToEmit == 0) {</span>
+<span class="nc" id="L205">                sharedTimeTracker.nextTimeToEmit = context.currentSystemTimeMs();</span>
+            }
+<span class="nc" id="L207">            sharedTimeTracker.advanceNextTimeToEmit();</span>
+
+            // reset to MAX_VALUE in case the store is empty
+<span class="nc" id="L210">            sharedTimeTracker.minTime = Long.MAX_VALUE;</span>
+
+<span class="nc" id="L212">            try (final KeyValueIterator&lt;Windowed&lt;KeyAndJoinSide&lt;K&gt;&gt;, LeftOrRightValue&gt; it = store.all()) {</span>
+<span class="nc bnc" id="L213" title="All 2 branches missed.">                while (it.hasNext()) {</span>
+<span class="nc" id="L214">                    final KeyValue&lt;Windowed&lt;KeyAndJoinSide&lt;K&gt;&gt;, LeftOrRightValue&gt; record = it.next();</span>
+
+<span class="nc" id="L216">                    final Windowed&lt;KeyAndJoinSide&lt;K&gt;&gt; windowedKey = record.key;</span>
+<span class="nc" id="L217">                    final LeftOrRightValue value = record.value;</span>
+<span class="nc" id="L218">                    sharedTimeTracker.minTime = windowedKey.window().start();</span>
+
+                    // Skip next records if window has not closed
+<span class="nc bnc" id="L221" title="All 2 branches missed.">                    if (windowedKey.window().start() + joinAfterMs + joinGraceMs &gt;= sharedTimeTracker.streamTime) {</span>
+<span class="nc" id="L222">                        break;</span>
+                    }
+
+<span class="nc" id="L225">                    final K key = windowedKey.key().getKey();</span>
+<span class="nc" id="L226">                    final long time = windowedKey.window().start();</span>
+
+                    final R nullJoinedValue;
+<span class="nc bnc" id="L229" title="All 2 branches missed.">                    if (isLeftSide) {</span>
+<span class="nc" id="L230">                        nullJoinedValue = joiner.apply(key,</span>
+<span class="nc" id="L231">                            (V1) value.getLeftValue(),</span>
+<span class="nc" id="L232">                            (V2) value.getRightValue());</span>
+                    } else {
+<span class="nc" id="L234">                        nullJoinedValue = joiner.apply(key,</span>
+<span class="nc" id="L235">                            (V1) value.getRightValue(),</span>
+<span class="nc" id="L236">                            (V2) value.getLeftValue());</span>
+                    }
+
+<span class="nc" id="L239">                    context().forward(key, nullJoinedValue, To.all().withTimestamp(time));</span>
+
+                    // Delete the key from the outer window store now it is emitted
+<span class="nc" id="L242">                    store.put(record.key.key(), null, record.key.window().start());</span>
+<span class="nc" id="L243">                }</span>
+            }
+<span class="nc" id="L245">        }</span>
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

@@ -1,0 +1,215 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>RecordQueue.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">streams</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.streams.processor.internals</a> &gt; <span class="el_source">RecordQueue.java</span></div><h1>RecordQueue.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.streams.processor.internals;
+
+import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.metrics.Sensor;
+import org.apache.kafka.common.utils.LogContext;
+import org.apache.kafka.streams.errors.DeserializationExceptionHandler;
+import org.apache.kafka.streams.errors.StreamsException;
+import org.apache.kafka.streams.processor.internals.metrics.TaskMetrics;
+import org.apache.kafka.streams.processor.ProcessorContext;
+import org.apache.kafka.streams.processor.TimestampExtractor;
+import org.slf4j.Logger;
+
+import java.util.ArrayDeque;
+
+/**
+ * RecordQueue is a FIFO queue of {@link StampedRecord} (ConsumerRecord + timestamp). It also keeps track of the
+ * partition timestamp defined as the largest timestamp seen on the partition so far; this is passed to the
+ * timestamp extractor.
+ */
+public class RecordQueue {
+
+    public static final long UNKNOWN = ConsumerRecord.NO_TIMESTAMP;
+
+    private final Logger log;
+    private final SourceNode&lt;?, ?&gt; source;
+    private final TopicPartition partition;
+    private final ProcessorContext processorContext;
+    private final TimestampExtractor timestampExtractor;
+    private final RecordDeserializer recordDeserializer;
+    private final ArrayDeque&lt;ConsumerRecord&lt;byte[], byte[]&gt;&gt; fifoQueue;
+
+<span class="fc" id="L49">    private StampedRecord headRecord = null;</span>
+<span class="fc" id="L50">    private long partitionTime = UNKNOWN;</span>
+
+    private final Sensor droppedRecordsSensor;
+
+    RecordQueue(final TopicPartition partition,
+                final SourceNode&lt;?, ?&gt; source,
+                final TimestampExtractor timestampExtractor,
+                final DeserializationExceptionHandler deserializationExceptionHandler,
+                final InternalProcessorContext processorContext,
+<span class="fc" id="L59">                final LogContext logContext) {</span>
+<span class="fc" id="L60">        this.source = source;</span>
+<span class="fc" id="L61">        this.partition = partition;</span>
+<span class="fc" id="L62">        this.fifoQueue = new ArrayDeque&lt;&gt;();</span>
+<span class="fc" id="L63">        this.timestampExtractor = timestampExtractor;</span>
+<span class="fc" id="L64">        this.processorContext = processorContext;</span>
+<span class="fc" id="L65">        droppedRecordsSensor = TaskMetrics.droppedRecordsSensor(</span>
+<span class="fc" id="L66">            Thread.currentThread().getName(),</span>
+<span class="fc" id="L67">            processorContext.taskId().toString(),</span>
+<span class="fc" id="L68">            processorContext.metrics()</span>
+        );
+<span class="fc" id="L70">        recordDeserializer = new RecordDeserializer(</span>
+            source,
+            deserializationExceptionHandler,
+            logContext,
+            droppedRecordsSensor
+        );
+<span class="fc" id="L76">        this.log = logContext.logger(RecordQueue.class);</span>
+<span class="fc" id="L77">    }</span>
+
+    void setPartitionTime(final long partitionTime) {
+<span class="nc" id="L80">        this.partitionTime = partitionTime;</span>
+<span class="nc" id="L81">    }</span>
+
+    /**
+     * Returns the corresponding source node in the topology
+     *
+     * @return SourceNode
+     */
+    public SourceNode&lt;?, ?&gt; source() {
+<span class="fc" id="L89">        return source;</span>
+    }
+
+    /**
+     * Returns the partition with which this queue is associated
+     *
+     * @return TopicPartition
+     */
+    public TopicPartition partition() {
+<span class="fc" id="L98">        return partition;</span>
+    }
+
+    /**
+     * Add a batch of {@link ConsumerRecord} into the queue
+     *
+     * @param rawRecords the raw records
+     * @return the size of this queue
+     */
+    int addRawRecords(final Iterable&lt;ConsumerRecord&lt;byte[], byte[]&gt;&gt; rawRecords) {
+<span class="fc bfc" id="L108" title="All 2 branches covered.">        for (final ConsumerRecord&lt;byte[], byte[]&gt; rawRecord : rawRecords) {</span>
+<span class="fc" id="L109">            fifoQueue.addLast(rawRecord);</span>
+<span class="fc" id="L110">        }</span>
+
+<span class="fc" id="L112">        updateHead();</span>
+
+<span class="fc" id="L114">        return size();</span>
+    }
+
+    /**
+     * Get the next {@link StampedRecord} from the queue
+     *
+     * @return StampedRecord
+     */
+    public StampedRecord poll() {
+<span class="fc" id="L123">        final StampedRecord recordToReturn = headRecord;</span>
+<span class="fc" id="L124">        headRecord = null;</span>
+<span class="fc" id="L125">        partitionTime = Math.max(partitionTime, recordToReturn.timestamp);</span>
+
+<span class="fc" id="L127">        updateHead();</span>
+
+<span class="fc" id="L129">        return recordToReturn;</span>
+    }
+
+    /**
+     * Returns the number of records in the queue
+     *
+     * @return the number of records
+     */
+    public int size() {
+        // plus one deserialized head record for timestamp tracking
+<span class="fc bfc" id="L139" title="All 2 branches covered.">        return fifoQueue.size() + (headRecord == null ? 0 : 1);</span>
+    }
+
+    /**
+     * Tests if the queue is empty
+     *
+     * @return true if the queue is empty, otherwise false
+     */
+    public boolean isEmpty() {
+<span class="fc bfc" id="L148" title="All 4 branches covered.">        return fifoQueue.isEmpty() &amp;&amp; headRecord == null;</span>
+    }
+
+    /**
+     * Returns the head record's timestamp
+     *
+     * @return timestamp
+     */
+    public long headRecordTimestamp() {
+<span class="nc bnc" id="L157" title="All 2 branches missed.">        return headRecord == null ? UNKNOWN : headRecord.timestamp;</span>
+    }
+
+    public Long headRecordOffset() {
+<span class="pc bpc" id="L161" title="1 of 2 branches missed.">        return headRecord == null ? null : headRecord.offset();</span>
+    }
+
+    /**
+     * Clear the fifo queue of its elements
+     */
+    public void clear() {
+<span class="fc" id="L168">        fifoQueue.clear();</span>
+<span class="fc" id="L169">        headRecord = null;</span>
+<span class="fc" id="L170">        partitionTime = UNKNOWN;</span>
+<span class="fc" id="L171">    }</span>
+
+    private void updateHead() {
+<span class="fc bfc" id="L174" title="All 4 branches covered.">        while (headRecord == null &amp;&amp; !fifoQueue.isEmpty()) {</span>
+<span class="fc" id="L175">            final ConsumerRecord&lt;byte[], byte[]&gt; raw = fifoQueue.pollFirst();</span>
+<span class="fc" id="L176">            final ConsumerRecord&lt;Object, Object&gt; deserialized = recordDeserializer.deserialize(processorContext, raw);</span>
+
+<span class="fc bfc" id="L178" title="All 2 branches covered.">            if (deserialized == null) {</span>
+                // this only happens if the deserializer decides to skip. It has already logged the reason.
+<span class="fc" id="L180">                continue;</span>
+            }
+
+            final long timestamp;
+            try {
+<span class="fc" id="L185">                timestamp = timestampExtractor.extract(deserialized, partitionTime);</span>
+<span class="nc" id="L186">            } catch (final StreamsException internalFatalExtractorException) {</span>
+<span class="nc" id="L187">                throw internalFatalExtractorException;</span>
+<span class="nc" id="L188">            } catch (final Exception fatalUserException) {</span>
+<span class="nc" id="L189">                throw new StreamsException(</span>
+<span class="nc" id="L190">                        String.format(&quot;Fatal user code error in TimestampExtractor callback for record %s.&quot;, deserialized),</span>
+                        fatalUserException);
+<span class="fc" id="L192">            }</span>
+<span class="fc" id="L193">            log.trace(&quot;Source node {} extracted timestamp {} for record {}&quot;, source.name(), timestamp, deserialized);</span>
+
+            // drop message if TS is invalid, i.e., negative
+<span class="fc bfc" id="L196" title="All 2 branches covered.">            if (timestamp &lt; 0) {</span>
+<span class="fc" id="L197">                log.warn(</span>
+                        &quot;Skipping record due to negative extracted timestamp. topic=[{}] partition=[{}] offset=[{}] extractedTimestamp=[{}] extractor=[{}]&quot;,
+<span class="fc" id="L199">                        deserialized.topic(), deserialized.partition(), deserialized.offset(), timestamp, timestampExtractor.getClass().getCanonicalName()</span>
+                );
+<span class="fc" id="L201">                droppedRecordsSensor.record();</span>
+<span class="fc" id="L202">                continue;</span>
+            }
+<span class="fc" id="L204">            headRecord = new StampedRecord(deserialized, timestamp);</span>
+<span class="fc" id="L205">        }</span>
+<span class="fc" id="L206">    }</span>
+
+    /**
+     * @return the local partitionTime for this particular RecordQueue
+     */
+    long partitionTime() {
+<span class="fc" id="L212">        return partitionTime;</span>
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>

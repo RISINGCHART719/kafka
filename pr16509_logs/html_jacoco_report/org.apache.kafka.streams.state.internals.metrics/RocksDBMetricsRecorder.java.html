@@ -1,0 +1,476 @@
+<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Strict//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd"><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><meta http-equiv="Content-Type" content="text/html;charset=UTF-8"/><link rel="stylesheet" href="../jacoco-resources/report.css" type="text/css"/><link rel="shortcut icon" href="../jacoco-resources/report.gif" type="image/gif"/><title>RocksDBMetricsRecorder.java</title><link rel="stylesheet" href="../jacoco-resources/prettify.css" type="text/css"/><script type="text/javascript" src="../jacoco-resources/prettify.js"></script></head><body onload="window['PR_TAB_WIDTH']=4;prettyPrint()"><div class="breadcrumb" id="breadcrumb"><span class="info"><a href="../jacoco-sessions.html" class="el_session">Sessions</a></span><a href="../index.html" class="el_report">streams</a> &gt; <a href="index.source.html" class="el_package">org.apache.kafka.streams.state.internals.metrics</a> &gt; <span class="el_source">RocksDBMetricsRecorder.java</span></div><h1>RocksDBMetricsRecorder.java</h1><pre class="source lang-java linenums">/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements. See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the &quot;License&quot;); you may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at
+ *
+ *    http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an &quot;AS IS&quot; BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.kafka.streams.state.internals.metrics;
+
+import org.apache.kafka.common.metrics.Gauge;
+import org.apache.kafka.common.metrics.Sensor;
+import org.apache.kafka.common.utils.LogContext;
+import org.apache.kafka.streams.errors.ProcessorStateException;
+import org.apache.kafka.streams.processor.TaskId;
+import org.apache.kafka.streams.processor.internals.metrics.StreamsMetricsImpl;
+import org.apache.kafka.streams.state.internals.metrics.RocksDBMetrics.RocksDBMetricContext;
+import org.rocksdb.Cache;
+import org.rocksdb.RocksDB;
+import org.rocksdb.RocksDBException;
+import org.rocksdb.Statistics;
+import org.rocksdb.StatsLevel;
+import org.rocksdb.TickerType;
+import org.slf4j.Logger;
+
+import java.math.BigInteger;
+import java.nio.ByteBuffer;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+import java.util.concurrent.ConcurrentHashMap;
+
+import static org.apache.kafka.streams.state.internals.metrics.RocksDBMetrics.CAPACITY_OF_BLOCK_CACHE;
+import static org.apache.kafka.streams.state.internals.metrics.RocksDBMetrics.COMPACTION_PENDING;
+import static org.apache.kafka.streams.state.internals.metrics.RocksDBMetrics.CURRENT_SIZE_OF_ACTIVE_MEMTABLE;
+import static org.apache.kafka.streams.state.internals.metrics.RocksDBMetrics.CURRENT_SIZE_OF_ALL_MEMTABLES;
+import static org.apache.kafka.streams.state.internals.metrics.RocksDBMetrics.ESTIMATED_BYTES_OF_PENDING_COMPACTION;
+import static org.apache.kafka.streams.state.internals.metrics.RocksDBMetrics.ESTIMATED_MEMORY_OF_TABLE_READERS;
+import static org.apache.kafka.streams.state.internals.metrics.RocksDBMetrics.ESTIMATED_NUMBER_OF_KEYS;
+import static org.apache.kafka.streams.state.internals.metrics.RocksDBMetrics.LIVE_SST_FILES_SIZE;
+import static org.apache.kafka.streams.state.internals.metrics.RocksDBMetrics.MEMTABLE_FLUSH_PENDING;
+import static org.apache.kafka.streams.state.internals.metrics.RocksDBMetrics.NUMBER_OF_DELETES_ACTIVE_MEMTABLE;
+import static org.apache.kafka.streams.state.internals.metrics.RocksDBMetrics.NUMBER_OF_DELETES_IMMUTABLE_MEMTABLES;
+import static org.apache.kafka.streams.state.internals.metrics.RocksDBMetrics.NUMBER_OF_ENTRIES_ACTIVE_MEMTABLE;
+import static org.apache.kafka.streams.state.internals.metrics.RocksDBMetrics.NUMBER_OF_ENTRIES_IMMUTABLE_MEMTABLES;
+import static org.apache.kafka.streams.state.internals.metrics.RocksDBMetrics.NUMBER_OF_IMMUTABLE_MEMTABLES;
+import static org.apache.kafka.streams.state.internals.metrics.RocksDBMetrics.NUMBER_OF_LIVE_VERSIONS;
+import static org.apache.kafka.streams.state.internals.metrics.RocksDBMetrics.NUMBER_OF_RUNNING_COMPACTIONS;
+import static org.apache.kafka.streams.state.internals.metrics.RocksDBMetrics.NUMBER_OF_RUNNING_FLUSHES;
+import static org.apache.kafka.streams.state.internals.metrics.RocksDBMetrics.PINNED_USAGE_OF_BLOCK_CACHE;
+import static org.apache.kafka.streams.state.internals.metrics.RocksDBMetrics.SIZE_OF_ALL_MEMTABLES;
+import static org.apache.kafka.streams.state.internals.metrics.RocksDBMetrics.NUMBER_OF_BACKGROUND_ERRORS;
+import static org.apache.kafka.streams.state.internals.metrics.RocksDBMetrics.TOTAL_SST_FILES_SIZE;
+import static org.apache.kafka.streams.state.internals.metrics.RocksDBMetrics.USAGE_OF_BLOCK_CACHE;
+
+public class RocksDBMetricsRecorder {
+
+    private static class DbAndCacheAndStatistics {
+        public final RocksDB db;
+        public final Cache cache;
+        public final Statistics statistics;
+
+<span class="fc" id="L71">        public DbAndCacheAndStatistics(final RocksDB db, final Cache cache, final Statistics statistics) {</span>
+<span class="fc" id="L72">            Objects.requireNonNull(db, &quot;database instance must not be null&quot;);</span>
+<span class="fc" id="L73">            this.db = db;</span>
+<span class="fc" id="L74">            this.cache = cache;</span>
+<span class="pc bpc" id="L75" title="1 of 2 branches missed.">            if (statistics != null) {</span>
+<span class="nc" id="L76">                statistics.setStatsLevel(StatsLevel.EXCEPT_DETAILED_TIMERS);</span>
+            }
+<span class="fc" id="L78">            this.statistics = statistics;</span>
+<span class="fc" id="L79">        }</span>
+
+        public void maybeCloseStatistics() {
+<span class="pc bpc" id="L82" title="1 of 2 branches missed.">            if (statistics != null) {</span>
+<span class="nc" id="L83">                statistics.close();</span>
+            }
+<span class="fc" id="L85">        }</span>
+    }
+
+    private static final String ROCKSDB_PROPERTIES_PREFIX = &quot;rocksdb.&quot;;
+
+
+    private final Logger logger;
+
+    private Sensor bytesWrittenToDatabaseSensor;
+    private Sensor bytesReadFromDatabaseSensor;
+    private Sensor memtableBytesFlushedSensor;
+    private Sensor memtableHitRatioSensor;
+    private Sensor writeStallDurationSensor;
+    private Sensor blockCacheDataHitRatioSensor;
+    private Sensor blockCacheIndexHitRatioSensor;
+    private Sensor blockCacheFilterHitRatioSensor;
+    private Sensor bytesReadDuringCompactionSensor;
+    private Sensor bytesWrittenDuringCompactionSensor;
+    private Sensor numberOfOpenFilesSensor;
+    private Sensor numberOfFileErrorsSensor;
+
+<span class="fc" id="L106">    private final Map&lt;String, DbAndCacheAndStatistics&gt; storeToValueProviders = new ConcurrentHashMap&lt;&gt;();</span>
+    private final String metricsScope;
+    private final String storeName;
+    private TaskId taskId;
+    private StreamsMetricsImpl streamsMetrics;
+<span class="fc" id="L111">    private boolean singleCache = true;</span>
+
+    public RocksDBMetricsRecorder(final String metricsScope,
+<span class="fc" id="L114">                                  final String storeName) {</span>
+<span class="fc" id="L115">        this.metricsScope = metricsScope;</span>
+<span class="fc" id="L116">        this.storeName = storeName;</span>
+<span class="fc" id="L117">        final LogContext logContext = new LogContext(String.format(&quot;[RocksDB Metrics Recorder for %s] &quot;, storeName));</span>
+<span class="fc" id="L118">        logger = logContext.logger(RocksDBMetricsRecorder.class);</span>
+<span class="fc" id="L119">    }</span>
+
+    public String storeName() {
+<span class="fc" id="L122">        return storeName;</span>
+    }
+
+    public TaskId taskId() {
+<span class="fc" id="L126">        return taskId;</span>
+    }
+
+    /**
+     * The initialisation of the metrics recorder is idempotent.
+     */
+    public void init(final StreamsMetricsImpl streamsMetrics,
+                     final TaskId taskId) {
+<span class="fc" id="L134">        Objects.requireNonNull(streamsMetrics, &quot;Streams metrics must not be null&quot;);</span>
+<span class="fc" id="L135">        Objects.requireNonNull(streamsMetrics, &quot;task ID must not be null&quot;);</span>
+<span class="pc bpc" id="L136" title="1 of 4 branches missed.">        if (this.taskId != null &amp;&amp; !this.taskId.equals(taskId)) {</span>
+<span class="nc" id="L137">            throw new IllegalStateException(&quot;Metrics recorder is re-initialised with different task: previous task is &quot; +</span>
+                this.taskId + &quot; whereas current task is &quot; + taskId + &quot;. This is a bug in Kafka Streams. &quot; +
+                &quot;Please open a bug report under https://issues.apache.org/jira/projects/KAFKA/issues&quot;);
+        }
+<span class="pc bpc" id="L141" title="1 of 4 branches missed.">        if (this.streamsMetrics != null &amp;&amp; this.streamsMetrics != streamsMetrics) {</span>
+<span class="nc" id="L142">            throw new IllegalStateException(&quot;Metrics recorder is re-initialised with different Streams metrics. &quot;</span>
+                + &quot;This is a bug in Kafka Streams. &quot; +
+                &quot;Please open a bug report under https://issues.apache.org/jira/projects/KAFKA/issues&quot;);
+        }
+<span class="fc" id="L146">        final RocksDBMetricContext metricContext = new RocksDBMetricContext(taskId.toString(), metricsScope, storeName);</span>
+<span class="fc" id="L147">        initSensors(streamsMetrics, metricContext);</span>
+<span class="fc" id="L148">        initGauges(streamsMetrics, metricContext);</span>
+<span class="fc" id="L149">        this.taskId = taskId;</span>
+<span class="fc" id="L150">        this.streamsMetrics = streamsMetrics;</span>
+<span class="fc" id="L151">    }</span>
+
+    public void addValueProviders(final String segmentName,
+                                  final RocksDB db,
+                                  final Cache cache,
+                                  final Statistics statistics) {
+<span class="pc bpc" id="L157" title="1 of 2 branches missed.">        if (storeToValueProviders.isEmpty()) {</span>
+<span class="fc" id="L158">            logger.debug(&quot;Adding metrics recorder of task {} to metrics recording trigger&quot;, taskId);</span>
+<span class="fc" id="L159">            streamsMetrics.rocksDBMetricsRecordingTrigger().addMetricsRecorder(this);</span>
+<span class="nc bnc" id="L160" title="All 2 branches missed.">        } else if (storeToValueProviders.containsKey(segmentName)) {</span>
+<span class="nc" id="L161">            throw new IllegalStateException(&quot;Value providers for store &quot; + segmentName + &quot; of task &quot; + taskId +</span>
+                &quot; has been already added. This is a bug in Kafka Streams. &quot; +
+                &quot;Please open a bug report under https://issues.apache.org/jira/projects/KAFKA/issues&quot;);
+        }
+<span class="fc" id="L165">        verifyDbAndCacheAndStatistics(segmentName, db, cache, statistics);</span>
+<span class="fc" id="L166">        logger.debug(&quot;Adding value providers for store {} of task {}&quot;, segmentName, taskId);</span>
+<span class="fc" id="L167">        storeToValueProviders.put(segmentName, new DbAndCacheAndStatistics(db, cache, statistics));</span>
+<span class="fc" id="L168">    }</span>
+
+    private void verifyDbAndCacheAndStatistics(final String segmentName,
+                                               final RocksDB db,
+                                               final Cache cache,
+                                               final Statistics statistics) {
+<span class="pc bpc" id="L174" title="1 of 2 branches missed.">        for (final DbAndCacheAndStatistics valueProviders : storeToValueProviders.values()) {</span>
+<span class="nc" id="L175">            verifyConsistencyOfValueProvidersAcrossSegments(segmentName, statistics, valueProviders.statistics, &quot;statistics&quot;);</span>
+<span class="nc" id="L176">            verifyConsistencyOfValueProvidersAcrossSegments(segmentName, cache, valueProviders.cache, &quot;cache&quot;);</span>
+<span class="nc bnc" id="L177" title="All 2 branches missed.">            if (db == valueProviders.db) {</span>
+<span class="nc" id="L178">                throw new IllegalStateException(&quot;DB instance for store &quot; + segmentName + &quot; of task &quot; + taskId +</span>
+                    &quot; was already added for another segment as a value provider. This is a bug in Kafka Streams. &quot; +
+                    &quot;Please open a bug report under https://issues.apache.org/jira/projects/KAFKA/issues&quot;);
+            }
+<span class="nc bnc" id="L182" title="All 4 branches missed.">            if (storeToValueProviders.size() == 1 &amp;&amp; cache != valueProviders.cache) {</span>
+<span class="nc" id="L183">                singleCache = false;</span>
+<span class="nc bnc" id="L184" title="All 8 branches missed.">            } else if (singleCache &amp;&amp; cache != valueProviders.cache || !singleCache &amp;&amp; cache == valueProviders.cache) {</span>
+<span class="nc" id="L185">                throw new IllegalStateException(&quot;Caches for store &quot; + storeName + &quot; of task &quot; + taskId +</span>
+                    &quot; are either not all distinct or do not all refer to the same cache. This is a bug in Kafka Streams. &quot; +
+                    &quot;Please open a bug report under https://issues.apache.org/jira/projects/KAFKA/issues&quot;);
+            }
+<span class="nc" id="L189">        }</span>
+<span class="fc" id="L190">    }</span>
+
+    private void verifyConsistencyOfValueProvidersAcrossSegments(final String segmentName,
+                                                                 final Object newValueProvider,
+                                                                 final Object oldValueProvider,
+                                                                 final String valueProviderName) {
+<span class="nc bnc" id="L196" title="All 8 branches missed.">        if (newValueProvider == null &amp;&amp; oldValueProvider != null ||</span>
+            newValueProvider != null &amp;&amp; oldValueProvider == null) {
+
+<span class="nc" id="L199">            final char capitalizedFirstChar = valueProviderName.toUpperCase(Locale.US).charAt(0);</span>
+<span class="nc" id="L200">            final StringBuilder capitalizedValueProviderName = new StringBuilder(valueProviderName);</span>
+<span class="nc" id="L201">            capitalizedValueProviderName.setCharAt(0, capitalizedFirstChar);</span>
+<span class="nc" id="L202">            throw new IllegalStateException(capitalizedValueProviderName +</span>
+                &quot; for segment &quot; + segmentName + &quot; of task &quot; + taskId +
+<span class="nc bnc" id="L204" title="All 2 branches missed.">                &quot; is&quot; + (newValueProvider == null ? &quot; &quot; : &quot; not &quot;) + &quot;null although the &quot; + valueProviderName +</span>
+<span class="nc bnc" id="L205" title="All 2 branches missed.">                &quot; of another segment in this metrics recorder is&quot; + (newValueProvider != null ? &quot; &quot; : &quot; not &quot;) + &quot;null. &quot; +</span>
+                &quot;This is a bug in Kafka Streams. &quot; +
+                &quot;Please open a bug report under https://issues.apache.org/jira/projects/KAFKA/issues&quot;);
+        }
+<span class="nc" id="L209">    }</span>
+
+    private void initSensors(final StreamsMetricsImpl streamsMetrics, final RocksDBMetricContext metricContext) {
+<span class="fc" id="L212">        bytesWrittenToDatabaseSensor = RocksDBMetrics.bytesWrittenToDatabaseSensor(streamsMetrics, metricContext);</span>
+<span class="fc" id="L213">        bytesReadFromDatabaseSensor = RocksDBMetrics.bytesReadFromDatabaseSensor(streamsMetrics, metricContext);</span>
+<span class="fc" id="L214">        memtableBytesFlushedSensor = RocksDBMetrics.memtableBytesFlushedSensor(streamsMetrics, metricContext);</span>
+<span class="fc" id="L215">        memtableHitRatioSensor = RocksDBMetrics.memtableHitRatioSensor(streamsMetrics, metricContext);</span>
+<span class="fc" id="L216">        writeStallDurationSensor = RocksDBMetrics.writeStallDurationSensor(streamsMetrics, metricContext);</span>
+<span class="fc" id="L217">        blockCacheDataHitRatioSensor = RocksDBMetrics.blockCacheDataHitRatioSensor(streamsMetrics, metricContext);</span>
+<span class="fc" id="L218">        blockCacheIndexHitRatioSensor = RocksDBMetrics.blockCacheIndexHitRatioSensor(streamsMetrics, metricContext);</span>
+<span class="fc" id="L219">        blockCacheFilterHitRatioSensor = RocksDBMetrics.blockCacheFilterHitRatioSensor(streamsMetrics, metricContext);</span>
+<span class="fc" id="L220">        bytesWrittenDuringCompactionSensor =</span>
+<span class="fc" id="L221">            RocksDBMetrics.bytesWrittenDuringCompactionSensor(streamsMetrics, metricContext);</span>
+<span class="fc" id="L222">        bytesReadDuringCompactionSensor = RocksDBMetrics.bytesReadDuringCompactionSensor(streamsMetrics, metricContext);</span>
+<span class="fc" id="L223">        numberOfOpenFilesSensor = RocksDBMetrics.numberOfOpenFilesSensor(streamsMetrics, metricContext);</span>
+<span class="fc" id="L224">        numberOfFileErrorsSensor = RocksDBMetrics.numberOfFileErrorsSensor(streamsMetrics, metricContext);</span>
+<span class="fc" id="L225">    }</span>
+
+    private void initGauges(final StreamsMetricsImpl streamsMetrics,
+                            final RocksDBMetricContext metricContext) {
+<span class="fc" id="L229">        RocksDBMetrics.addNumImmutableMemTableMetric(</span>
+            streamsMetrics,
+            metricContext,
+<span class="fc" id="L232">            gaugeToComputeSumOfProperties(NUMBER_OF_IMMUTABLE_MEMTABLES)</span>
+        );
+<span class="fc" id="L234">        RocksDBMetrics.addCurSizeActiveMemTable(</span>
+            streamsMetrics,
+            metricContext,
+<span class="fc" id="L237">            gaugeToComputeSumOfProperties(CURRENT_SIZE_OF_ACTIVE_MEMTABLE)</span>
+        );
+<span class="fc" id="L239">        RocksDBMetrics.addCurSizeAllMemTables(</span>
+            streamsMetrics,
+            metricContext,
+<span class="fc" id="L242">            gaugeToComputeSumOfProperties(CURRENT_SIZE_OF_ALL_MEMTABLES)</span>
+        );
+<span class="fc" id="L244">        RocksDBMetrics.addSizeAllMemTables(</span>
+            streamsMetrics,
+            metricContext,
+<span class="fc" id="L247">            gaugeToComputeSumOfProperties(SIZE_OF_ALL_MEMTABLES)</span>
+        );
+<span class="fc" id="L249">        RocksDBMetrics.addNumEntriesActiveMemTableMetric(</span>
+            streamsMetrics,
+            metricContext,
+<span class="fc" id="L252">            gaugeToComputeSumOfProperties(NUMBER_OF_ENTRIES_ACTIVE_MEMTABLE)</span>
+        );
+<span class="fc" id="L254">        RocksDBMetrics.addNumDeletesActiveMemTableMetric(</span>
+            streamsMetrics,
+            metricContext,
+<span class="fc" id="L257">            gaugeToComputeSumOfProperties(NUMBER_OF_DELETES_ACTIVE_MEMTABLE)</span>
+        );
+<span class="fc" id="L259">        RocksDBMetrics.addNumEntriesImmMemTablesMetric(</span>
+            streamsMetrics,
+            metricContext,
+<span class="fc" id="L262">            gaugeToComputeSumOfProperties(NUMBER_OF_ENTRIES_IMMUTABLE_MEMTABLES)</span>
+        );
+<span class="fc" id="L264">        RocksDBMetrics.addNumDeletesImmMemTablesMetric(</span>
+            streamsMetrics,
+            metricContext,
+<span class="fc" id="L267">            gaugeToComputeSumOfProperties(NUMBER_OF_DELETES_IMMUTABLE_MEMTABLES)</span>
+        );
+<span class="fc" id="L269">        RocksDBMetrics.addMemTableFlushPending(</span>
+            streamsMetrics,
+            metricContext,
+<span class="fc" id="L272">            gaugeToComputeSumOfProperties(MEMTABLE_FLUSH_PENDING)</span>
+        );
+<span class="fc" id="L274">        RocksDBMetrics.addNumRunningFlushesMetric(</span>
+            streamsMetrics,
+            metricContext,
+<span class="fc" id="L277">            gaugeToComputeSumOfProperties(NUMBER_OF_RUNNING_FLUSHES)</span>
+        );
+<span class="fc" id="L279">        RocksDBMetrics.addCompactionPendingMetric(</span>
+            streamsMetrics,
+            metricContext,
+<span class="fc" id="L282">            gaugeToComputeSumOfProperties(COMPACTION_PENDING)</span>
+        );
+<span class="fc" id="L284">        RocksDBMetrics.addNumRunningCompactionsMetric(</span>
+            streamsMetrics,
+            metricContext,
+<span class="fc" id="L287">            gaugeToComputeSumOfProperties(NUMBER_OF_RUNNING_COMPACTIONS)</span>
+        );
+<span class="fc" id="L289">        RocksDBMetrics.addEstimatePendingCompactionBytesMetric(</span>
+            streamsMetrics,
+            metricContext,
+<span class="fc" id="L292">            gaugeToComputeSumOfProperties(ESTIMATED_BYTES_OF_PENDING_COMPACTION)</span>
+        );
+<span class="fc" id="L294">        RocksDBMetrics.addTotalSstFilesSizeMetric(</span>
+            streamsMetrics,
+            metricContext,
+<span class="fc" id="L297">            gaugeToComputeSumOfProperties(TOTAL_SST_FILES_SIZE)</span>
+        );
+<span class="fc" id="L299">        RocksDBMetrics.addLiveSstFilesSizeMetric(</span>
+            streamsMetrics,
+            metricContext,
+<span class="fc" id="L302">            gaugeToComputeSumOfProperties(LIVE_SST_FILES_SIZE)</span>
+        );
+<span class="fc" id="L304">        RocksDBMetrics.addNumLiveVersionMetric(</span>
+            streamsMetrics,
+            metricContext,
+<span class="fc" id="L307">            gaugeToComputeSumOfProperties(NUMBER_OF_LIVE_VERSIONS)</span>
+        );
+<span class="fc" id="L309">        RocksDBMetrics.addEstimateNumKeysMetric(</span>
+            streamsMetrics,
+            metricContext,
+<span class="fc" id="L312">            gaugeToComputeSumOfProperties(ESTIMATED_NUMBER_OF_KEYS)</span>
+        );
+<span class="fc" id="L314">        RocksDBMetrics.addEstimateTableReadersMemMetric(</span>
+            streamsMetrics,
+            metricContext,
+<span class="fc" id="L317">            gaugeToComputeSumOfProperties(ESTIMATED_MEMORY_OF_TABLE_READERS)</span>
+        );
+<span class="fc" id="L319">        RocksDBMetrics.addBackgroundErrorsMetric(</span>
+            streamsMetrics,
+            metricContext,
+<span class="fc" id="L322">            gaugeToComputeSumOfProperties(NUMBER_OF_BACKGROUND_ERRORS)</span>
+        );
+<span class="fc" id="L324">        RocksDBMetrics.addBlockCacheCapacityMetric(</span>
+            streamsMetrics,
+            metricContext,
+<span class="fc" id="L327">            gaugeToComputeBlockCacheMetrics(CAPACITY_OF_BLOCK_CACHE)</span>
+        );
+<span class="fc" id="L329">        RocksDBMetrics.addBlockCacheUsageMetric(</span>
+            streamsMetrics,
+            metricContext,
+<span class="fc" id="L332">            gaugeToComputeBlockCacheMetrics(USAGE_OF_BLOCK_CACHE)</span>
+        );
+<span class="fc" id="L334">        RocksDBMetrics.addBlockCachePinnedUsageMetric(</span>
+            streamsMetrics,
+            metricContext,
+<span class="fc" id="L337">            gaugeToComputeBlockCacheMetrics(PINNED_USAGE_OF_BLOCK_CACHE)</span>
+        );
+<span class="fc" id="L339">    }</span>
+
+    private Gauge&lt;BigInteger&gt; gaugeToComputeSumOfProperties(final String propertyName) {
+<span class="fc" id="L342">        return (metricsConfig, now) -&gt; {</span>
+<span class="nc" id="L343">            BigInteger result = BigInteger.valueOf(0);</span>
+<span class="nc bnc" id="L344" title="All 2 branches missed.">            for (final DbAndCacheAndStatistics valueProvider : storeToValueProviders.values()) {</span>
+                try {
+                    // values of RocksDB properties are of type unsigned long in C++, i.e., in Java we need to use
+                    // BigInteger and construct the object from the byte representation of the value
+<span class="nc" id="L348">                    result = result.add(new BigInteger(1, longToBytes(</span>
+<span class="nc" id="L349">                        valueProvider.db.getAggregatedLongProperty(ROCKSDB_PROPERTIES_PREFIX + propertyName)</span>
+                    )));
+<span class="nc" id="L351">                } catch (final RocksDBException e) {</span>
+<span class="nc" id="L352">                    throw new ProcessorStateException(&quot;Error recording RocksDB metric &quot; + propertyName, e);</span>
+<span class="nc" id="L353">                }</span>
+<span class="nc" id="L354">            }</span>
+<span class="nc" id="L355">            return result;</span>
+        };
+    }
+
+    private Gauge&lt;BigInteger&gt; gaugeToComputeBlockCacheMetrics(final String propertyName) {
+<span class="fc" id="L360">        return (metricsConfig, now) -&gt; {</span>
+<span class="nc" id="L361">            BigInteger result = BigInteger.valueOf(0);</span>
+<span class="nc bnc" id="L362" title="All 2 branches missed.">            for (final DbAndCacheAndStatistics valueProvider : storeToValueProviders.values()) {</span>
+                try {
+<span class="nc bnc" id="L364" title="All 2 branches missed.">                    if (singleCache) {</span>
+                        // values of RocksDB properties are of type unsigned long in C++, i.e., in Java we need to use
+                        // BigInteger and construct the object from the byte representation of the value
+<span class="nc" id="L367">                        result = new BigInteger(1, longToBytes(</span>
+<span class="nc" id="L368">                            valueProvider.db.getAggregatedLongProperty(ROCKSDB_PROPERTIES_PREFIX + propertyName)</span>
+                        ));
+<span class="nc" id="L370">                        break;</span>
+                    } else {
+                        // values of RocksDB properties are of type unsigned long in C++, i.e., in Java we need to use
+                        // BigInteger and construct the object from the byte representation of the value
+<span class="nc" id="L374">                        result = result.add(new BigInteger(1, longToBytes(</span>
+<span class="nc" id="L375">                            valueProvider.db.getAggregatedLongProperty(ROCKSDB_PROPERTIES_PREFIX + propertyName)</span>
+                        )));
+                    }
+<span class="nc" id="L378">                } catch (final RocksDBException e) {</span>
+<span class="nc" id="L379">                    throw new ProcessorStateException(&quot;Error recording RocksDB metric &quot; + propertyName, e);</span>
+<span class="nc" id="L380">                }</span>
+<span class="nc" id="L381">            }</span>
+<span class="nc" id="L382">            return result;</span>
+        };
+    }
+
+    private static byte[] longToBytes(final long data) {
+<span class="nc" id="L387">        final ByteBuffer conversionBuffer = ByteBuffer.allocate(Long.BYTES);</span>
+<span class="nc" id="L388">        conversionBuffer.putLong(0, data);</span>
+<span class="nc" id="L389">        return conversionBuffer.array();</span>
+    }
+
+    public void removeValueProviders(final String segmentName) {
+<span class="fc" id="L393">        logger.debug(&quot;Removing value providers for store {} of task {}&quot;, segmentName, taskId);</span>
+<span class="fc" id="L394">        final DbAndCacheAndStatistics removedValueProviders = storeToValueProviders.remove(segmentName);</span>
+<span class="pc bpc" id="L395" title="1 of 2 branches missed.">        if (removedValueProviders == null) {</span>
+<span class="nc" id="L396">            throw new IllegalStateException(&quot;No value providers for store \&quot;&quot; + segmentName + &quot;\&quot; of task &quot; + taskId +</span>
+                &quot; could be found. This is a bug in Kafka Streams. &quot; +
+                &quot;Please open a bug report under https://issues.apache.org/jira/projects/KAFKA/issues&quot;);
+        }
+<span class="fc" id="L400">        removedValueProviders.maybeCloseStatistics();</span>
+<span class="pc bpc" id="L401" title="1 of 2 branches missed.">        if (storeToValueProviders.isEmpty()) {</span>
+<span class="fc" id="L402">            logger.debug(</span>
+                &quot;Removing metrics recorder for store {} of task {} from metrics recording trigger&quot;,
+                storeName,
+                taskId
+            );
+<span class="fc" id="L407">            streamsMetrics.rocksDBMetricsRecordingTrigger().removeMetricsRecorder(this);</span>
+        }
+<span class="fc" id="L409">    }</span>
+
+    public void record(final long now) {
+<span class="nc" id="L412">        logger.debug(&quot;Recording metrics for store {}&quot;, storeName);</span>
+<span class="nc" id="L413">        long bytesWrittenToDatabase = 0;</span>
+<span class="nc" id="L414">        long bytesReadFromDatabase = 0;</span>
+<span class="nc" id="L415">        long memtableBytesFlushed = 0;</span>
+<span class="nc" id="L416">        long memtableHits = 0;</span>
+<span class="nc" id="L417">        long memtableMisses = 0;</span>
+<span class="nc" id="L418">        long blockCacheDataHits = 0;</span>
+<span class="nc" id="L419">        long blockCacheDataMisses = 0;</span>
+<span class="nc" id="L420">        long blockCacheIndexHits = 0;</span>
+<span class="nc" id="L421">        long blockCacheIndexMisses = 0;</span>
+<span class="nc" id="L422">        long blockCacheFilterHits = 0;</span>
+<span class="nc" id="L423">        long blockCacheFilterMisses = 0;</span>
+<span class="nc" id="L424">        long writeStallDuration = 0;</span>
+<span class="nc" id="L425">        long bytesWrittenDuringCompaction = 0;</span>
+<span class="nc" id="L426">        long bytesReadDuringCompaction = 0;</span>
+<span class="nc" id="L427">        long numberOfOpenFiles = 0;</span>
+<span class="nc" id="L428">        long numberOfFileErrors = 0;</span>
+<span class="nc" id="L429">        boolean shouldRecord = true;</span>
+<span class="nc bnc" id="L430" title="All 2 branches missed.">        for (final DbAndCacheAndStatistics valueProviders : storeToValueProviders.values()) {</span>
+<span class="nc bnc" id="L431" title="All 2 branches missed.">            if (valueProviders.statistics == null) {</span>
+<span class="nc" id="L432">                shouldRecord = false;</span>
+<span class="nc" id="L433">                break;</span>
+            }
+<span class="nc" id="L435">            bytesWrittenToDatabase += valueProviders.statistics.getAndResetTickerCount(TickerType.BYTES_WRITTEN);</span>
+<span class="nc" id="L436">            bytesReadFromDatabase += valueProviders.statistics.getAndResetTickerCount(TickerType.BYTES_READ);</span>
+<span class="nc" id="L437">            memtableBytesFlushed += valueProviders.statistics.getAndResetTickerCount(TickerType.FLUSH_WRITE_BYTES);</span>
+<span class="nc" id="L438">            memtableHits += valueProviders.statistics.getAndResetTickerCount(TickerType.MEMTABLE_HIT);</span>
+<span class="nc" id="L439">            memtableMisses += valueProviders.statistics.getAndResetTickerCount(TickerType.MEMTABLE_MISS);</span>
+<span class="nc" id="L440">            blockCacheDataHits += valueProviders.statistics.getAndResetTickerCount(TickerType.BLOCK_CACHE_DATA_HIT);</span>
+<span class="nc" id="L441">            blockCacheDataMisses += valueProviders.statistics.getAndResetTickerCount(TickerType.BLOCK_CACHE_DATA_MISS);</span>
+<span class="nc" id="L442">            blockCacheIndexHits += valueProviders.statistics.getAndResetTickerCount(TickerType.BLOCK_CACHE_INDEX_HIT);</span>
+<span class="nc" id="L443">            blockCacheIndexMisses += valueProviders.statistics.getAndResetTickerCount(TickerType.BLOCK_CACHE_INDEX_MISS);</span>
+<span class="nc" id="L444">            blockCacheFilterHits += valueProviders.statistics.getAndResetTickerCount(TickerType.BLOCK_CACHE_FILTER_HIT);</span>
+<span class="nc" id="L445">            blockCacheFilterMisses += valueProviders.statistics.getAndResetTickerCount(TickerType.BLOCK_CACHE_FILTER_MISS);</span>
+<span class="nc" id="L446">            writeStallDuration += valueProviders.statistics.getAndResetTickerCount(TickerType.STALL_MICROS);</span>
+<span class="nc" id="L447">            bytesWrittenDuringCompaction += valueProviders.statistics.getAndResetTickerCount(TickerType.COMPACT_WRITE_BYTES);</span>
+<span class="nc" id="L448">            bytesReadDuringCompaction += valueProviders.statistics.getAndResetTickerCount(TickerType.COMPACT_READ_BYTES);</span>
+<span class="nc" id="L449">            numberOfOpenFiles += valueProviders.statistics.getAndResetTickerCount(TickerType.NO_FILE_OPENS)</span>
+<span class="nc" id="L450">                - valueProviders.statistics.getAndResetTickerCount(TickerType.NO_FILE_CLOSES);</span>
+<span class="nc" id="L451">            numberOfFileErrors += valueProviders.statistics.getAndResetTickerCount(TickerType.NO_FILE_ERRORS);</span>
+<span class="nc" id="L452">        }</span>
+<span class="nc bnc" id="L453" title="All 2 branches missed.">        if (shouldRecord) {</span>
+<span class="nc" id="L454">            bytesWrittenToDatabaseSensor.record(bytesWrittenToDatabase, now);</span>
+<span class="nc" id="L455">            bytesReadFromDatabaseSensor.record(bytesReadFromDatabase, now);</span>
+<span class="nc" id="L456">            memtableBytesFlushedSensor.record(memtableBytesFlushed, now);</span>
+<span class="nc" id="L457">            memtableHitRatioSensor.record(computeHitRatio(memtableHits, memtableMisses), now);</span>
+<span class="nc" id="L458">            blockCacheDataHitRatioSensor.record(computeHitRatio(blockCacheDataHits, blockCacheDataMisses), now);</span>
+<span class="nc" id="L459">            blockCacheIndexHitRatioSensor.record(computeHitRatio(blockCacheIndexHits, blockCacheIndexMisses), now);</span>
+<span class="nc" id="L460">            blockCacheFilterHitRatioSensor.record(computeHitRatio(blockCacheFilterHits, blockCacheFilterMisses), now);</span>
+<span class="nc" id="L461">            writeStallDurationSensor.record(writeStallDuration, now);</span>
+<span class="nc" id="L462">            bytesWrittenDuringCompactionSensor.record(bytesWrittenDuringCompaction, now);</span>
+<span class="nc" id="L463">            bytesReadDuringCompactionSensor.record(bytesReadDuringCompaction, now);</span>
+<span class="nc" id="L464">            numberOfOpenFilesSensor.record(numberOfOpenFiles, now);</span>
+<span class="nc" id="L465">            numberOfFileErrorsSensor.record(numberOfFileErrors, now);</span>
+        }
+<span class="nc" id="L467">    }</span>
+
+    private double computeHitRatio(final long hits, final long misses) {
+<span class="nc bnc" id="L470" title="All 2 branches missed.">        if (hits == 0) {</span>
+<span class="nc" id="L471">            return 0;</span>
+        }
+<span class="nc" id="L473">        return (double) hits / (hits + misses);</span>
+    }
+}
+</pre><div class="footer"><span class="right">Created with <a href="http://www.jacoco.org/jacoco">JaCoCo</a> 0.8.7.202105040129</span></div></body></html>
