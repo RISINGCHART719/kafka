@@ -1490,7 +1490,7 @@ public class TransactionManagerTest {
         doInitTransactions();
 
         transactionManager.beginTransaction();
-        transactionManager.maybeAddPartition(tp);
+        transactionManager.maybeAddPartitionToTransaction(tp);
 
         prepareAddPartitionsToTxn(tp, Errors.INVALID_TXN_STATE);
         runUntil(transactionManager::hasError);

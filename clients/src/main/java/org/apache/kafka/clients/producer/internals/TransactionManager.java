@@ -1771,7 +1771,7 @@ public class TransactionManager {
                    || error == Errors.PRODUCER_FENCED
                    || error == Errors.UNSUPPORTED_FOR_MESSAGE_FORMAT;
     }
-    
+
     private static final class PendingStateTransition {
         private final TransactionalRequestResult result;
         private final State state;
